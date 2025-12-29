@@ -3,8 +3,10 @@
 
 #include "NNet.h"
 
+#ifdef RDK_USE_ODESOLVER
 #include "../../../Rdk/ThirdParty/ode-solver/include/OdeSolverBase.hpp"
 #include "../../../Rdk/ThirdParty/ode-solver/include/OdeSolverFactory.hpp"
+#endif
 
 
 namespace NMSDK {
@@ -36,10 +38,12 @@ UProperty<MDMatrix<double>, NOdeSolver, ptOutput | ptPubState> Outputs;
 
 protected:
 
+#ifdef RDK_USE_ODESOLVER
 //OdeGpu OdeGpuImpl;
 ode::OdeCpu OdeCpuImpl;
 
 std::unique_ptr<ode::OdeSolverBase> Solver;
+#endif
 
 //MDMatrix<double> InvCoeffs;
 

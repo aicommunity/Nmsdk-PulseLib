@@ -99,6 +99,7 @@ bool NOdeSolver::ADefault(void)
 // в случае успешной сборки
 bool NOdeSolver::ABuild(void)
 {
+#ifdef RDK_USE_ODESOLVER
  if(Solver)
    Solver.reset();
 
@@ -127,6 +128,12 @@ bool NOdeSolver::ABuild(void)
  InitialCondition->Resize(NumEquations,1, 0.0);
  InputCorrTable->Resize(NumEquations,2,1);
  Solver->SetTimeStep(InternalTimeStep);
+#else
+ Outputs->Resize(NumEquations,1, 0.0);
+ Coeffs->Resize(NumEquations,3, 1.0);
+ InitialCondition->Resize(NumEquations,1, 0.0);
+ InputCorrTable->Resize(NumEquations,2,1);
+#endif
 
  return true;
 }
@@ -134,6 +141,7 @@ bool NOdeSolver::ABuild(void)
 // Сброс процесса счета.
 bool NOdeSolver::AReset(void)
 {
+#ifdef RDK_USE_ODESOLVER
  for(int i=0; i<NumEquations; i++)
  {
     OdeCpuImpl.SetCoeffs(i, Coeffs(i,0), Coeffs(i,1), Coeffs(i,2));
@@ -144,12 +152,14 @@ bool NOdeSolver::AReset(void)
  Solver->ResetToInititalCondition();
  auto time_step = 1./TimeStep;
  Solver->SetTimeStep(time_step/10);
+#endif
  return true;
 }
 
 // Выполняет расчет этого объекта
 bool NOdeSolver::ACalculate(void)
 {
+#ifdef RDK_USE_ODESOLVER
  double model_time = GetEnvironment()->GetTime().GetDoubleTime();
  auto time_step = 1./TimeStep;
  auto finish_model_time = model_time + time_step;
@@ -166,6 +176,9 @@ bool NOdeSolver::ACalculate(void)
  OdeCpuImpl = Solver->GetOde();
  for(int i=0;i<NumEquations;i++)
   Outputs(i,0) = OdeCpuImpl.GetVariables()[i];
+#else
+ // ODE solver не доступен, оставляем выходные значения без изменений
+#endif
  return true;
 }
 // --------------------------
