@@ -32,6 +32,8 @@ public:
     virtual NAxoneTreeChain* New(void) override;
     virtual bool CheckComponentType(UEPtr<UContainer> component) const override;
     virtual void Init(void) override;
+    virtual bool Build(void) override;
+    virtual void Free(void) override;
     virtual bool Calculate(void) override;
 
     // Throws on malformed/ambiguous topology, before changing a native graph.
@@ -53,6 +55,7 @@ protected:
 private:
     AxoneTreeTopology active;
     bool building = false;
+    bool releasing = false;
 };
 
 } // namespace NMSDK

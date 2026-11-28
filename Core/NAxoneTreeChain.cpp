@@ -178,6 +178,31 @@ NAxoneTreeChain::NAxoneTreeChain() : Topology("Topology", this, &NAxoneTreeChain
 
 NAxoneTreeChain* NAxoneTreeChain::New(void) { return new NAxoneTreeChain; }
 
+bool NAxoneTreeChain::Build(void)
+{
+    // UItem::Disconnect/Free calls virtual Build. During release the native
+    // graph is deliberately becoming incomplete; rebuilding it would recreate
+    // links/children whose owners, environment or logger have been detached.
+    if(releasing) return true;
+    return NAxoneCommon::Build();
+}
+
+void NAxoneTreeChain::Free(void)
+{
+    if(releasing) throw std::runtime_error("NAxoneTreeChain: recursive Free");
+    releasing = true;
+    struct Guard { bool* value; ~Guard() { if(value) *value = false; } } guard{&releasing};
+    // Disconnect the complete graph before any source section is returned to
+    // storage. Aliases must not outlive the native properties they resolve to.
+    BreakLinks();
+    ClearPropertyAliases();
+    active = AxoneTreeTopology{};
+    // A non-storage Free may delete this object. Only pooled instances may
+    // reset their process-local guard after the native Free returns.
+    if(!GetStorage()) guard.value = nullptr;
+    NAxoneCommon::Free();
+}
+
 bool NAxoneTreeChain::CheckComponentType(UEPtr<UContainer> component) const
 {
     return bool(dynamic_pointer_cast<NAxoneChain>(component)) ||
