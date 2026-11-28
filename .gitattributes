@@ -1,3 +1,6 @@
 # Exact LF sources for versioned axonal observation contracts.
 /Core/TimeLearner/AxoneConductionObservation.* text eol=lf
 /Docs/Components/AxoneConductionObservation.md text eol=lf
+
+/Core/TimeLearner/AxoneLocalTimingRule.* text eol=lf
+/Docs/Components/AxoneLocalTimingRule.md text eol=lf
