@@ -61,6 +61,7 @@ struct NNeuronAxoneTimeLearner::Impl {
     NNeuronAxoneTimeLearner* owner;
     UEPtr<UNet> network;
     UEPtr<NPulseGenerator> source;
+    UEPtr<UContainer> sourceDriver;
     UEPtr<NAxoneTreeChain> tree;
     UEPtr<NPulseNeuron> receiver;
     UEPtr<NPulseLTZoneCommon> zone;
@@ -68,7 +69,7 @@ struct NNeuronAxoneTimeLearner::Impl {
     std::vector<const NAxoneDelay*> leased;
     NmsdkTools::ModelBoundarySources treePorts,receiverPorts;
     NmsdkTools::ModelRevisionObserver treeObserver,receiverObserver;
-    UModuleLifecycleObservation sourceLife,treeLife,receiverLife;
+    UModuleLifecycleObservation sourceLife,sourceDriverLife,treeLife,receiverLife;
     std::vector<NameT> order;
     std::string phase="Idle",reason,runId,expectedTree,expectedReceiver;
     QJsonObject configuration,last,sourceProfile;
@@ -137,19 +138,24 @@ struct NNeuronAxoneTimeLearner::Impl {
         for(const auto& path:paths)Collect(path.chain.Get(),members);
         for(const auto& node:members)owned.insert(node.Get());
         std::set<const UIProperty*> affectedOutputs;
-        for(const auto& node:members)for(const auto& [name,entry]:node->GetPropertiesList())
-            if(auto output=dynamic_cast<UIPropertyOutput*>(entry.Property.Get())){
+        const auto checkOutput=[&](UContainer* node,const NameT& name,UIPropertyOutput* output){
                 affectedOutputs.insert(output);
                 for(std::size_t i=0;i<output->GetNumConnectors();++i){
                     const auto input=output->GetConnectorProperty(int(i));if(!input)continue;
                     auto consumer=dynamic_cast<UContainer*>(input->GetOwner());
                     Need(owned.count(consumer) || (permitted.count(input) && permitted.at(input)==output),"terminal_has_foreign_property_listener");
                 }
-                if(auto item=dynamic_cast<UItem*>(node.Get()))for(int i=0;i<item->GetNumAConnectors(name);++i){
+                if(auto item=dynamic_cast<UItem*>(node))for(int i=0;i<item->GetNumAConnectors(name);++i){
                     const auto consumer=item->GetAConnectorByIndex(name,i);
                     Need(!consumer || owned.count(consumer.Get()) || permittedConsumers.count(consumer.Get()),"terminal_has_foreign_native_listener");
                 }
-            }
+        };
+        for(const auto& node:members)for(const auto& [name,entry]:node->GetPropertiesList())
+            if(auto output=dynamic_cast<UIPropertyOutput*>(entry.Property.Get()))checkOutput(node.Get(),name,output);
+        // The primary tree Output is copied from output_port in ACalculate;
+        // it has a semantic dependency even without a property connection.
+        const auto topology=NAxoneTreeChain::ParseTopology(tree->Topology.GetData());
+        if(owned.count(tree->GetPortComponent(topology.outputPort).Get()))checkOutput(tree.Get(),"Output",&tree->Output);
         Collect(network.Get(),all);
         for(const auto& node:all)if(!owned.count(node.Get()))for(const auto& [name,entry]:node->GetPropertiesList())
             if(auto input=dynamic_cast<UIPropertyInput*>(entry.Property.Get())){
@@ -176,7 +182,10 @@ struct NNeuronAxoneTimeLearner::Impl {
         tree=network->GetComponentL<NAxoneTreeChain>(owner->TreePath.GetData(),true);
         receiver=network->GetComponentL<NPulseNeuron>(owner->ReceiverPath.GetData(),true);
         Need(source && tree && receiver && !Inside(source.Get(),tree.Get()) && !Inside(receiver.Get(),tree.Get()),"missing_or_aliased_network_binding");
-        Rates(source,frequency);Rates(tree,frequency);Rates(receiver,frequency);
+        sourceDriver=source.Get();
+        while(sourceDriver && sourceDriver->GetOwner()!=network)sourceDriver=sourceDriver->GetOwner();
+        Need(bool(sourceDriver),"missing_source_scheduler_root");
+        Rates(sourceDriver,frequency);Rates(tree,frequency);Rates(receiver,frequency);
         const auto incoming=tree->Input.GetDataSources();
         Need(incoming.size()==1 && incoming.front()==&source->Output && !tree->Input.UsesExternalDataSource(),"ordinary_generator_must_feed_tree_directly");
         const auto document=ParseStrictNativeJsonObject(owner->PathBindings.GetData(),16384);
@@ -215,12 +224,14 @@ struct NNeuronAxoneTimeLearner::Impl {
         treeObserver.Clear();receiverObserver.Clear();
         expectedTree=treeObserver.Read(tree,treePorts,true).toStdString();
         expectedReceiver=receiverObserver.Read(receiver,receiverPorts,true).toStdString();
-        sourceLife=source->ObserveLifecycle();treeLife=tree->ObserveLifecycle();receiverLife=receiver->ObserveLifecycle();
+        sourceLife=source->ObserveLifecycle();sourceDriverLife=sourceDriver->ObserveLifecycle();
+        treeLife=tree->ObserveLifecycle();receiverLife=receiver->ObserveLifecycle();
         configuration=Configuration();sourceProfile=SourceProfile();
     }
     void Revision(bool full=false){
         Need(Configuration()==configuration,"controller_configuration_changed");CheckOrder();
-        Need(sourceLife.IsAlive() && treeLife.IsAlive() && receiverLife.IsAlive(),"released_physical_binding");
+        Need(sourceLife.IsAlive() && sourceDriverLife.IsAlive() && treeLife.IsAlive() && receiverLife.IsAlive(),"released_physical_binding");
+        Need(sourceDriver->GetOwner()==network && Inside(source.Get(),sourceDriver.Get()),"source_driver_binding_changed");
         Need(SourceProfile()==sourceProfile,"source_profile_changed");
         Need(network->GetComponentL(owner->SourcePath.GetData(),true)==source &&
              network->GetComponentL(owner->TreePath.GetData(),true)==tree &&
@@ -251,7 +262,12 @@ void NNeuronAxoneTimeLearner::PublishState(){
     RequestedPresentations=int(implementation->requested);ActualPresentations=int(implementation->actual);
     CompletedObservations=int(implementation->completed);TerminalAlignmentVerified=implementation->verified;
 }
-void NNeuronAxoneTimeLearner::Free(void){implementation->Release();implementation->active=false;implementation->network=0;UNet::Free();}
+void NNeuronAxoneTimeLearner::Free(void){
+    // A storage-pooled controller must not retain a client's callback,
+    // verification flag, observations or references into its former network.
+    // Impl destruction releases only the parameter leases, never the physics.
+    implementation=std::make_unique<Impl>(this);PublishState();UNet::Free();
+}
 bool NNeuronAxoneTimeLearner::ADefault(void){
     implementation=std::make_unique<Impl>(this);
     ControllerVersion=1;SourcePath="DatasetMatrix.Generator1";TreePath="Axon";ReceiverPath="Neuron";
@@ -261,7 +277,8 @@ bool NNeuronAxoneTimeLearner::ADefault(void){
 bool NNeuronAxoneTimeLearner::ABuild(void){return true;}
 bool NNeuronAxoneTimeLearner::AReset(void){
     if(!GetEnvironment()){
-        implementation->Release();implementation->active=false;implementation->network=0;implementation->phase="Idle";
+        implementation->Release();implementation->active=false;implementation->verified=false;
+        implementation->awaitingVerification=false;implementation->network=0;implementation->phase="Idle";
     }else if(implementation->phase=="Observing")implementation->Invalid("unexpected_reset_during_presentation");
     PublishState();return true;
 }
@@ -280,11 +297,12 @@ void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& exp
          expectedSourceTicks.front()>0 && expectedSourceTicks.back()<endTick &&
          std::is_sorted(expectedSourceTicks.begin(),expectedSourceTicks.end()) &&
          std::adjacent_find(expectedSourceTicks.begin(),expectedSourceTicks.end())==expectedSourceTicks.end(),"invalid_source_schedule_or_window");
-    Need(state.sourceLife.IsAlive() && state.treeLife.IsAlive() && state.receiverLife.IsAlive() &&
-         !state.sourceLife.IsCurrent() && !state.treeLife.IsCurrent() && !state.receiverLife.IsCurrent(),"coordinator_must_reset_physical_nodes_before_presentation");
+    Need(state.sourceLife.IsAlive() && state.sourceDriverLife.IsAlive() && state.treeLife.IsAlive() && state.receiverLife.IsAlive() &&
+         !state.sourceDriverLife.IsCurrent() && !state.treeLife.IsCurrent() && !state.receiverLife.IsCurrent(),"coordinator_must_reset_physical_nodes_before_presentation");
     Need(!jointVerification || (state.awaitingVerification && expectedSourceTicks==state.verificationSource),"fresh_verification_not_prepared");
     state.Revision(true);state.CheckExposure();
-    state.sourceLife=state.source->ObserveLifecycle();state.treeLife=state.tree->ObserveLifecycle();state.receiverLife=state.receiver->ObserveLifecycle();
+    state.sourceLife=state.source->ObserveLifecycle();state.sourceDriverLife=state.sourceDriver->ObserveLifecycle();
+    state.treeLife=state.tree->ObserveLifecycle();state.receiverLife=state.receiver->ObserveLifecycle();
     state.input.clear();state.outputs.assign(state.paths.size(),{});state.expectedSource=expectedSourceTicks;
     state.endTick=endTick;state.startTime=GetEnvironment()->GetTime().GetDoubleTime();state.verify=jointVerification;
     state.sourceSeen=false;state.verified=false;state.proposedTicks.clear();++state.requested;state.phase="Observing";PublishState();
@@ -299,7 +317,10 @@ bool NNeuronAxoneTimeLearner::ACalculate(void){
     if(state.phase!="Observing"){PublishState();return true;}
     try{
         state.Revision();
-        Need(state.sourceLife.IsCurrent() && state.treeLife.IsCurrent() && state.receiverLife.IsCurrent(),"physical_reset_during_presentation");
+        // NDatasetBase arms its ordinary generator with Reset for every
+        // one-shot. Observe the driver's presentation lifecycle instead of
+        // treating those native emissions as a reset of the whole experiment.
+        Need(state.sourceDriverLife.IsCurrent() && state.treeLife.IsCurrent() && state.receiverLife.IsCurrent(),"physical_reset_during_presentation");
         const unsigned tick=unsigned(state.input.size());Need(tick<=state.endTick,"presentation_window_exceeded");
         const double time=GetEnvironment()->GetTime().GetDoubleTime();
         Need(std::abs((time-state.startTime)-double(tick)/state.frequency)<=1e-12,"missing_duplicate_or_nonuniform_model_tick");
@@ -320,6 +341,8 @@ QJsonObject NNeuronAxoneTimeLearner::FinishPresentation(){
         state.Revision(true);const auto source=ExtractAxonePulseEvents(state.input,.5);
         Need(source.size()==state.expectedSource.size(),"source_event_count_mismatch");
         for(std::size_t i=0;i<source.size();++i)Need(source[i].onsetTick==state.expectedSource[i] && !source[i].rightCensored,"source_event_schedule_or_coverage_mismatch");
+        for(const auto& event:source)Need(std::abs(double(event.endTick-event.onsetTick)/state.frequency-state.source->PulseLength.GetData())<=2./state.frequency,
+                                        "actual_source_width_mismatch");
         QJsonArray observations;std::vector<unsigned> arrivals,current;state.proposedTicks.clear();
         for(std::size_t i=0;i<state.paths.size();++i){
             const auto events=ExtractAxonePulseEvents(state.outputs[i],.5);
@@ -354,6 +377,7 @@ QJsonObject NNeuronAxoneTimeLearner::FinishPresentation(){
             {"requested_presentations",int(state.requested)},{"actual_presentations",int(state.actual)},
             {"completed_observations",int(state.completed)},
             {"source_profile",state.sourceProfile},
+            {"source_driver_component",QString::fromStdString(state.sourceDriver->GetName())},
             {"training_complete",false},{"amplitude_normalization_performed",false}};
         if(aligned && state.verify){state.verified=true;state.active=false;state.phase="TerminalVerified";state.Release();}
         else if(aligned){state.awaitingVerification=true;state.verificationSource=state.expectedSource;state.phase="ReadyForPresentation";}
