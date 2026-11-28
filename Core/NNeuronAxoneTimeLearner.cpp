@@ -31,8 +31,8 @@ double Scalar(const MDMatrix<double>& value){
 bool Inside(const UContainer* node,const UContainer* root){
     for(auto current=node;current;current=current->GetOwner().Get())if(current==root)return true;return false;
 }
-void Collect(UEPtr<UContainer> node,std::vector<UEPtr<UContainer>>& nodes){
-    nodes.push_back(node);for(int i=0;i<node->GetNumComponents();++i)Collect(node->GetComponentByIndex(i),nodes);
+void Collect(UContainer* node,std::vector<UEPtr<UContainer>>& nodes){
+    nodes.emplace_back(node);for(int i=0;i<node->GetNumComponents();++i)Collect(node->GetComponentByIndex(i).Get(),nodes);
 }
 void Rates(UEPtr<UContainer> node,unsigned frequency){
     Need(node && node->IsInit() && node->IsReady() && node->GetTimeStep()==frequency,"invalid_physical_lifecycle_or_clock");
@@ -112,8 +112,8 @@ struct NNeuronAxoneTimeLearner::Impl {
     }
     void CheckOrder()const{
         std::vector<NameT> current;network->GetComponentsList(current);Need(current==order,"network_membership_or_order_changed");
-        const auto position=[&](UEPtr<UContainer> node){
-            while(node && node->GetOwner()!=network)node=node->GetOwner();
+        const auto position=[&](UContainer* node){
+            while(node && node->GetOwner()!=network)node=node->GetOwner().Get();
             Need(bool(node),"binding_outside_controller_network");
             const auto at=std::find(current.begin(),current.end(),node->GetName());Need(at!=current.end(),"missing_scheduler_member");
             return at-current.begin();
@@ -134,7 +134,7 @@ struct NNeuronAxoneTimeLearner::Impl {
             permitted[&synapse->Input]=&path.chain->Output;permittedConsumers.insert(synapse.Get());
         }
         std::vector<UEPtr<UContainer>> members,all;std::set<const UContainer*> owned;
-        for(const auto& path:paths)Collect(path.chain,members);
+        for(const auto& path:paths)Collect(path.chain.Get(),members);
         for(const auto& node:members)owned.insert(node.Get());
         std::set<const UIProperty*> affectedOutputs;
         for(const auto& node:members)for(const auto& [name,entry]:node->GetPropertiesList())
@@ -150,7 +150,7 @@ struct NNeuronAxoneTimeLearner::Impl {
                     Need(!consumer || owned.count(consumer.Get()) || permittedConsumers.count(consumer.Get()),"terminal_has_foreign_native_listener");
                 }
             }
-        Collect(network,all);
+        Collect(network.Get(),all);
         for(const auto& node:all)if(!owned.count(node.Get()))for(const auto& [name,entry]:node->GetPropertiesList())
             if(auto input=dynamic_cast<UIPropertyInput*>(entry.Property.Get())){
                 // A public tree port aliases a property of an owned section;
@@ -291,6 +291,11 @@ void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& exp
 }
 bool NNeuronAxoneTimeLearner::ACalculate(void){
     auto& state=*implementation;
+    if(state.phase=="TerminalVerified"){
+        try{state.Revision();state.CheckExposure();}
+        catch(const std::exception& error){state.Invalid(error.what());}
+        PublishState();return true;
+    }
     if(state.phase!="Observing"){PublishState();return true;}
     try{
         state.Revision();
@@ -390,5 +395,9 @@ void NNeuronAxoneTimeLearner::SetSampleSink(std::function<void(const AxoneLearne
     Need(implementation->phase!="Observing","cannot_replace_sample_sink_during_presentation");implementation->sink=std::move(sink);
 }
 QJsonObject NNeuronAxoneTimeLearner::LastPresentation()const{return implementation->last;}
-bool NNeuronAxoneTimeLearner::HasVerifiedTerminalAlignment()const{return implementation->verified;}
+bool NNeuronAxoneTimeLearner::HasVerifiedTerminalAlignment()const{
+    if(!implementation->verified)return false;
+    try{implementation->Revision(true);implementation->CheckExposure();return true;}
+    catch(const std::exception&){return false;}
+}
 }
