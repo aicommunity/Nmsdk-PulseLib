@@ -304,7 +304,7 @@ bool NNeuronAxoneTimeLearner::ACalculate(void){
         const double time=GetEnvironment()->GetTime().GetDoubleTime();
         Need(std::abs((time-state.startTime)-double(tick)/state.frequency)<=1e-12,"missing_duplicate_or_nonuniform_model_tick");
         AxoneLearnerSample sample;sample.tick=tick;sample.time=time;sample.source=Scalar(state.source->Output.GetData());
-        sample.receiverDecisionPotential=state.zone->NeuralPotential.GetData();Need(std::isfinite(sample.receiverDecisionPotential),"nonfinite_receiver_decision_potential");
+        sample.receiverDecisionPotential=state.zone->GetNeuralPotential();Need(std::isfinite(sample.receiverDecisionPotential),"nonfinite_receiver_decision_potential");
         for(const auto& path:state.paths){sample.terminalOutputs.push_back(Scalar(path.chain->Output.GetData()));
             sample.somaPotentials.push_back(Scalar(path.soma->SumPotential.GetData()));}
         if(sample.source>.5 && !state.sourceSeen){state.sourceSeen=true;++state.actual;}
