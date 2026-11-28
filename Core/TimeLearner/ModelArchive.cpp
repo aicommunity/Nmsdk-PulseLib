@@ -309,6 +309,30 @@ void CheckXmlNode(USerStorageXML& xml, const QString& path, const std::map<QStri
             if(!xml.SelectNode(section)) continue;
             const auto count = xml.GetNumNodes(i.key().toStdString());
             if(count > 1) Fail("duplicate_archive_parameter", path + ":" + i.key());
+            if(count==1)
+            {
+                const auto parameter=i.value().toObject();
+                const auto data=parameter["data"].toObject();
+                // Native readers select the actual property's C++ type and
+                // may ignore a contradictory XML Type tag. Validate scalar
+                // declarations before loading even a resigned DATA1 archive.
+                if(!parameter["binding"].toBool() && xml.SelectNode(i.key().toStdString()))
+                {
+                    const auto type=xml.GetNodeAttribute("Type");
+                    const auto kind=data["type"].toString();
+                    auto domain=UXmlIntegralDomain::Nominal;
+                    if(kind=="signed_integer")domain=UXmlIntegralDomain::SignedValue;
+                    if(kind=="unsigned_integer")domain=UXmlIntegralDomain::UnsignedValue;
+                    if(domain!=UXmlIntegralDomain::Nominal &&
+                       (!SamePortableXmlType(type,type,domain,xml.GetNodeText()) ||
+                        QString::fromStdString(xml.GetNodeText())!=data["value"].toString()))
+                        Fail("archive_parameter_type_or_value_mismatch",path+":"+i.key());
+                    const char* scalar=kind=="binary64"?"double":kind=="boolean"?"bool":kind=="utf8"?"std::string":nullptr;
+                    if(scalar && !SamePortableXmlType(type,scalar))
+                        Fail("archive_parameter_type_or_value_mismatch",path+":"+i.key());
+                    xml.SelectUp();
+                }
+            }
             present = present || count == 1; xml.SelectUp();
         }
         if(!present && !(i.key()=="FeedbackGain" && inheritedFeedback.count(path)))
@@ -355,6 +379,95 @@ void CheckSnapshot(const QJsonObject& snapshot,const std::set<QString>& inherite
        !xml.SelectNode(RequiredString(snapshot,"component_name").toStdString()))
         Fail("invalid_native_xml", "root");
     CheckXmlNode(xml, "$", nodes,inheritedFeedback);
+}
+
+bool SamePortableSnapshot(QJsonObject first,QJsonObject second)
+{
+    CheckSnapshot(first);CheckSnapshot(second);
+    if(first["identity"]!=second["identity"] || first["component_name"]!=second["component_name"])return false;
+    // ModelIdentity already describes integer properties as exact signed or
+    // unsigned values, not C++ ABI layouts. Apply that owner contract only to
+    // those verified scalar fields. Dynamic state and unknown nodes remain
+    // nominal; no property-name whitelist or global long/u64 alias is used.
+    USerStorageXML::PortableIntegralFields fields;
+    std::map<QString,QJsonObject> nodes;
+    for(const auto& entry:first["identity"].toObject()["model"].toObject()["nodes"].toArray())
+    {const auto node=entry.toObject();nodes.emplace(node["path"].toString(),node);}
+    std::function<void(const QString&,std::vector<std::string>)> collect;
+    collect=[&](const QString& path,std::vector<std::string> xmlPath) {
+        const auto found=nodes.find(path);if(found==nodes.end())Fail("unexpected_archive_node",path);
+        const auto parameters=found->second["parameters"].toObject();
+        for(auto i=parameters.begin();i!=parameters.end();++i)
+        {
+            const auto parameter=i.value().toObject();if(parameter["binding"].toBool())continue;
+            const auto kind=parameter["data"].toObject()["type"].toString();
+            if(kind!="signed_integer" && kind!="unsigned_integer")continue;
+            for(const auto* section:{"Parameters","State"})
+            {
+                auto field=xmlPath;field.push_back(section);field.push_back(i.key().toStdString());
+                fields.emplace(std::move(field),kind=="signed_integer"?UXmlIntegralDomain::SignedValue:UXmlIntegralDomain::UnsignedValue);
+            }
+        }
+        for(const auto& child:found->second["child_order"].toArray())
+        {
+            auto next=xmlPath;next.push_back("Components");next.push_back(child.toString().toStdString());
+            collect(path+"."+child.toString(),std::move(next));
+        }
+    };
+    collect("$",{GraphRoot,first["component_name"].toString().toStdString()});
+    USerStorageXML left,right;
+    if(!left.Load(first["native_xml"].toString().toStdString(),GraphRoot) ||
+       !right.Load(second["native_xml"].toString().toStdString(),GraphRoot) ||
+       !left.SamePortableSerialization(right,fields))return false;
+    // Original XML bytes and their digests have already been checked. The
+    // complete token comparison above is mandatory before comparing the rest.
+    for(auto* snapshot:{&first,&second})
+    {snapshot->remove("native_xml");snapshot->remove("native_xml_sha256");}
+    return first==second;
+}
+
+// A class image is a definition, not an input-buffer checkpoint. The native
+// NPMembraneBio feedback consumer sums this disconnected matrix, so its empty
+// buffer and one exact zero are the same neutral input. Copy/Take/Load can
+// produce either extent. Canonicalize only this private XML copy; never change
+// the live graph, shared prototype, connected input or other native classes.
+QJsonObject CanonicalPrivateMembraneImage(QJsonObject snapshot,const QString& nativeClass)
+{
+    CheckSnapshot(snapshot);
+    if(nativeClass!="NPMembraneBio" || snapshot["component_class"]!=QJsonValue(nativeClass))return snapshot;
+    const auto model=snapshot["identity"].toObject()["model"].toObject();
+    const QJsonValue endpoint("$:InputFeedbackSignal");
+    for(const auto& entry:model["bindings"].toArray())
+    {
+        const auto binding=entry.toObject();
+        if(binding["target"]==endpoint || binding["source"]==endpoint)return snapshot;
+    }
+    USerStorageXML xml;
+    if(!xml.Load(snapshot["native_xml"].toString().toStdString(),GraphRoot) ||
+       !xml.SelectNode(snapshot["component_name"].toString().toStdString()) ||
+       xml.GetNumNodes("State")!=1 || !xml.SelectNode("State") ||
+       xml.GetNumNodes("InputFeedbackSignal")!=1 || !xml.SelectNode("InputFeedbackSignal"))return snapshot;
+    const auto type=xml.GetNodeAttribute("Type");
+    const auto rows=xml.GetNodeAttribute("Rows"),cols=xml.GetNodeAttribute("Cols");
+    const auto text=xml.GetNodeText();
+    bool valid=false;
+    const double value=QString::fromStdString(text).toDouble(&valid);
+    const bool empty=rows=="0" && cols=="0" && text.empty();
+    const bool neutralScalar=rows=="1" && cols=="1" && valid && std::isfinite(value) && value==0.;
+    if((type!="MDMatrix<d>" && type!="MDMatrix<double>") || xml.GetNumNodes()!=0 ||
+       xml.GetNodeAttribute("PType")!=std::to_string(ptInput|ptPubState) ||
+       xml.GetNodeAttribute("IoType")!="17" || (!empty && !neutralScalar))return snapshot;
+    // Serialize both neutral representations through the same XML path. The
+    // native parser expands empty string nodes on Load; doing this only for
+    // the scalar cache makes unrelated empty tags differ on the next export.
+    if(!xml.SetNodeAttribute("Rows","0") || !xml.SetNodeAttribute("Cols","0") || !xml.SetNodeText(""))
+        Fail("archive_serialization_failed","private membrane neutral feedback");
+    xml.SelectRoot();std::string bytes;
+    if(!xml.Save(bytes))Fail("archive_serialization_failed","private membrane native XML Save");
+    snapshot["native_xml"]=QString::fromStdString(bytes);
+    snapshot["native_xml_sha256"]=XmlDigest(snapshot["native_xml"].toString());
+    CheckSnapshot(snapshot);
+    return snapshot;
 }
 
 std::map<QString, UIPropertyOutput*> BoundaryOutputs(const QJsonObject& identity,
@@ -501,13 +614,8 @@ QJsonObject ImageSnapshot(UEPtr<UStorage> storage, UEPtr<UEnvironment> environme
     // A pooled native-required instance can already be initialized. Init alone
     // does not guarantee a fresh reset state for this private image snapshot.
     object->SetEnvironment(environment); InitializeAndResetNative(object);
-    // Copy/pooled objects can retain a different disconnected-input extent
-    // (for example a zero 1x1 feedback input versus an empty native-loaded
-    // input). Images are model definitions, not dynamic checkpoints. Use the
-    // same native Load/Init/Reset representation as the imported image and
-    // verify the entire effective physical identity, rather than patching
-    // individual input/state properties or changing the shared prototype.
-    return RestSnapshot(object);
+    auto snapshot=RestSnapshot(object);
+    return CanonicalPrivateMembraneImage(snapshot,source.kind=="derived_image"?source.base:name);
 }
 QJsonArray ImageDefinitions(UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,
     const QJsonObject& identity,const std::vector<std::string>& additionalImageRoots)
@@ -783,6 +891,46 @@ UEPtr<UContainer> ImportDatasetSnapshot(const QJsonObject& snapshot,UEPtr<UStora
     Lease candidate{storage,LoadSnapshot(snapshot,storage,environment)};
     if(!dynamic_pointer_cast<NMSDK::NDatasetMatrix>(candidate.object))Fail("unsupported_auxiliary_graph","NDatasetMatrix required");
     return candidate.Release();
+}
+
+bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second)
+{
+    const auto validHeader=[](QJsonObject archive) {
+        const auto digest=archive.take("sha256");const int version=archive["schema_version"].toInt();
+        return digest.isString() && digest.toString()==CanonicalModelDataSha256(archive) &&
+            (version==1 || version==2) && archive["schema_version"]==QJsonValue(version) &&
+            archive["kind"]==QJsonValue("timelearner_model_archive") &&
+            archive["encoding"]==QJsonValue(QString("native-xml-and-model-identity-v%1").arg(version)) &&
+            archive["dynamic_checkpoint"]==QJsonValue(false) && archive["graph"].isObject() &&
+            archive["class_definitions"].isArray();
+    };
+    if(!validHeader(first) || !validHeader(second))return false;
+    try
+    {
+        if(!SamePortableSnapshot(first["graph"].toObject(),second["graph"].toObject()))return false;
+        const auto left=first["class_definitions"].toArray(),right=second["class_definitions"].toArray();
+        if(left.size()!=right.size())return false;
+        for(int index=0;index<left.size();++index)
+        {
+            if(!left[index].isObject() || !right[index].isObject())return false;
+            auto a=left[index].toObject(),b=right[index].toObject();
+            if(!a["snapshot"].isObject() || !b["snapshot"].isObject())return false;
+            const auto imageClass=[](const QJsonObject& definition) {
+                return definition["kind"]==QJsonValue("derived_image")?
+                    definition["base_class"].toString():definition["name"].toString();
+            };
+            if(!SamePortableSnapshot(CanonicalPrivateMembraneImage(a["snapshot"].toObject(),imageClass(a)),
+                                     CanonicalPrivateMembraneImage(b["snapshot"].toObject(),imageClass(b))))return false;
+            a.remove("snapshot");b.remove("snapshot");if(a!=b)return false;
+        }
+        auto a=first,b=second;
+        // Replace only the representations whose complete comparison passed.
+        // Metadata, definitions' order/dependencies and unknown fields remain
+        // exact; neither a comparison view nor a new digest is persisted.
+        a["graph"]=b["graph"];a["class_definitions"]=b["class_definitions"];
+        a.remove("sha256");b.remove("sha256");return a==b;
+    }
+    catch(const ModelArchiveError&){return false;}
 }
 
 void PrepareModelArchive(const QJsonObject& archive,UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const QString& implementationId)

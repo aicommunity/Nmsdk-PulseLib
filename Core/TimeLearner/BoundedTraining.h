@@ -4,11 +4,18 @@
 #include "ResistanceDomain.h"
 #include "TrainingCapacitance.h"
 #include <memory>
+#include <map>
 
 namespace NMSDK::TimeLearner {
 enum class TrainingStatus { Searching, Verifying, Exact, SearchUnresolved, BudgetExhausted,
     InvalidModel, InvalidObservation, ExternalStop };
 enum class InvalidMeasurementRecovery { RetrySameCandidate, AdvanceUnassignedBurst, AdvanceRejectedCandidateWindow };
+// Sequential preserves historical bounded-controller declarations. The opt-in
+// Classic mode yields only at a completed candidate (including all repeats),
+// never between an anchor and its input or in the middle of a native burst.
+enum class InputTraversalPolicy { Sequential, ClassicCandidateRoundRobin };
+inline constexpr std::size_t DefaultTraversalSeedElements=131072;
+inline constexpr std::size_t DefaultCandidatesPerInputVisit=1;
 struct InputSearchBounds {
     int minimumLength=1,maximumLength=1,minimumSynapses=1,maximumSynapses=128;
     double minimumResistance=0.,maximumResistance=0.;
@@ -50,9 +57,30 @@ struct BoundedTrainingConfig {
     // sealed protocol5 AdvanceRejectedCandidateWindow are distinct policies.
     // Neither can skip reference capture or a final-verification input.
     InvalidMeasurementRecovery invalidMeasurementRecovery=InvalidMeasurementRecovery::RetrySameCandidate;
+    // Opt-in N0 coupled search. Zero preserves the historical proposal order.
+    // One input shares this finite allowance across all C contexts and sweeps;
+    // improvements, revisits and invalid observations never replenish it.
+    std::size_t maximumN0LengthProposals=0;
+    InputTraversalPolicy inputTraversal=InputTraversalPolicy::Sequential;
+    // Explicit scheduling quantum, in COMPLETE measured candidates. Three
+    // allows a fresh length trend before another input changes the background;
+    // one retains the first standalone candidate. This is not a tolerance.
+    std::size_t candidatesPerInputVisit=DefaultCandidatesPerInputVisit;
+    // Aggregate initial L/Ns/Rs seed storage across retained input/C cursors.
+    // Measurement history remains bounded separately by the global budgets.
+    std::size_t maximumTraversalSeedElements=DefaultTraversalSeedElements;
 };
+void ValidateN0LengthProposalBudget(const BoundedTrainingConfig& configuration);
 void ValidateInvalidMeasurementRecovery(InvalidMeasurementRecovery policy,std::size_t invalidAllowance);
+// Shared native declaration validation, before admission or serialization.
+// Branch keeps its own reverse traversal and rejects a Classic-only choice.
+void ValidateNativeInputTraversalConfiguration(const BoundedTrainingConfig& configuration);
+void ValidateNativeInputTraversalConfiguration(const BoundedTrainingConfig& configuration,ProbeRouting routing);
+// Numeric/routing preflight only; grants no reference/measurement authority.
+void ValidateInputTraversalConfiguration(const VerificationProtocol& protocol,const BoundedTrainingConfig& configuration);
 enum class TrainingActionKind { Edit, Probe, ResistanceDomain };
+enum class TrainingMeasurementPurpose { Exploration, ProposalRecheck, SelectedStateRestore, FinalVerification };
+const char* TrainingMeasurementPurposeName(TrainingMeasurementPurpose purpose);
 struct TrainingAction {
     TrainingActionKind kind=TrainingActionKind::Probe;
     std::size_t serial=0,inputIndex=0,modelEpoch=0;
@@ -60,6 +88,7 @@ struct TrainingAction {
     std::vector<InputParameters> parameters;
     bool finalVerification=false;
     std::optional<TrainingCapacitance> capacitance={};
+    TrainingMeasurementPurpose purpose=TrainingMeasurementPurpose::Exploration;
 };
 struct CandidateEvidence {
     std::size_t inputIndex=0,modelEpoch=0;
@@ -71,6 +100,14 @@ struct CandidateEvidence {
     bool withinTiming=false,withinAmplitude=false;
     std::vector<InputParameters> fullParameters;
     std::optional<TrainingCapacitance> capacitance={};
+    TrainingMeasurementPurpose purpose=TrainingMeasurementPurpose::Exploration;
+};
+// The controller's completed local ranking decision, retained after moving to
+// the next input. This is evidence for a future native graph checkpoint, not a
+// physical snapshot, restoration capability or all-input certificate.
+struct MeasuredCandidateSelection {
+    std::size_t serial=0,sweep=0,inputPosition=0;
+    CandidateEvidence candidate;
 };
 struct TrainingRejection { std::string trialId,reason; };
 enum class CandidateRecoveryDisposition { CursorAdvanced, InvalidBudgetStop, RestoredBestStop };
@@ -157,6 +194,7 @@ public:
     const std::string& Reason() const { return stopReason; }
     const std::optional<TrainingCertificate>& Certificate() const;
     const std::vector<CandidateEvidence>& Evidence() const { return evidence; }
+    const std::optional<MeasuredCandidateSelection>& SelectedMeasuredBoundary() const {return selectedMeasuredBoundary;}
     const std::vector<TrainingRejection>& Rejected() const { return rejected; }
     const std::vector<CandidateRecoveryEvidence>& Recoveries() const { return recoveries; }
     const std::vector<CandidateWindowRecoveryEvidence>& CandidateWindowRecoveries() const {return candidateWindowRecoveries;}
@@ -180,10 +218,10 @@ private:
     TrainingStatus status=TrainingStatus::Searching;
     std::string stopReason;
     Phase phase=Phase::Candidate;
-    std::vector<InputParameters> current,background;
-    std::optional<TrainingCapacitance> currentCapacitance,backgroundCapacitance;
+    std::vector<InputParameters> current;
+    std::optional<TrainingCapacitance> currentCapacitance;
     std::vector<std::size_t> order;
-    std::size_t position=0,sweep=0,candidates=0;
+    std::size_t position=0,sweep=0;
     std::size_t serial=0,epoch=0,probes=0,edits=0,invalid=0,acceptedComposite=0;
     std::string revision,anchorTrial;
     std::string compositeAnchorWitness;
@@ -191,8 +229,10 @@ private:
     std::optional<TrainingAction> pending;
     std::optional<PreparedVerificationProbe> armed;
     std::optional<PreparedCompositeMeasurement> compositeArmed;
-    std::optional<CandidateEvidence> best;
-    bool restoringBest=false;
+    // Do not clear with the local cursor: an adapter must still observe a
+    // selection made immediately before AdvanceInput or terminal Stop.
+    std::optional<MeasuredCandidateSelection> selectedMeasuredBoundary;
+    std::map<std::size_t,std::size_t> n0LengthProposalsIssued;
     // Enumeration state belongs to a single physical search context. Keeping
     // it separate from measurements/references enables fair bounded traversal
     // of joint physical candidates without resetting the training session.
@@ -229,23 +269,59 @@ private:
         std::size_t n1RecoveryCount=0;
         bool n1RecoveryPreferMinimum=false,n1RecoveryFallbackAllowed=false;
     };
-    CandidateCursor cursor;
     struct CapacitanceContext {
         CandidateCursor suspended;
         std::optional<double> absoluteScale={};
         bool exhausted=false;
     };
-    // The active cursor lives in cursor; only inactive cursors are suspended.
-    std::vector<CapacitanceContext> capacitanceContexts;
-    std::size_t activeCapacitanceContext=0,nextCapacitanceContext=0;
-    std::vector<std::pair<std::vector<InputParameters>,std::optional<TrainingCapacitance>>> issuedJointCandidates;
+    struct JointCandidate {
+        std::vector<InputParameters> parameters;
+        std::optional<TrainingCapacitance> capacitance;
+        // Native N1 preview identity: equal scalar parameters/C are not proof
+        // of equal physical bindings, allocated graph or effective children.
+        // Empty only for the standalone/no-domain and N0 paths.
+        std::string modelScope;
+    };
+    // Workspace of the current input search, deliberately separate from the
+    // attempt-wide budgets, replay guards, pending/armed measurements and the
+    // independent final-verification owner. This is NOT a model checkpoint.
+    // Historical fullParameters/C maps and residuals cannot be reapplied to a
+    // changed background as though they were fresh evidence for that graph.
+    struct InputSearchState {
+        std::vector<InputParameters> background;
+        std::optional<TrainingCapacitance> backgroundCapacitance;
+        std::size_t candidates=0;
+        std::size_t candidatesInVisit=0;
+        std::optional<CandidateEvidence> best;
+        // Indices into immutable attempt evidence, not graph checkpoints.
+        // Keep the best coordinates from EACH completed visit. Historical
+        // residuals never enter ranking after another input changes the graph.
+        std::optional<std::size_t> visitBestEvidence;
+        std::vector<std::size_t> retainedVisitProposals;
+        bool selectingProposals=false,selectionDomainReady=false;
+        std::size_t selectionCursor=0;
+        std::string selectionDomainScope;
+        std::size_t suspendedAtEpoch=0;
+        bool restoringBest=false;
+        CandidateCursor cursor;
+        // Only inactive C cursors are suspended; the active one is cursor.
+        std::vector<CapacitanceContext> capacitanceContexts;
+        std::size_t activeCapacitanceContext=0,nextCapacitanceContext=0;
+        std::vector<JointCandidate> issuedJointCandidates;
+        std::vector<CandidateEvidence> candidateMeasurements;
+    };
+    InputSearchState inputSearch;
+    std::vector<std::optional<InputSearchState>> suspendedInputs;
+    std::vector<bool> completedInputs;
+    // Once the remaining budget is reserved for selection, no input may
+    // spend it on new exploration. It is never replenished at a revisit.
+    bool classicSelectionOnly=false;
     void SelectCapacitanceContext(std::size_t index);
     void AdvanceCapacitanceContext();
     std::optional<TrainingCapacitance> CandidateCapacitance(const std::vector<InputParameters>& parameters) const;
     bool requireResistanceDomains=false;
     std::vector<ResistanceDomainAssessment> domains;
     std::vector<CandidateEvidence> evidence;
-    std::vector<CandidateEvidence> candidateMeasurements;
     std::vector<CandidateRepeatEvidence> candidateRepeats;
     std::vector<TrainingRejection> rejected;
     std::vector<CandidateRecoveryEvidence> recoveries;
@@ -256,6 +332,14 @@ private:
     std::unique_ptr<FinalVerificationSession> verification;
     std::size_t verificationInvalidAccounted=0;
     void BeginInput();
+    void BeginInputSweep();
+    void SelectRoundRobinInput();
+    void RebaseClassicInputSearch();
+    bool SameClassicProposal(std::size_t a,std::size_t b,std::size_t input) const;
+    void RetainClassicVisitProposal();
+    bool CanAffordClassicExploration() const;
+    void BeginClassicProposalSelection();
+    bool RoundRobinInputs() const;
     void InitializeDecisionState();
     void ArmTyped(std::size_t,const PreparedCompositeMeasurement&,const CandidateWindowReferenceSet*);
     void ConsumeTyped(const ValidatedCompositeMeasurement&,const std::string&,const CandidateWindowReferenceSet*);
@@ -267,10 +351,14 @@ private:
     bool PrepareCandidate(std::vector<InputParameters>& parameters) const;
     bool NextCandidate(std::vector<InputParameters>& parameters);
     enum class DynamicCandidate { Candidate, NeedDomain, Exhausted };
+    DynamicCandidate NextClassicSelectionCandidate(std::vector<InputParameters>&,
+        std::optional<TrainingCapacitance>&);
+    void RejectClassicSelectionProposal(const std::string& reason);
     DynamicCandidate NextDomainCandidate(std::vector<InputParameters>& parameters);
     void AdvanceDomainGeometry();
     void PrioritizeMeasuredLength(const CandidateEvidence& measurement);
     void PrioritizeN0Neighbors(const CandidateEvidence& measurement);
+    bool PrioritizeN0LengthNeighborhood();
     void PrioritizeRejectedN0BranchLength();
     void PrioritizeRejectedN1();
     bool QueueRejectedN1Geometry(bool allowSameLength);

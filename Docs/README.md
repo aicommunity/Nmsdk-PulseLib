@@ -1,6 +1,7 @@
 # Nmsdk-PulseLib - Документация
 
 - [Диагностические подмножества импульсов: native API, приёмка ещё открыта](StimulusSubsetDiagnostic.ru.md)
+- [Полная физическая модель отдельно от истории: DATA export, проверки ещё открыты](TimeLearner/PhysicalModelData.ru.md)
 
 ## RU
 
@@ -206,3 +207,8 @@ For overview information see root project documentation:
 - [Documentation-Status.md](Documentation-Status.md) - documentation status and code sync checklist
 - [FAQ.md](FAQ.md) - frequently asked questions
 - [CONTRIBUTING-docs.md](CONTRIBUTING-docs.md) - documentation extension guide
+# Предложение числа синапсов
+
+Исследуемый вариант контроллера2:
+[измеренный подбор Nₛ](TimeLearner/MeasuredSynapseCountSearch.ru.md).
+Приёмка нативного алгоритма ещё не завершена.
