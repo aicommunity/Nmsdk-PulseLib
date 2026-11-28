@@ -310,6 +310,10 @@ std::string NAxoneTreeChain::ResolvePortPath(const std::string& port) const
 
 bool NAxoneTreeChain::AReset(void)
 {
+    // UStorage::ReturnObject sets Activity=false after children and ownership
+    // are released; UContainer::SetActivity calls Reset. No topology remains
+    // to reorder at that point, but the scalar source state can still reset.
+    if(releasing) return NAxoneCommon::AReset();
     // Native serialization owns the graph and learned child parameters.
     active = ParseTopology(Topology.GetData());
     UpdateComputationOrder();
