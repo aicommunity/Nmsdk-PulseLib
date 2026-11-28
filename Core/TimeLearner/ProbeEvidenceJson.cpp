@@ -27,7 +27,7 @@ QJsonValue Maybe(const std::optional<double>& value)
 QJsonArray Strings(const std::vector<std::string>& values)
 {QJsonArray result;for(const auto& value:values)result.append(Text(value));return result;}
 QString Routing(ProbeRouting routing)
-{if(routing==ProbeRouting::ClassicBurst)return "classic_burst";if(routing==ProbeRouting::BranchSoloBurst)return "branch_solo_burst";throw std::invalid_argument("unknown_probe_routing");}
+{if(routing==ProbeRouting::ClassicBurst)return "classic_burst";if(routing==ProbeRouting::BranchSoloBurst)return "branch_solo_burst";if(routing==ProbeRouting::AxoneFullBurst)return "axone_full_burst";throw std::invalid_argument("unknown_probe_routing");}
 QString Assignment(WaveAssignmentPolicy policy)
 {if(policy==WaveAssignmentPolicy::WindowOnly)return "window_only";if(policy==WaveAssignmentPolicy::OrderedWholeBurst)return "ordered_whole_burst";throw std::invalid_argument("unknown_wave_assignment");}
 QString Selection(PeakSelectionPolicy policy)
