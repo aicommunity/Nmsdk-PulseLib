@@ -77,6 +77,8 @@ bool NAxoneDelay::ADefault(void)
  DelayTime = 0.001;
  if(!DelaySteps(DelayTime.GetData(), TimeStep.GetData(), desired_buffer_length))
   throw std::runtime_error("NAxoneDelay: invalid factory delay");
+ buffer_frequency = TimeStep.GetData();
+ buffer_delay = DelayTime.GetData();
  buffer.clear();
  return NAxoneCommon::ADefault();
 }
