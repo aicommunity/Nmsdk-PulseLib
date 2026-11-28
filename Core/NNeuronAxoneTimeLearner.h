@@ -20,13 +20,13 @@ struct AxoneLearnerSample {
 // The coordinator resets/advances the root model between presentations.
 class RDK_LIB_TYPE NNeuronAxoneTimeLearner:public RDK::UNet {
 public:
-    RDK::UProperty<int,NNeuronAxoneTimeLearner,RDK::ptPubParameter> ControllerVersion;
-    RDK::UProperty<std::string,NNeuronAxoneTimeLearner,RDK::ptPubParameter> SourcePath,TreePath,ReceiverPath,PathBindings;
-    RDK::UProperty<int,NNeuronAxoneTimeLearner,RDK::ptPubParameter> MaximumPresentations;
-    RDK::UProperty<double,NNeuronAxoneTimeLearner,RDK::ptPubParameter> MaximumInternodeDelay,AlignmentTolerance;
-    RDK::UProperty<std::string,NNeuronAxoneTimeLearner,RDK::ptPubState> State,FailureReason;
-    RDK::UProperty<int,NNeuronAxoneTimeLearner,RDK::ptPubState> RequestedPresentations,ActualPresentations,CompletedObservations;
-    RDK::UProperty<bool,NNeuronAxoneTimeLearner,RDK::ptPubState> TerminalAlignmentVerified;
+    RDK::UProperty<int,NNeuronAxoneTimeLearner,::ptPubParameter> ControllerVersion;
+    RDK::UProperty<std::string,NNeuronAxoneTimeLearner,::ptPubParameter> SourcePath,TreePath,ReceiverPath,PathBindings;
+    RDK::UProperty<int,NNeuronAxoneTimeLearner,::ptPubParameter> MaximumPresentations;
+    RDK::UProperty<double,NNeuronAxoneTimeLearner,::ptPubParameter> MaximumInternodeDelay,AlignmentTolerance;
+    RDK::UProperty<std::string,NNeuronAxoneTimeLearner,::ptPubState> State,FailureReason;
+    RDK::UProperty<int,NNeuronAxoneTimeLearner,::ptPubState> RequestedPresentations,ActualPresentations,CompletedObservations;
+    RDK::UProperty<bool,NNeuronAxoneTimeLearner,::ptPubState> TerminalAlignmentVerified;
 
     NNeuronAxoneTimeLearner();
     ~NNeuronAxoneTimeLearner() override;
