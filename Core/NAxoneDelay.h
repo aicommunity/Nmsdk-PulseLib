@@ -32,6 +32,9 @@ UProperty<double,NAxoneDelay, ptPubParameter> DelayTime;
 protected:
 std::list<MDMatrix<double> > buffer;
 int desired_buffer_length;
+UTime buffer_frequency;
+double buffer_delay;
+void SynchronizeBuffer(bool reset);
 
 public:
 NAxoneDelay(void);
