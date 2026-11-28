@@ -1721,6 +1721,14 @@ UploadClass("NPredictor",cont);
  cont->Build();
  UploadClass("NNeuronTimeLearnerBranch",cont);
 
+ // A controller over explicitly bound network-owned physical components.
+ // Default/Build do not construct or reset an external source or neuron.
+ cont=new NNeuronAxoneTimeLearner;
+ cont->SetName("NeuronAxoneTimeLearner");
+ cont->Default();
+ cont->Build();
+ UploadClass("NNeuronAxoneTimeLearner",cont);
+
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();
