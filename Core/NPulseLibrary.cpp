@@ -521,6 +521,11 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->Default();
  UploadClass("NAxoneChainAndDelay",cont);
 
+ cont=new NAxoneTreeChain;
+ cont->SetName("AxoneTreeChain");
+ cont->Default();
+ UploadClass("NAxoneTreeChain",cont);
+
  cont=dynamic_pointer_cast<UContainer>(dynamic_cast<UStorage*>(storage)->TakeObject("NCGenerator"));
  cont->SetName("PNeuronNegCGenerator");
  dynamic_cast<NConstGenerator*>(cont)->Amplitude=-2;

@@ -17,9 +17,25 @@ See file license.txt for more information
 #define NAXONE_DELAY_CPP
 
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include "NAxoneDelay.h"
 
 namespace NMSDK {
+
+namespace {
+bool DelaySteps(double delay, double frequency, int& steps)
+{
+ if(!std::isfinite(delay) || delay <= 0.0 ||
+    !std::isfinite(frequency) || frequency < 0.0)
+  return false;
+ const double requested = delay * frequency;
+ if(!std::isfinite(requested) || requested > std::numeric_limits<int>::max())
+  return false;
+ steps = static_cast<int>(requested);
+ return true;
+}
+}
 
 NAxoneDelay::NAxoneDelay(void)
  : DelayTime("DelayTime",this,&NAxoneDelay::SetDelayTime)
@@ -33,9 +49,10 @@ NAxoneDelay::~NAxoneDelay(void)
 
 bool NAxoneDelay::SetDelayTime(const double &value)
 {
- if(value <= 0.0)
+ int steps = 0;
+ if(!DelaySteps(value, TimeStep.GetData(), steps))
   return false;
- desired_buffer_length = int(value*TimeStep);
+ desired_buffer_length = steps;
  buffer.clear();
  return true;
 }
@@ -54,14 +71,20 @@ bool NAxoneDelay::CheckComponentType(UEPtr<UContainer> comp) const
 bool NAxoneDelay::ADefault(void)
 {
  DelayTime = 0.001;
- desired_buffer_length = int(DelayTime*TimeStep);
+ if(!DelaySteps(DelayTime.GetData(), TimeStep.GetData(), desired_buffer_length))
+  throw std::runtime_error("NAxoneDelay: invalid factory delay");
  buffer.clear();
  return NAxoneCommon::ADefault();
 }
 
 bool NAxoneDelay::ABuild(void)
 {
- desired_buffer_length = int(DelayTime*TimeStep);
+ int steps = 0;
+ if(TimeStep.GetData() <= 0 || !DelaySteps(DelayTime.GetData(), TimeStep.GetData(), steps))
+  throw std::runtime_error("NAxoneDelay: invalid delay/frequency or step overflow");
+ if(steps != desired_buffer_length)
+  buffer.clear();
+ desired_buffer_length = steps;
  return true;
 }
 

@@ -34,6 +34,7 @@ See file license.txt for more information
 #include "NAxoneSegment.h"
 #include "NAxoneChain.h"
 #include "NAxoneChainAndDelay.h"
+#include "NAxoneTreeChain.h"
 
 
 #include "NMExtrapolator.h"

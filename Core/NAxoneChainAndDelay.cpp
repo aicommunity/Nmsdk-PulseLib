@@ -18,6 +18,9 @@ See file license.txt for more information
 
 #include "NAxoneChainAndDelay.h"
 #include <sstream>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 
 namespace NMSDK {
 
@@ -67,10 +70,20 @@ bool NAxoneChainAndDelay::SetNumNodes(const int &value)
 
 bool NAxoneChainAndDelay::SetInternodeDelayTime(const double &value)
 {
- if(value <= 0.0)
+ if(!std::isfinite(value) || value <= 0.0 ||
+    !std::isfinite(value * GetTimeStep()) ||
+    value * GetTimeStep() > std::numeric_limits<int>::max())
   return false;
- Ready=false;
  const int n = NumNodes.GetData();
+ // Preflight every existing buffer before changing any child.
+ for(int i=1;i<n;++i)
+ {
+  auto delay = dynamic_pointer_cast<NAxoneDelay>(GetComponent(DelayName(i), true));
+  if(delay && (!std::isfinite(value * delay->GetTimeStep()) ||
+               value * delay->GetTimeStep() > std::numeric_limits<int>::max()))
+   return false;
+ }
+ Ready=false;
  for(int i=1;i<n;++i)
  {
   UEPtr<NAxoneDelay> d =
@@ -155,7 +168,9 @@ bool NAxoneChainAndDelay::ADefault(void)
 
 bool NAxoneChainAndDelay::ABuild(void)
 {
- return BuildStructure();
+ if(!BuildStructure())
+  throw std::runtime_error("NAxoneChainAndDelay: invalid node/internode structure");
+ return true;
 }
 
 bool NAxoneChainAndDelay::Build(void)
@@ -202,18 +217,26 @@ bool NAxoneChainAndDelay::BuildStructure(void)
  for(int i=1;i<=n;++i)
  {
   const std::string seg_name = SegmentName(i);
-  UEPtr<NAxoneSegment> seg =
-   AddMissingComponent<NAxoneSegment>(seg_name, "NAxoneSegment");
+  auto seg = dynamic_pointer_cast<NAxoneSegment>(GetComponent(seg_name, true));
+  const bool existingSegment = bool(seg);
+  if(!seg)
+   seg = AddMissingComponent<NAxoneSegment>(seg_name, "NAxoneSegment");
   if(!seg)
   {
    LogMessage(RDK_EX_WARNING,
     std::string("NAxoneChainAndDelay::BuildStructure failed to create ")+seg_name);
    return false;
   }
-  PropagateSegmentParams(seg);
+  if(!existingSegment)
+   PropagateSegmentParams(seg);
   // UContainer::Build walks existing children before ABuild; segments
   // created here must Build() explicitly (same pattern as Soma in NAxoneSegment).
-  if(!seg->Build())
+  const auto segmentFailure = seg->OperationFailureSequence();
+  seg->Build();
+  if(IsInit() && !seg->IsInit())
+   seg->Init();
+  if(!seg->IsReady() || (IsInit() && !seg->IsInit()) ||
+     seg->HasOperationFailureSince(segmentFailure))
   {
    LogMessage(RDK_EX_WARNING,
     std::string("NAxoneChainAndDelay::BuildStructure: ")+seg_name+
@@ -224,16 +247,26 @@ bool NAxoneChainAndDelay::BuildStructure(void)
   if(i < n)
   {
    const std::string d_name = DelayName(i);
-   UEPtr<NAxoneDelay> d =
-    AddMissingComponent<NAxoneDelay>(d_name, "NAxoneDelay");
+   auto d = dynamic_pointer_cast<NAxoneDelay>(GetComponent(d_name, true));
+   const bool existingDelay = bool(d);
+   if(!d)
+    d = AddMissingComponent<NAxoneDelay>(d_name, "NAxoneDelay");
    if(!d)
    {
     LogMessage(RDK_EX_WARNING,
      std::string("NAxoneChainAndDelay::BuildStructure failed to create ")+d_name);
     return false;
    }
-   d->DelayTime = InternodeDelayTime.GetData();
-   if(!d->Build())
+   // Preserve heterogeneous learned internodes. An explicit assignment to
+   // InternodeDelayTime still deliberately updates all existing internodes.
+   if(!existingDelay)
+    d->DelayTime = InternodeDelayTime.GetData();
+   const auto delayFailure = d->OperationFailureSequence();
+   d->Build();
+   if(IsInit() && !d->IsInit())
+    d->Init();
+   if(!d->IsReady() || (IsInit() && !d->IsInit()) ||
+      d->HasOperationFailureSince(delayFailure))
    {
     LogMessage(RDK_EX_WARNING,
      std::string("NAxoneChainAndDelay::BuildStructure: ")+d_name+

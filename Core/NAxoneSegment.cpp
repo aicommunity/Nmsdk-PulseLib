@@ -17,6 +17,7 @@ See file license.txt for more information
 #define NAXONE_SEGMENT_CPP
 
 #include "NAxoneSegment.h"
+#include <stdexcept>
 
 namespace NMSDK {
 
@@ -94,12 +95,22 @@ bool NAxoneSegment::ADefault(void)
  Soma=0;
  LTZone=0;
  PosGenerator=0;
+ // UContainer::Default resets children before ADefault. This is an explicit
+ // factory reset, unlike Build, Reset, layout or loading an existing graph.
+ auto zone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
+ if(zone)
+ {
+  zone->Threshold = kAxoneSegmentLTZThreshold;
+  zone->ThresholdOff = 0.0;
+ }
  return NAxoneCommon::ADefault();
 }
 
 bool NAxoneSegment::ABuild(void)
 {
- return BuildStructure();
+ if(!BuildStructure())
+  throw std::runtime_error("NAxoneSegment: invalid regenerative structure");
+ return true;
 }
 
 bool NAxoneSegment::Build(void)
@@ -110,14 +121,11 @@ bool NAxoneSegment::Build(void)
 
 void NAxoneSegment::ApplyDiagramLayout(void)
 {
- if(!Inertial)
-  Inertial = dynamic_pointer_cast<NAperiodicLink>(GetComponent("Inertial", true));
- if(!PosGenerator)
-  PosGenerator = dynamic_pointer_cast<NConstGenerator>(GetComponent("PosGenerator", true));
- if(!Soma)
-  Soma = dynamic_pointer_cast<NPulseMembrane>(GetComponent("Soma", true));
- if(!LTZone)
-  LTZone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
+ // Refresh aliases after native load/copy or child replacement.
+ Inertial = dynamic_pointer_cast<NAperiodicLink>(GetComponent("Inertial", true));
+ PosGenerator = dynamic_pointer_cast<NConstGenerator>(GetComponent("PosGenerator", true));
+ Soma = dynamic_pointer_cast<NPulseMembrane>(GetComponent("Soma", true));
+ LTZone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
 
  if(Inertial)
   Inertial->SetCoord(MVector<double,3>(2.0, 6.5, 0.0));
@@ -128,8 +136,6 @@ void NAxoneSegment::ApplyDiagramLayout(void)
  if(LTZone)
  {
   LTZone->SetCoord(MVector<double,3>(14.0, 4.5, 0.0));
-  LTZone->Threshold = kAxoneSegmentLTZThreshold;
-  LTZone->ThresholdOff = 0.0;
  }
 }
 
@@ -176,12 +182,16 @@ bool NAxoneSegment::BuildStructure(void)
    std::string("NAxoneSegment::BuildStructure failed to create Soma: ")+membr_class);
   return false;
  }
- if(!Soma->Build())
+ const auto somaFailure = Soma->OperationFailureSequence();
+ Soma->Build();
+ if(!Soma->IsReady() || Soma->HasOperationFailureSince(somaFailure))
  {
   LogMessage(RDK_EX_WARNING, "NAxoneSegment::BuildStructure: Soma->Build failed");
   return false;
  }
 
+ auto previousZone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
+ const bool existingZone = previousZone && previousZone->GetCompClassName() == ltz_class;
  LTZone = AddMissingComponent<NLTZone>("LTZone", ltz_class);
  if(!LTZone)
  {
@@ -190,6 +200,13 @@ bool NAxoneSegment::BuildStructure(void)
   return false;
  }
 
+ // The stock threshold image is shared with neurons. Set the axon factory
+ // threshold once, without rewriting loaded nodes or custom class images.
+ if(!existingZone && ltz_class == "NPulseLTZoneThreshold")
+ {
+  LTZone->Threshold = kAxoneSegmentLTZThreshold;
+  LTZone->ThresholdOff = 0.0;
+ }
  ApplyDiagramLayout();
 
  NPulseChannelCommon *exc = Soma->GetPosChannel(0);
@@ -216,6 +233,18 @@ bool NAxoneSegment::BuildStructure(void)
  res &= CreateLink(LTZone->GetLongName(this), "Output",
                    Soma->GetLongName(this), "InputFeedbackSignal");
 
+ // Build may create children after the parent has already been initialized.
+ // Init only the new/uninitialized children, after all links exist.
+ if(res && IsInit())
+  for(int i=0;i<GetNumComponents();++i)
+  {
+   auto child = GetComponentByIndex(i);
+   const auto marker = child->OperationFailureSequence();
+   if(!child->IsInit())
+    child->Init();
+   if(!child->IsReady() || !child->IsInit() || child->HasOperationFailureSince(marker))
+    return false;
+  }
  return res;
 }
 

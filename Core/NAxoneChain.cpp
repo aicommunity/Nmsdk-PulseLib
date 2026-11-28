@@ -18,6 +18,7 @@ See file license.txt for more information
 
 #include "NAxoneChain.h"
 #include <sstream>
+#include <stdexcept>
 
 namespace NMSDK {
 
@@ -107,11 +108,14 @@ bool NAxoneChain::SetPosGeneratorClassName(const std::string &value)
 
 NAxoneSegment* NAxoneChain::Elongate(void)
 {
- NumSegments = NumSegments.GetData() + 1;
- Ready=false;
- if(!Build())
+ const int previous = NumSegments.GetData();
+ NumSegments = previous + 1;
+ const auto marker = OperationFailureSequence();
+ Build();
+ if(!IsReady() || HasOperationFailureSince(marker))
  {
-  NumSegments = NumSegments.GetData() - 1;
+  NumSegments = previous;
+  Build(); // Best effort structural recovery; the failure ledger is retained.
   return 0;
  }
  UEPtr<NAxoneSegment> seg =
@@ -152,7 +156,9 @@ bool NAxoneChain::ADefault(void)
 
 bool NAxoneChain::ABuild(void)
 {
- return BuildStructure();
+ if(!BuildStructure())
+  throw std::runtime_error("NAxoneChain: invalid segment structure");
+ return true;
 }
 
 bool NAxoneChain::Build(void)
@@ -188,18 +194,27 @@ bool NAxoneChain::BuildStructure(void)
  for(int i=1;i<=n;++i)
  {
   const std::string name = SegmentName(i);
-  UEPtr<NAxoneSegment> seg =
-   AddMissingComponent<NAxoneSegment>(name, "NAxoneSegment");
+  auto seg = dynamic_pointer_cast<NAxoneSegment>(GetComponent(name, true));
+  const bool existingSegment = bool(seg);
+  if(!seg)
+   seg = AddMissingComponent<NAxoneSegment>(name, "NAxoneSegment");
   if(!seg)
   {
    LogMessage(RDK_EX_WARNING,
     std::string("NAxoneChain::BuildStructure failed to create ")+name);
    return false;
   }
-  PropagateSegmentParams(seg);
+  // Existing segments may contain a loaded or learned class overlay.
+  if(!existingSegment)
+   PropagateSegmentParams(seg);
   // UContainer::Build walks existing children before ABuild; segments
   // created here must Build() explicitly (same pattern as Soma in NAxoneSegment).
-  if(!seg->Build())
+  const auto segmentFailure = seg->OperationFailureSequence();
+  seg->Build();
+  if(IsInit() && !seg->IsInit())
+   seg->Init();
+  if(!seg->IsReady() || (IsInit() && !seg->IsInit()) ||
+     seg->HasOperationFailureSince(segmentFailure))
   {
    LogMessage(RDK_EX_WARNING,
     std::string("NAxoneChain::BuildStructure: ")+name+std::string("->Build failed"));
