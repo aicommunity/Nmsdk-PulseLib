@@ -33,6 +33,7 @@ struct AxoneNativeProbeRequest {
 };
 struct AxoneNativeProbeResult {
     bool captureComplete=false,packetPreserved=false;
+    ProbeSpec requestedSpecification;
     ReferenceEvidence evidence;
     QJsonObject identity,integrationAdmission;
     std::vector<AxonePulseEvent> sourceEvents;

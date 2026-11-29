@@ -58,6 +58,7 @@ struct AxoneNativeProbe::Impl {
     std::string treeRevision,receiverRevision,revision;
     std::vector<NameT> order;
     PreparedVerificationProbe prepared;
+    ProbeSpec requestedSpecification;
     std::unique_ptr<ProbeRecorder> recorder;
     std::vector<double> input;
     std::vector<std::vector<double>> outputs;
@@ -172,6 +173,10 @@ PreparedVerificationProbe AxoneNativeProbe::Begin(const AxoneNativeProbeBindings
     spec.expectedStimulusIds=p.stimulusIds;spec.stimulusProfile=state.profile;spec.waveAssignment=p.waveAssignment;spec.peakSelection=p.peakSelection;
     for(std::size_t i=0;i<state.somas.size();++i){spec.baseline.push_back(Scalar(state.somas[i]->SumPotential.GetData()));
         spec.windows.push_back({physical.paths[i].id,i,spec.begin,spec.end,p.inputs[i].stimulusId});}
+    state.requestedSpecification=spec;state.requestedSpecification.begin=0.;
+    state.requestedSpecification.end=double(state.request.endTick)/state.frequency;
+    state.requestedSpecification.baseline.clear();state.requestedSpecification.modelRevision.clear();
+    for(auto& window:state.requestedSpecification.windows){window.begin=0.;window.end=state.requestedSpecification.end;}
     state.recorder=std::make_unique<ProbeRecorder>(spec);state.outputs.resize(state.terminals.size());
     state.prepared={p.routing,state.request.inputId,p.revision,state.revision,state.revision,state.request.modelEpoch};
     state.running=true;seenTrials.insert(key);const auto prepared=state.prepared;implementation=std::move(next);return prepared;
@@ -209,7 +214,8 @@ AxoneNativeProbeResult AxoneNativeProbe::Finish(const std::string& reason){
             Need(match.completeOneToOne && std::none_of(events.begin(),events.end(),[](const auto& event){return event.rightCensored;}),"axone_probe_terminal_packet_loss_extra_or_censored");}
         result.captureComplete=true;result.packetPreserved=true;
     }catch(const std::exception& error){state.reasons.push_back(error.what());state.rejected=true;}
-    result.evidence.prepared=state.prepared;result.identity=state.identity;result.integrationAdmission=state.integration;
+    result.evidence.prepared=state.prepared;result.requestedSpecification=state.requestedSpecification;
+    result.identity=state.identity;result.integrationAdmission=state.integration;
     const auto endReason=state.rejected?"axone_physical_capture_rejected":reason;
     result.evidence.observation=state.recorder->Close(state.input.empty()?state.startTime:state.lastTime,state.rejected?"":state.revision,endReason);
     result.reasons=state.reasons;

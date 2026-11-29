@@ -42,7 +42,7 @@ void Context(const AxoneReceiverEditContext& c){
     Need(c.maximumSynapses>=1 && c.maximumSynapses<=128 && std::isfinite(c.minimumResistance) && c.minimumResistance>0. &&
          std::isfinite(c.maximumResistance) && c.maximumResistance>=c.minimumResistance &&
          std::isfinite(c.maximumTerminalAmplitude) && c.maximumTerminalAmplitude>0.,"axone_receiver_edit_limits");
-    Ready(c.receiver,c.network->GetTimeStep());Ports(c);
+    Ready(c.receiver.Get(),c.network->GetTimeStep());Ports(c);
     for(const auto& bank:c.banks){auto owner=bank.terminal->GetOwner();
         Need(owner && Inside(owner,c.network.Get()) && !Inside(owner,c.receiver.Get()) &&
              owner->IsReady() && owner->IsInit() && owner->GetTimeStep()==c.receiver->GetTimeStep(),"axone_receiver_edit_terminal_context");}
@@ -53,7 +53,7 @@ QJsonObject Identity(UEPtr<NPulseNeuron> receiver,const NmsdkTools::ModelBoundar
 void PrivateSynapseOutputs(const AxoneReceiverEditContext& c,UEPtr<NPulseMembrane> membrane){
     Need(membrane->GetNumPosChannels()>0,"axone_receiver_edit_missing_exc_channel");
     auto channel=membrane->GetPosChannel(0);Need(channel!=nullptr,"axone_receiver_edit_missing_exc_channel");
-    auto allowed=dynamic_cast<UIPropertyInput*>(channel->FindProperty("SynapticInputs"));Need(allowed,"axone_receiver_edit_missing_synaptic_input");
+    auto allowed=dynamic_cast<UIPropertyInput*>(channel->FindProperty("SynapticInputs").Get());Need(allowed,"axone_receiver_edit_missing_synaptic_input");
     std::set<const UIProperty*> outputs,signalOutputs;std::set<const UContainer*> members;
     for(int i=1;i<=membrane->NumExcitatorySynapses.GetData();++i){
         auto synapse=membrane->GetComponentL<NPulseSynapseCommon>("ExcSynapse"+std::to_string(i),true);
@@ -66,7 +66,7 @@ void PrivateSynapseOutputs(const AxoneReceiverEditContext& c,UEPtr<NPulseMembran
                 Need(!consumer || (signal && dynamic_cast<UContainer*>(consumer.Get())==static_cast<UContainer*>(channel)),"axone_receiver_edit_foreign_native_listener");}
         }
     }
-    std::vector<UEPtr<UContainer>> all;Collect(c.network,all);
+    std::vector<UEPtr<UContainer>> all;Collect(c.network.Get(),all);
     for(const auto& node:all)if(!members.count(node.Get()))for(const auto& [name,entry]:node->GetPropertiesList())
         if(auto input=dynamic_cast<UIPropertyInput*>(entry.Property.Get())){
             if(!input->IsConnected() && !input->UsesExternalDataSource())continue;
@@ -198,7 +198,7 @@ AxoneReceiverEditResult ApplyAxoneReceivingBanks(const AxoneReceiverEditContext&
         Need(changed<=1,"axone_receiver_edit_one_bank_per_transaction");
         if(!changed){result.status=AxoneReceiverEditStatus::Applied;result.noOp=true;result.afterIdentity=result.beforeIdentity;return result;}
         std::size_t changedAt=0;while(candidate[changedAt]==previous[changedAt])++changedAt;
-        ImageOwnedBanks(c,c.receiver,result.beforeIdentity);result.rollbackSnapshot=NmsdkTools::ExportPhysicalGraphForEdit(c.receiver,boundary);
+        ImageOwnedBanks(c,c.receiver,result.beforeIdentity);result.rollbackSnapshot=NmsdkTools::ExportPhysicalGraphForEdit(c.receiver.Get(),boundary);
         {PrivatePreview preview;preview.storage=c.receiver->GetStorage();NmsdkTools::ModelBoundarySources proxies;std::vector<UIPropertyOutput*> proxyPorts;
             for(const auto& bank:c.banks){auto proxy=dynamic_pointer_cast<NPulseGenerator>(preview.storage->TakeObject("NPGenerator"));
                 Need(bool(proxy),"axone_receiver_edit_proxy_factory");preview.sources.push_back(proxy);proxy->SetEnvironment(c.receiver->GetEnvironment());
