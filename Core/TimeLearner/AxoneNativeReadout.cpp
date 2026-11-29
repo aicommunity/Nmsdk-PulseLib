@@ -33,6 +33,7 @@ QJsonObject SourceModel(UEPtr<NPulseGeneratorTransit> source){
 }
 struct AxoneNativeReadout::Impl {
     AxoneNativeProbeBindings physical;
+    explicit Impl(const AxoneNativeProbeBindings& value):physical(value){}
     AxoneNativeReadoutRequest request;
     UEPtr<NPulseGeneratorTransit> source;
     UEPtr<NPulseLTZoneCommon> zone;
@@ -98,7 +99,7 @@ void AxoneNativeReadout::Begin(const AxoneNativeProbeBindings& physical,AxoneNat
     double duration=0.;for(double gap:request.sourceIsi){duration+=gap;Need(std::isfinite(gap) && gap>=0. && std::isfinite(duration),"axone_readout_invalid_isi");}
     Need(physical.network && physical.dataset && physical.tree && physical.receiver && physical.paths.size()>=2 && physical.paths.size()<=16,
         "axone_readout_missing_bindings");
-    auto next=std::make_unique<Impl>();auto& s=*next;s.physical=physical;s.request=std::move(request);
+    auto next=std::make_unique<Impl>(physical);auto& s=*next;s.request=std::move(request);
     const auto network=physical.network;s.frequency=network->GetTimeStep();
     Need(s.frequency>0 && 1000000u%s.frequency==0 && network->GetEnvironment() && network->GetEnvironment()->GetModel()==network &&
         physical.dataset->GetOwner()==network && physical.tree->GetOwner()==network && physical.receiver->GetOwner()==network,
