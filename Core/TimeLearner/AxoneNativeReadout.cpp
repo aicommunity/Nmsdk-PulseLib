@@ -143,6 +143,8 @@ void AxoneNativeReadout::Begin(const AxoneNativeProbeBindings& physical,AxoneNat
     for(const auto& node:s.watched)s.lifetimes.push_back(node->ObserveLifecycle());s.Check(true);
     Need(physical.dataset->ResetDelay.GetData() && s.source->Frequency.GetData()==0.,"axone_readout_fresh_reset_required");
     s.startTime=network->GetEnvironment()->GetTime().GetDoubleTime();Need(std::isfinite(s.startTime),"axone_readout_invalid_start_time");
+    s.stimulus.insert("run_id",QString::fromStdString(s.request.runId));s.stimulus.insert("trial_id",QString::fromStdString(s.request.trialId));
+    s.stimulus.insert("begin_s",s.startTime);s.stimulus.insert("end_s",s.startTime+double(s.request.endTick)/s.frequency);
     s.outputs.resize(s.terminals.size());s.running=true;seenTrials.insert(key);implementation=std::move(next);
 }
 bool AxoneNativeReadout::Observe(){
@@ -162,7 +164,12 @@ bool AxoneNativeReadout::Observe(){
 AxoneNativeReadoutResult AxoneNativeReadout::Finish(const std::string& reason){
     Need(Running() && !reason.empty(),"axone_readout_invalid_finish");auto& s=*implementation;AxoneNativeReadoutResult result;
     try{
-        s.Check(true);Need(!s.rejected && reason=="window_closed" && s.inputs.size()==std::size_t(s.request.endTick)+1,"axone_readout_incomplete_capture");
+        s.Check(true);
+        result.treeModelIdentityAfter=NmsdkTools::IdentifyModel(s.physical.tree.Get(),s.treePorts);
+        result.receiverModelIdentityAfter=NmsdkTools::IdentifyModel(s.physical.receiver.Get(),s.receiverPorts);
+        Need(result.treeModelIdentityAfter==s.treeIdentity && result.receiverModelIdentityAfter==s.receiverIdentity,
+            "axone_readout_final_snapshot_changed");
+        Need(!s.rejected && reason=="window_closed" && s.inputs.size()==std::size_t(s.request.endTick)+1,"axone_readout_incomplete_capture");
         result.sourceEvents=ExtractAxonePulseEvents(s.inputs,.5);Need(result.sourceEvents.size()==s.request.sourceIsi.size(),"axone_readout_source_count");
         for(const auto& event:result.sourceEvents)Need(event.onsetTick>0 && !event.rightCensored && event.peak==1. &&
             std::abs(double(event.endTick-event.onsetTick)/s.frequency-s.source->PulseLength.GetData())<=2./s.frequency,"axone_readout_source_coverage");

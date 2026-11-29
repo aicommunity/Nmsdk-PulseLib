@@ -18,6 +18,7 @@ struct AxoneNativeReadoutResult {
     bool captureComplete=false;
     unsigned samples=0;
     QJsonObject identity,treeModelIdentity,receiverModelIdentity,stimulus;
+    QJsonObject treeModelIdentityAfter,receiverModelIdentityAfter;
     std::vector<AxonePulseEvent> sourceEvents,neuronEvents;
     std::vector<std::vector<AxonePulseEvent>> terminalEvents;
     std::vector<std::string> reasons;
