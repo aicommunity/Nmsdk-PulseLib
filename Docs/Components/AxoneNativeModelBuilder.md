@@ -24,6 +24,14 @@ network must be discarded; this API does not promise transactional rollback or
 replace an existing graph. It does not change defaults, class images, or other
 receivers. Shared-stem plasticity and structural growth are separate operations.
 
+Capacity is currently an overlay on the existing nodes, not a derived membrane
+class image inherited by future nodes. Direct growth through the underlying
+chain would therefore not preserve this recipe automatically. Before enabling
+structural learning, introduce an immutable node membrane image or an explicit
+uniform construction policy, validate every new node, and commit the connected
+tree through the declared structural transaction. The managed pilot changes
+only existing private delay buffers and receiving banks.
+
 Two native builder checks and four M=4 scientific pilot conditions are prepared
 in P2-managed-m4-pilot-v1. This source documentation does not imply their server
 acceptance or successful M=4 learning.
