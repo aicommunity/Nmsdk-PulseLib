@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "TimeLearner/AxoneManagedTraining.h"
 
 namespace NMSDK {
 
@@ -15,8 +16,9 @@ struct AxoneLearnerSample {
 };
 
 // Network-owned source/tree/receiver; this component owns controller state
-// only. Version 1 is a managed terminal-onset diagnostic. It does not claim
-// complete neuronal training or amplitude normalization (IsTrained=false).
+// only. Version 1 is a terminal-onset diagnostic. Version 2 delegates complete
+// packet measurements, parameter search and fresh verification to the managed
+// session, using the SAME private terminal-delay authority as version 1.
 // The coordinator resets/advances the root model between presentations.
 class RDK_LIB_TYPE NNeuronAxoneTimeLearner:public RDK::UNet {
 public:
@@ -42,7 +44,12 @@ public:
     void SetSampleSink(std::function<void(const AxoneLearnerSample&)> sink);
     QJsonObject LastPresentation() const;
     bool HasVerifiedTerminalAlignment() const;
-    bool IsTrained() const {return false;}
+    void BeginManagedTraining(const std::string& runId,TimeLearner::AxoneManagedTrainingConfig configuration);
+    std::optional<TimeLearner::AxoneManagedPresentation> NextManagedPresentation();
+    void BeginManagedPresentation();
+    TimeLearner::AxoneNativeProbeResult FinishManagedPresentation();
+    QJsonObject ManagedTrainingReport() const;
+    bool IsTrained() const;
 
 protected:
     bool ADefault(void) override;

@@ -104,6 +104,27 @@ struct AxoneNativeProbe::Impl {
 };
 AxoneNativeProbe::AxoneNativeProbe()=default;
 AxoneNativeProbe::~AxoneNativeProbe()=default;
+QJsonObject InspectAxoneNativeModel(const AxoneNativeProbeBindings& physical){
+    Need(physical.network && physical.dataset && physical.tree && physical.receiver,"axone_identity_missing_binding");
+    auto source=physical.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+    Need(bool(source),"axone_identity_missing_generator");
+    NmsdkTools::ModelBoundarySources treePorts{{&source->Output,"source"}},receiverPorts;
+    QJsonArray declarations,order;
+    for(const auto& path:physical.paths){
+        auto terminal=physical.tree->GetPortComponent(path.port);Need(bool(terminal),"axone_identity_missing_terminal");
+        Need(receiverPorts.emplace(&terminal->Output,QString::fromStdString(path.id)).second,"axone_identity_duplicate_terminal");
+        declarations.append(QJsonObject{{"id",QString::fromStdString(path.id)},{"port",QString::fromStdString(path.port)},
+            {"bank",QString::fromStdString(path.membranePath)},{"soma",QString::fromStdString(path.somaPath)}});
+    }
+    const auto tree=NmsdkTools::IdentifyModel(physical.tree.Get(),treePorts);
+    const auto receiver=NmsdkTools::IdentifyModel(physical.receiver.Get(),receiverPorts);
+    Need(tree["valid"].toBool() && receiver["valid"].toBool(),"axone_identity_invalid_physical_model");
+    std::vector<NameT> names;physical.network->GetComponentsList(names);
+    for(const auto& name:names)order.append(QString::fromStdString(name));
+    return {{"kind","axone_external_probe_model"},{"schema_version",1},{"source",SourceIdentity(source)},
+        {"tree_sha256",tree["sha256"]},{"receiver_sha256",receiver["sha256"]},
+        {"frequency_hz",int(physical.network->GetTimeStep())},{"root_order",order},{"paths",declarations}};
+}
 bool AxoneNativeProbe::Running()const{return implementation && implementation->running;}
 PreparedVerificationProbe AxoneNativeProbe::Begin(const AxoneNativeProbeBindings& physical,AxoneNativeProbeRequest request){
     Need(!Running(),"axone_probe_already_running");

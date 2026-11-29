@@ -41,6 +41,10 @@ struct AxoneNativeProbeResult {
     std::vector<std::vector<AxonePulseEvent>> terminalEvents;
     std::vector<std::string> reasons;
 };
+// Semantic identity only, with the same source normalization, path declarations
+// and boundary ports as Begin. It does not reset, calculate or admit a probe.
+// The controller separately checks actual object lifetimes and edit leases.
+RDK_LIB_TYPE QJsonObject InspectAxoneNativeModel(const AxoneNativeProbeBindings&);
 // Read-only external-graph adapter. The caller configures and resets the whole
 // network before Begin, calls Observe AFTER each root Calculate and BEFORE
 // advancing time, then Finish. No routing edit, Reset, Calculate, teacher signal

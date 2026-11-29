@@ -45,6 +45,18 @@ QJsonArray Events(const std::vector<AxonePulseEvent>& events){
     QJsonArray result;for(const auto& event:events)result.append(QJsonObject{{"onset_tick",int(event.onsetTick)},
         {"end_tick",int(event.endTick)},{"peak",event.peak},{"right_censored",event.rightCensored}});return result;
 }
+QJsonObject DelayInvariant(const QJsonObject& identity,const std::set<QString>& editable){
+    Need(identity["valid"].toBool(),"invalid_delay_edit_identity");auto model=identity["model"].toObject();
+    QJsonArray nodes;std::set<QString> seen;
+    for(const auto& entry:model["nodes"].toArray()){
+        auto node=entry.toObject();const auto path=node["path"].toString();
+        if(editable.count(path)){auto parameters=node["parameters"].toObject();
+            Need(parameters.contains("DelayTime"),"missing_delay_parameter_in_identity");parameters.remove("DelayTime");
+            node["parameters"]=parameters;seen.insert(path);}
+        nodes.append(node);
+    }
+    Need(seen==editable,"missing_owned_delay_identity_node");model["nodes"]=nodes;return model;
+}
 struct LeaseSlot{NNeuronAxoneTimeLearner* owner=nullptr;UModuleLifecycleObservation lifetime;};
 std::mutex leaseMutex;
 std::map<const NAxoneDelay*,LeaseSlot> delayLeases;
@@ -81,6 +93,7 @@ struct NNeuronAxoneTimeLearner::Impl {
     std::vector<std::vector<double>> outputs;
     std::vector<unsigned> proposedTicks;
     std::function<void(const AxoneLearnerSample&)> sink;
+    std::unique_ptr<AxoneManagedTraining> managed;
 
     explicit Impl(NNeuronAxoneTimeLearner* value):owner(value){}
     ~Impl(){Release();}
@@ -169,7 +182,7 @@ struct NNeuronAxoneTimeLearner::Impl {
             }
     }
     void Bind(){
-        Need(owner->ControllerVersion.GetData()==1,"unsupported_controller_version");
+        Need(owner->ControllerVersion.GetData()==1 || owner->ControllerVersion.GetData()==2,"unsupported_controller_version");
         Need(owner->MaximumPresentations.GetData()>0 && owner->MaximumPresentations.GetData()<=2048,"invalid_presentation_limit");
         Need(std::isfinite(owner->MaximumInternodeDelay.GetData()) && owner->MaximumInternodeDelay.GetData()>0. &&
              std::isfinite(owner->AlignmentTolerance.GetData()) && owner->AlignmentTolerance.GetData()>=0.,"invalid_delay_limits");
@@ -228,7 +241,16 @@ struct NNeuronAxoneTimeLearner::Impl {
         treeLife=tree->ObserveLifecycle();receiverLife=receiver->ObserveLifecycle();
         configuration=Configuration();sourceProfile=SourceProfile();
     }
-    void Revision(bool full=false){
+    void RefreshSynapses(){
+        for(auto& path:paths){
+            auto membrane=receiver->GetComponentL<NPulseMembrane>(path.membrane,true);Need(bool(membrane),"managed_bank_replaced");
+            path.synapses.clear();const int count=membrane->NumExcitatorySynapses.GetData();
+            Need(count>=1 && count<=128,"managed_bank_count_outside_scope");
+            for(int k=1;k<=count;++k){auto synapse=membrane->GetComponentL<NPulseSynapseCommon>("ExcSynapse"+std::to_string(k),true);
+                Need(bool(synapse),"managed_synapse_missing");path.synapses.push_back(synapse);}
+        }
+    }
+    void Revision(bool full=false,bool ownReceiverEdit=false){
         Need(Configuration()==configuration,"controller_configuration_changed");CheckOrder();
         Need(sourceLife.IsAlive() && sourceDriverLife.IsAlive() && treeLife.IsAlive() && receiverLife.IsAlive(),"released_physical_binding");
         Need(sourceDriver->GetOwner()==network && Inside(source.Get(),sourceDriver.Get()),"source_driver_binding_changed");
@@ -237,7 +259,7 @@ struct NNeuronAxoneTimeLearner::Impl {
              network->GetComponentL(owner->TreePath.GetData(),true)==tree &&
              network->GetComponentL(owner->ReceiverPath.GetData(),true)==receiver,"physical_binding_replaced");
         Need(treeObserver.Read(tree,treePorts,full).toStdString()==expectedTree &&
-             receiverObserver.Read(receiver,receiverPorts,full).toStdString()==expectedReceiver,"physical_model_changed");
+             (ownReceiverEdit || receiverObserver.Read(receiver,receiverPorts,full).toStdString()==expectedReceiver),"physical_model_changed");
     }
     void Invalid(const std::string& why){
         reason=why;phase="InvalidObservation";active=false;verified=false;awaitingVerification=false;Release();
@@ -258,6 +280,11 @@ NNeuronAxoneTimeLearner::~NNeuronAxoneTimeLearner()=default;
 NNeuronAxoneTimeLearner* NNeuronAxoneTimeLearner::New(void){return new NNeuronAxoneTimeLearner;}
 bool NNeuronAxoneTimeLearner::CheckComponentType(RDK::UEPtr<RDK::UContainer>)const{return false;}
 void NNeuronAxoneTimeLearner::PublishState(){
+    if(implementation->managed){
+        State=implementation->managed->State();FailureReason=implementation->managed->Reason();
+        RequestedPresentations=int(implementation->managed->Requested());ActualPresentations=int(implementation->managed->Actual());
+        CompletedObservations=int(implementation->managed->Completed());TerminalAlignmentVerified=false;return;
+    }
     State=implementation->phase;FailureReason=implementation->reason;
     RequestedPresentations=int(implementation->requested);ActualPresentations=int(implementation->actual);
     CompletedObservations=int(implementation->completed);TerminalAlignmentVerified=implementation->verified;
@@ -280,10 +307,14 @@ bool NNeuronAxoneTimeLearner::AReset(void){
         implementation->Release();implementation->active=false;implementation->verified=false;
         implementation->awaitingVerification=false;implementation->network=0;implementation->phase="Idle";
     }else if(implementation->phase=="Observing")implementation->Invalid("unexpected_reset_during_presentation");
+    else if(implementation->managed && implementation->managed->Running()){
+        implementation->managed->Stop("unexpected_reset_during_presentation");implementation->active=false;implementation->Release();
+    }
     PublishState();return true;
 }
 void NNeuronAxoneTimeLearner::BeginSession(const std::string& runId){
-    Need(!runId.empty() && implementation->phase!="Observing","invalid_session_boundary_or_run_id");
+    Need(!runId.empty() && implementation->phase!="Observing" &&
+        (!implementation->managed || !implementation->managed->Running()),"invalid_session_boundary_or_run_id");
     auto sink=implementation->sink;implementation=std::make_unique<Impl>(this);implementation->sink=std::move(sink);implementation->runId=runId;
     try{implementation->Bind();implementation->Acquire();implementation->active=true;implementation->phase="ReadyForPresentation";}
     catch(const std::exception& error){implementation->reason=error.what();implementation->phase="InvalidBinding";PublishState();throw;}
@@ -291,6 +322,7 @@ void NNeuronAxoneTimeLearner::BeginSession(const std::string& runId){
 }
 void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& expectedSourceTicks,unsigned endTick,bool jointVerification){
     auto& state=*implementation;
+    Need(!state.managed && ControllerVersion.GetData()==1,"terminal_diagnostic_requires_controller_version_1");
     Need(state.active && state.phase=="ReadyForPresentation","presentation_boundary_required");
     if(state.requested>=unsigned(MaximumPresentations.GetData())){state.phase="BudgetExhausted";state.active=false;state.Release();PublishState();return;}
     Need(expectedSourceTicks.size()==state.paths.size() && endTick>0 && endTick<=200000 &&
@@ -309,6 +341,12 @@ void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& exp
 }
 bool NNeuronAxoneTimeLearner::ACalculate(void){
     auto& state=*implementation;
+    if(state.managed){
+        if(state.managed->Running()){
+            const bool valid=state.managed->Observe();PublishState();return valid;
+        }
+        PublishState();return true;
+    }
     if(state.phase=="TerminalVerified"){
         try{state.Revision();state.CheckExposure();}
         catch(const std::exception& error){state.Invalid(error.what());}
@@ -389,15 +427,19 @@ bool NNeuronAxoneTimeLearner::CommitProposedDelays(){
     auto& state=*implementation;Need(state.active && state.phase=="ReadyForEdit" && state.proposedTicks.size()==state.paths.size(),"closed_edit_boundary_required");
     try{state.Revision(true);state.CheckExposure();}
     catch(const std::exception& error){state.Invalid(error.what());PublishState();throw;}
-    std::vector<double> old,proposed;bool changed=false;
+    std::vector<double> old,proposed;bool changed=false;std::set<QString> editable;
     for(std::size_t i=0;i<state.paths.size();++i){const double current=state.paths[i].delay->DelayTime.GetData();old.push_back(current);
         const auto tick=state.proposedTicks[i];Need(tick>=1 && tick<=std::floor(MaximumInternodeDelay.GetData()*state.frequency),"proposed_delay_outside_scope");
         double next=current;if(std::floor(current*state.frequency)!=tick)next=std::nextafter(double(tick)/state.frequency,std::numeric_limits<double>::infinity());
-        Need(std::isfinite(next) && std::floor(next*state.frequency)==tick,"unrepresentable_delay_proposal");proposed.push_back(next);changed=changed || next!=current;}
+        Need(std::isfinite(next) && std::floor(next*state.frequency)==tick,"unrepresentable_delay_proposal");proposed.push_back(next);changed=changed || next!=current;
+        if(next!=current)editable.insert(QString::fromStdString("$."+state.paths[i].section+"."+state.paths[i].delay->GetName()));}
+    const auto before=NmsdkTools::IdentifyModel(state.tree.Get(),state.treePorts);
+    const auto invariant=DelayInvariant(before,editable);
     try{
         for(std::size_t i=0;i<state.paths.size();++i){state.paths[i].delay->DelayTime=proposed[i];state.paths[i].delay->Build();
             Need(state.paths[i].delay->IsReady() && state.paths[i].delay->DelayTime.GetData()==proposed[i],"delay_edit_readback_failed");}
         state.CheckExposure();Need(state.receiverObserver.Read(state.receiver,state.receiverPorts,true).toStdString()==state.expectedReceiver,"edit_changed_receiver");
+        Need(DelayInvariant(NmsdkTools::IdentifyModel(state.tree.Get(),state.treePorts),editable)==invariant,"delay_edit_changed_unowned_physics_or_graph");
         state.expectedTree=state.treeObserver.Read(state.tree,state.treePorts,true).toStdString();
         state.last.insert("committed_tree_revision",QString::fromStdString(state.expectedTree));
         state.last.insert("delay_edit_committed",true);state.last.insert("physical_parameters_changed",changed);
@@ -413,6 +455,7 @@ bool NNeuronAxoneTimeLearner::CommitProposedDelays(){
 }
 void NNeuronAxoneTimeLearner::CancelSession(const std::string& reason){
     Need(!reason.empty(),"missing_cancellation_reason");implementation->reason=reason;implementation->phase="ExternalStop";
+    if(implementation->managed)implementation->managed->Stop(reason);
     implementation->active=false;implementation->verified=false;implementation->Release();PublishState();
 }
 void NNeuronAxoneTimeLearner::SetSampleSink(std::function<void(const AxoneLearnerSample&)> sink){
@@ -424,4 +467,67 @@ bool NNeuronAxoneTimeLearner::HasVerifiedTerminalAlignment()const{
     try{implementation->Revision(true);implementation->CheckExposure();return true;}
     catch(const std::exception&){return false;}
 }
+void NNeuronAxoneTimeLearner::BeginManagedTraining(const std::string& runId,AxoneManagedTrainingConfig configuration){
+    Need(ControllerVersion.GetData()==2,"managed_training_requires_controller_version_2");
+    BeginSession(runId);auto& s=*implementation;
+    try{
+        Need(configuration.maximumPresentations==unsigned(MaximumPresentations.GetData()) &&
+            configuration.maximumDelayTicks==unsigned(std::floor(MaximumInternodeDelay.GetData()*s.frequency)),
+            "managed_limits_must_match_component_configuration");
+        auto dataset=dynamic_pointer_cast<NDatasetMatrix>(s.sourceDriver);
+        Need(dataset && dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true).Get()==s.source.Get(),
+            "managed_training_requires_declared_dataset_generator");
+        AxoneNativeProbeBindings physical;physical.network=s.network;physical.dataset=dataset;physical.tree=s.tree;physical.receiver=s.receiver;
+        std::vector<UEPtr<NAxoneDelay>> delays;
+        for(std::size_t i=0;i<s.paths.size();++i){const auto& path=s.paths[i];
+            physical.paths.push_back({"axon_"+path.port,path.port,path.membrane,"Soma"+std::to_string(i+1)});delays.push_back(path.delay);}
+        AxoneReceiverEditContext context;context.network=s.network;context.receiver=s.receiver;
+        context.normalization=configuration.normalization;context.maximumSynapses=configuration.maximumSynapses;
+        context.minimumResistance=configuration.minimumResistance;context.maximumResistance=configuration.maximumResistance;
+        for(const auto& p:physical.paths)context.banks.push_back({p.membranePath,p.id,&s.tree->GetPortComponent(p.port)->Output});
+        context.checkLease=[&s]{
+            s.Revision(true,true);s.RefreshSynapses();s.CheckExposure();
+            std::lock_guard<std::mutex> guard(leaseMutex);
+            for(const auto& p:s.paths){const auto at=delayLeases.find(p.delay.Get());
+                Need(at!=delayLeases.end() && at->second.owner==s.owner && at->second.lifetime.IsAlive(),"managed_terminal_lease_lost");}
+        };
+        AxoneManagedAuthority authority;
+        authority.checkCurrent=[&s]{s.Revision(true);s.CheckExposure();};
+        authority.editDelay=[this,&s](std::size_t index,unsigned ticks){
+            Need(index+1<s.paths.size(),"managed_fixed_reference_delay_edit");
+            s.proposedTicks.clear();for(const auto& p:s.paths)s.proposedTicks.push_back(unsigned(std::floor(p.delay->DelayTime.GetData()*s.frequency)));
+            s.proposedTicks[index]=ticks;s.phase="ReadyForEdit";CommitProposedDelays();s.phase="ManagedBoundary";
+        };
+        authority.editBanks=[&s,context](const std::vector<AxoneBankParameters>& candidate){
+            s.Revision(true);s.CheckExposure();
+            auto result=ApplyAxoneReceivingBanks(context,candidate,s.expectedReceiver);
+            if(result.status==AxoneReceiverEditStatus::Applied){s.RefreshSynapses();s.CheckExposure();
+                s.expectedReceiver=s.receiverObserver.Read(s.receiver,s.receiverPorts,true).toStdString();}
+            else if(result.rollbackVerified){s.RefreshSynapses();s.Revision(true);s.CheckExposure();}
+            return result;
+        };
+        s.managed=std::make_unique<AxoneManagedTraining>(runId,std::move(physical),std::move(delays),std::move(configuration),std::move(authority));
+        s.phase="ManagedBoundary";PublishState();
+    }catch(const std::exception& error){s.reason=error.what();s.phase="InvalidBinding";s.active=false;s.Release();PublishState();throw;}
+}
+std::optional<AxoneManagedPresentation> NNeuronAxoneTimeLearner::NextManagedPresentation(){
+    auto& s=*implementation;Need(bool(s.managed),"managed_training_not_started");
+    auto result=s.managed->Next();if(s.managed->Terminal()){s.active=false;s.Release();}PublishState();return result;
+}
+void NNeuronAxoneTimeLearner::BeginManagedPresentation(){
+    auto& s=*implementation;Need(s.managed && s.active,"managed_training_not_active");
+    Need(s.sourceDriverLife.IsAlive() && s.treeLife.IsAlive() && s.receiverLife.IsAlive() &&
+        !s.sourceDriverLife.IsCurrent() && !s.treeLife.IsCurrent() && !s.receiverLife.IsCurrent(),
+        "coordinator_must_reset_physical_nodes_before_presentation");
+    s.managed->Begin();s.sourceDriverLife=s.sourceDriver->ObserveLifecycle();s.treeLife=s.tree->ObserveLifecycle();s.receiverLife=s.receiver->ObserveLifecycle();
+    PublishState();
+}
+AxoneNativeProbeResult NNeuronAxoneTimeLearner::FinishManagedPresentation(){
+    auto& s=*implementation;Need(bool(s.managed),"managed_training_not_started");
+    auto result=s.managed->Finish();if(s.managed->Terminal()){s.active=false;s.Release();}PublishState();return result;
+}
+QJsonObject NNeuronAxoneTimeLearner::ManagedTrainingReport()const{
+    Need(bool(implementation->managed),"managed_training_not_started");return implementation->managed->Report();
+}
+bool NNeuronAxoneTimeLearner::IsTrained()const{return implementation->managed && implementation->managed->IsTrained();}
 }
