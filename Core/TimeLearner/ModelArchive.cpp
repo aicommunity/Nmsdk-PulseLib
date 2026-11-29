@@ -16,6 +16,8 @@
 #include <cstring>
 #include <cstdint>
 #include <functional>
+#include <cstdlib>
+#include <iostream>
 #include <map>
 #include <set>
 #include <typeinfo>
@@ -24,6 +26,16 @@ namespace NmsdkTools {
 namespace {
 using namespace RDK;
 const char* GraphRoot = "TimeLearnerNativeGraph";
+
+// Temporary opt-in diagnostic for the preserved neutral-cache asymmetry.
+// No comparison rule or archive data is changed by this instrumentation.
+void ComparisonTrace(const char* stage,const QJsonObject& first={},const QJsonObject& second={})
+{
+    if(!std::getenv("TIMELEARNER_ARCHIVE_COMPARISON_TRACE"))return;
+    std::cerr << "ARCHIVE_COMPARISON " << stage << '\n';
+    if(!first.isEmpty())std::cerr << QJsonDocument(first).toJson(QJsonDocument::Compact).constData() << '\n';
+    if(!second.isEmpty())std::cerr << QJsonDocument(second).toJson(QJsonDocument::Compact).constData() << '\n';
+}
 
 [[noreturn]] void Fail(const char* code, const QString& detail)
 { throw ModelArchiveError(code, detail.toStdString()); }
@@ -388,7 +400,8 @@ void CheckSnapshot(const QJsonObject& snapshot,const std::set<QString>& inherite
 bool SamePortableSnapshot(QJsonObject first,QJsonObject second)
 {
     CheckSnapshot(first);CheckSnapshot(second);
-    if(first["identity"]!=second["identity"] || first["component_name"]!=second["component_name"])return false;
+    if(first["identity"]!=second["identity"] || first["component_name"]!=second["component_name"])
+    {ComparisonTrace("snapshot-identity",first,second);return false;}
     // ModelIdentity already describes integer properties as exact signed or
     // unsigned values, not C++ ABI layouts. Apply that owner contract only to
     // those verified scalar fields. Dynamic state and unknown nodes remain
@@ -422,11 +435,13 @@ bool SamePortableSnapshot(QJsonObject first,QJsonObject second)
     USerStorageXML left,right;
     if(!left.Load(first["native_xml"].toString().toStdString(),GraphRoot) ||
        !right.Load(second["native_xml"].toString().toStdString(),GraphRoot) ||
-       !left.SamePortableSerialization(right,fields))return false;
+       !left.SamePortableSerialization(right,fields))
+    {ComparisonTrace("snapshot-xml",first,second);return false;}
     // Original XML bytes and their digests have already been checked. The
     // complete token comparison above is mandatory before comparing the rest.
     for(auto* snapshot:{&first,&second})
     {snapshot->remove("native_xml");snapshot->remove("native_xml_sha256");}
+    if(first!=second)ComparisonTrace("snapshot-other-fields",first,second);
     return first==second;
 }
 
@@ -944,10 +959,12 @@ bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second
             archive["dynamic_checkpoint"]==QJsonValue(false) && archive["graph"].isObject() &&
             archive["class_definitions"].isArray();
     };
-    if(!validHeader(first) || !validHeader(second))return false;
+    if(!validHeader(first) || !validHeader(second))
+    {ComparisonTrace("archive-header",first,second);return false;}
     try
     {
-        if(!SamePortableSnapshot(first["graph"].toObject(),second["graph"].toObject()))return false;
+        if(!SamePortableSnapshot(first["graph"].toObject(),second["graph"].toObject()))
+        {ComparisonTrace("archive-graph");return false;}
         const auto left=first["class_definitions"].toArray(),right=second["class_definitions"].toArray();
         if(left.size()!=right.size())return false;
         for(int index=0;index<left.size();++index)
@@ -960,7 +977,8 @@ bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second
                     definition["base_class"].toString():definition["name"].toString();
             };
             if(!SamePortableSnapshot(CanonicalPrivateMembraneImage(a["snapshot"].toObject(),imageClass(a)),
-                                     CanonicalPrivateMembraneImage(b["snapshot"].toObject(),imageClass(b))))return false;
+                                     CanonicalPrivateMembraneImage(b["snapshot"].toObject(),imageClass(b))))
+            {ComparisonTrace("archive-definition",a,b);return false;}
             a.remove("snapshot");b.remove("snapshot");if(a!=b)return false;
         }
         auto a=first,b=second;
@@ -968,9 +986,11 @@ bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second
         // Metadata, definitions' order/dependencies and unknown fields remain
         // exact; neither a comparison view nor a new digest is persisted.
         a["graph"]=b["graph"];a["class_definitions"]=b["class_definitions"];
-        a.remove("sha256");b.remove("sha256");return a==b;
+        a.remove("sha256");b.remove("sha256");
+        if(a!=b)ComparisonTrace("archive-other-fields",a,b);
+        return a==b;
     }
-    catch(const ModelArchiveError&){return false;}
+    catch(const ModelArchiveError& error){ComparisonTrace(error.what());return false;}
 }
 
 namespace {
