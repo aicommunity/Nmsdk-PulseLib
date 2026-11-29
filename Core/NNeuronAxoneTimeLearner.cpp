@@ -94,6 +94,7 @@ struct NNeuronAxoneTimeLearner::Impl {
     std::vector<unsigned> proposedTicks;
     std::function<void(const AxoneLearnerSample&)> sink;
     std::unique_ptr<AxoneManagedTraining> managed;
+    std::unique_ptr<AxoneLocalTraining> local;
 
     explicit Impl(NNeuronAxoneTimeLearner* value):owner(value){}
     ~Impl(){Release();}
@@ -182,7 +183,7 @@ struct NNeuronAxoneTimeLearner::Impl {
             }
     }
     void Bind(){
-        Need(owner->ControllerVersion.GetData()==1 || owner->ControllerVersion.GetData()==2,"unsupported_controller_version");
+        Need(owner->ControllerVersion.GetData()>=1 && owner->ControllerVersion.GetData()<=3,"unsupported_controller_version");
         Need(owner->MaximumPresentations.GetData()>0 && owner->MaximumPresentations.GetData()<=2048,"invalid_presentation_limit");
         Need(std::isfinite(owner->MaximumInternodeDelay.GetData()) && owner->MaximumInternodeDelay.GetData()>0. &&
              std::isfinite(owner->AlignmentTolerance.GetData()) && owner->AlignmentTolerance.GetData()>=0.,"invalid_delay_limits");
@@ -280,6 +281,11 @@ NNeuronAxoneTimeLearner::~NNeuronAxoneTimeLearner()=default;
 NNeuronAxoneTimeLearner* NNeuronAxoneTimeLearner::New(void){return new NNeuronAxoneTimeLearner;}
 bool NNeuronAxoneTimeLearner::CheckComponentType(RDK::UEPtr<RDK::UContainer>)const{return false;}
 void NNeuronAxoneTimeLearner::PublishState(){
+    if(implementation->local){
+        State=implementation->local->State();FailureReason=implementation->local->Reason();
+        RequestedPresentations=int(implementation->local->Requested());ActualPresentations=int(implementation->local->Actual());
+        CompletedObservations=int(implementation->local->Completed());TerminalAlignmentVerified=false;return;
+    }
     if(implementation->managed){
         State=implementation->managed->State();FailureReason=implementation->managed->Reason();
         RequestedPresentations=int(implementation->managed->Requested());ActualPresentations=int(implementation->managed->Actual());
@@ -306,6 +312,8 @@ bool NNeuronAxoneTimeLearner::AReset(void){
     if(!GetEnvironment()){
         implementation->Release();implementation->active=false;implementation->verified=false;
         implementation->awaitingVerification=false;implementation->network=0;implementation->phase="Idle";
+    }else if(implementation->local && implementation->local->Running()){
+        implementation->local->Stop("unexpected_reset_during_presentation");implementation->active=false;implementation->Release();
     }else if(implementation->phase=="Observing")implementation->Invalid("unexpected_reset_during_presentation");
     else if(implementation->managed && implementation->managed->Running()){
         implementation->managed->Stop("unexpected_reset_during_presentation");implementation->active=false;implementation->Release();
@@ -314,7 +322,8 @@ bool NNeuronAxoneTimeLearner::AReset(void){
 }
 void NNeuronAxoneTimeLearner::BeginSession(const std::string& runId){
     Need(!runId.empty() && implementation->phase!="Observing" &&
-        (!implementation->managed || !implementation->managed->Running()),"invalid_session_boundary_or_run_id");
+        (!implementation->managed || !implementation->managed->Running()) &&
+        (!implementation->local || !implementation->local->Running()),"invalid_session_boundary_or_run_id");
     auto sink=implementation->sink;implementation=std::make_unique<Impl>(this);implementation->sink=std::move(sink);implementation->runId=runId;
     try{implementation->Bind();implementation->Acquire();implementation->active=true;implementation->phase="ReadyForPresentation";}
     catch(const std::exception& error){implementation->reason=error.what();implementation->phase="InvalidBinding";PublishState();throw;}
@@ -341,6 +350,10 @@ void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& exp
 }
 bool NNeuronAxoneTimeLearner::ACalculate(void){
     auto& state=*implementation;
+    if(state.local){
+        if(state.local->Running()){const bool valid=state.local->Observe();PublishState();return valid;}
+        PublishState();return true;
+    }
     if(state.managed){
         if(state.managed->Running()){
             const bool valid=state.managed->Observe();PublishState();return valid;
@@ -456,6 +469,7 @@ bool NNeuronAxoneTimeLearner::CommitProposedDelays(){
 void NNeuronAxoneTimeLearner::CancelSession(const std::string& reason){
     Need(!reason.empty(),"missing_cancellation_reason");implementation->reason=reason;implementation->phase="ExternalStop";
     if(implementation->managed)implementation->managed->Stop(reason);
+    if(implementation->local)implementation->local->Stop(reason);
     implementation->active=false;implementation->verified=false;implementation->Release();PublishState();
 }
 void NNeuronAxoneTimeLearner::SetSampleSink(std::function<void(const AxoneLearnerSample&)> sink){
@@ -532,5 +546,53 @@ AxoneNativeProbeResult NNeuronAxoneTimeLearner::FinishManagedPresentation(){
 QJsonObject NNeuronAxoneTimeLearner::ManagedTrainingReport()const{
     Need(bool(implementation->managed),"managed_training_not_started");return implementation->managed->Report();
 }
-bool NNeuronAxoneTimeLearner::IsTrained()const{return implementation->managed && implementation->managed->IsTrained();}
+void NNeuronAxoneTimeLearner::BeginLocalTraining(const std::string& runId,const AxoneLocalFeedbackBindings& feedback,AxoneLocalTrainingConfig configuration){
+    Need(ControllerVersion.GetData()==3,"local_training_requires_controller_version_3");BeginSession(runId);auto& s=*implementation;
+    try{
+        Need(configuration.maximumPresentations==unsigned(MaximumPresentations.GetData()) &&
+            configuration.maximumDelayTicks==unsigned(std::floor(MaximumInternodeDelay.GetData()*s.frequency)),"local_limits_must_match_component_configuration");
+        Need(s.network->GetNumComponents()>0 && s.network->GetComponentByIndex(s.network->GetNumComponents()-1).Get()==this,
+            "local_controller_must_observe_after_all_feedback_routes");
+        auto dataset=dynamic_pointer_cast<NDatasetMatrix>(s.sourceDriver);
+        Need(dataset && dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true).Get()==s.source.Get(),"local_training_requires_declared_dataset_generator");
+        AxoneNativeProbeBindings physical;physical.network=s.network;physical.dataset=dataset;physical.tree=s.tree;physical.receiver=s.receiver;
+        std::vector<UEPtr<NAxoneDelay>> delays;
+        for(std::size_t i=0;i<s.paths.size();++i){const auto& path=s.paths[i];
+            physical.paths.push_back({"axon_"+path.port,path.port,path.membrane,"Soma"+std::to_string(i+1)});delays.push_back(path.delay);}
+        AxoneLocalAuthority authority;
+        authority.checkCurrent=[&s]{
+            s.Revision(true);s.CheckExposure();if(!s.active)return;
+            std::lock_guard<std::mutex> guard(leaseMutex);
+            for(const auto& p:s.paths){const auto at=delayLeases.find(p.delay.Get());
+                Need(at!=delayLeases.end() && at->second.owner==s.owner && at->second.lifetime.IsAlive(),"local_terminal_lease_lost");}
+        };
+        authority.editDelays=[this,&s](const std::vector<unsigned>& candidate){
+            Need(candidate.size()==s.paths.size() && candidate.back()==unsigned(std::floor(s.paths.back().delay->DelayTime.GetData()*s.frequency)),
+                "local_batch_cannot_edit_fixed_reference");
+            s.proposedTicks=candidate;s.phase="ReadyForEdit";const bool changed=CommitProposedDelays();s.phase="LocalBoundary";return changed;
+        };
+        s.local=std::make_unique<AxoneLocalTraining>(runId,physical,std::move(delays),feedback,std::move(configuration),std::move(authority));
+        s.phase="LocalBoundary";PublishState();
+    }catch(const std::exception& error){s.reason=error.what();s.phase="InvalidBinding";s.active=false;s.Release();PublishState();throw;}
+}
+std::optional<AxoneLocalPresentation> NNeuronAxoneTimeLearner::NextLocalPresentation(){
+    auto& s=*implementation;Need(bool(s.local),"local_training_not_started");
+    try{auto result=s.local->Next();if(s.local->Terminal()){s.active=false;s.Release();}PublishState();return result;}
+    catch(...){if(s.local->Terminal()){s.active=false;s.Release();}PublishState();throw;}
+}
+void NNeuronAxoneTimeLearner::BeginLocalPresentation(){
+    auto& s=*implementation;Need(s.local && s.active,"local_training_not_active");
+    Need(s.sourceDriverLife.IsAlive() && s.treeLife.IsAlive() && s.receiverLife.IsAlive() &&
+        !s.sourceDriverLife.IsCurrent() && !s.treeLife.IsCurrent() && !s.receiverLife.IsCurrent(),"coordinator_must_reset_physical_nodes_before_presentation");
+    try{s.local->Begin();}catch(...){if(s.local->Terminal()){s.active=false;s.Release();}PublishState();throw;}
+    s.sourceDriverLife=s.sourceDriver->ObserveLifecycle();s.treeLife=s.tree->ObserveLifecycle();s.receiverLife=s.receiver->ObserveLifecycle();PublishState();
+}
+AxoneNativeProbeResult NNeuronAxoneTimeLearner::FinishLocalPresentation(){
+    auto& s=*implementation;Need(bool(s.local),"local_training_not_started");const auto result=s.local->Finish();
+    if(s.local->Terminal()){s.active=false;s.Release();}PublishState();return result;
+}
+QJsonObject NNeuronAxoneTimeLearner::LocalTrainingReport()const{Need(bool(implementation->local),"local_training_not_started");return implementation->local->Report();}
+bool NNeuronAxoneTimeLearner::IsTrained()const{
+    if(implementation->local)return implementation->local->IsTrained();return implementation->managed && implementation->managed->IsTrained();
+}
 }
