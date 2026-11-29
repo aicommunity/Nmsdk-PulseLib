@@ -106,7 +106,10 @@ AxoneNativeModelBuildResult ConstructAxoneLearnerModel(RDK::UNet& owner,const Ax
         const auto marker=owner.OperationFailureSequence();owner.Init();owner.Reset();
         Need(!owner.HasOperationFailureSince(marker),"axone_builder_initialization_failed");ReadyTree(UEPtr<UContainer>(&owner),frequency);
         Capacity(stem,s.stemNodes,s.nodeChannelCapacity,false);
-        for(std::size_t i=0;i<count;++i)Capacity(b.tree->GetPortComponent(Port(i)),s.privateNodes,s.nodeChannelCapacity,false);
+        for(std::size_t i=0;i<count;++i){
+            auto section=b.tree->GetPortComponent(Port(i));
+            Capacity(section,s.privateNodes,s.nodeChannelCapacity,false);
+        }
         Need(source==b.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true) &&
             source->Amplitude.GetData()==s.sourceAmplitude && source->PulseLength.GetData()==s.sourcePulseWidth &&
             source->FrequencyDeviation.GetData()==0. && !source->UseTransitSignal.GetData() && !source->UsePatternOutput.GetData() &&
