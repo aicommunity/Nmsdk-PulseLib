@@ -1,4 +1,5 @@
 #include "AxoneNativeProbe.h"
+#include <chrono>
 #include "ModelIdentity.h"
 #include "NativeModelEditor.h"
 #include "NativeCalculationPolicy.h"
@@ -44,6 +45,14 @@ struct AxoneNativeProbe::Impl {
     AxoneNativeProbeBindings physical;
     explicit Impl(const AxoneNativeProbeBindings& value):physical(value){}
     AxoneNativeProbeRequest request;
+    AxoneNativeProbeCost cost;
+    struct TimedSection {
+        std::uint64_t* elapsed;
+        std::chrono::steady_clock::time_point begin;
+        explicit TimedSection(std::uint64_t* value):elapsed(value){if(elapsed)begin=std::chrono::steady_clock::now();}
+        ~TimedSection(){if(elapsed)*elapsed+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-begin).count());}
+    };
     UEPtr<NPulseGeneratorTransit> source;
     UEPtr<NPulseLTZoneCommon> zone;
     std::vector<UEPtr<NPulseMembrane>> somas;
@@ -82,6 +91,9 @@ struct AxoneNativeProbe::Impl {
         Need(source->Frequency.GetData()==expected,"axone_probe_source_control_changed");
     }
     void Check(bool full=false){
+        if(cost.enabled)++cost.checkCalls;
+        {
+        TimedSection timer(cost.enabled?&cost.contextNanoseconds:nullptr);
         Need(networkLife.IsCurrent() && physical.network->GetTimeStep()==frequency && physical.network->GetEnvironment() &&
             physical.network->GetEnvironment()->GetModel()==physical.network,"axone_probe_network_lifecycle_changed");
         Need(!physical.network->HasOperationFailureSince(operationSequence),"axone_probe_native_operation_failed");
@@ -98,8 +110,16 @@ struct AxoneNativeProbe::Impl {
         Need(physical.dataset->GetOwner()==physical.network && physical.tree->GetOwner()==physical.network &&
             physical.receiver->GetOwner()==physical.network && physical.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true)==source,
             "axone_probe_physical_binding_replaced");
-        Need(treeObserver.Read(physical.tree,treePorts,full).toStdString()==treeRevision &&
-            receiverObserver.Read(physical.receiver,receiverPorts,full).toStdString()==receiverRevision,"axone_probe_model_revision_changed");Pattern();
+        }
+        {
+            TimedSection timer(cost.enabled?&cost.treeRevisionNanoseconds:nullptr);
+            Need(treeObserver.Read(physical.tree,treePorts,full).toStdString()==treeRevision,"axone_probe_model_revision_changed");
+        }
+        {
+            TimedSection timer(cost.enabled?&cost.receiverRevisionNanoseconds:nullptr);
+            Need(receiverObserver.Read(physical.receiver,receiverPorts,full).toStdString()==receiverRevision,"axone_probe_model_revision_changed");
+        }
+        {TimedSection timer(cost.enabled?&cost.patternNanoseconds:nullptr);Pattern();}
     }
 };
 AxoneNativeProbe::AxoneNativeProbe()=default;
@@ -129,7 +149,7 @@ bool AxoneNativeProbe::Running()const{return implementation && implementation->r
 PreparedVerificationProbe AxoneNativeProbe::Begin(const AxoneNativeProbeBindings& physical,AxoneNativeProbeRequest request){
     Need(!Running(),"axone_probe_already_running");
     const auto key=std::make_pair(request.runId,request.trialId);Need(!seenTrials.count(key),"axone_probe_reused_trial_id");
-    auto next=std::make_unique<Impl>(physical);auto& state=*next;state.request=std::move(request);
+    auto next=std::make_unique<Impl>(physical);auto& state=*next;state.request=std::move(request);state.cost.enabled=state.request.collectCost;
     const auto& p=state.request.protocol;ValidateVerificationProtocol(p);
     Need(p.routing==ProbeRouting::AxoneFullBurst && p.schemaVersion==3 && !state.request.runId.empty() && !state.request.trialId.empty(),
          "axone_probe_explicit_full_burst_required");
@@ -248,6 +268,11 @@ AxoneNativeProbeResult AxoneNativeProbe::Finish(const std::string& reason){
     result.reasons=state.reasons;
     if(state.rejected){result.evidence.observation.valid=false;
         result.evidence.observation.reasons.insert(result.evidence.observation.reasons.end(),state.reasons.begin(),state.reasons.end());}
+    if(state.cost.enabled){
+        state.cost.treeFullReads=state.treeObserver.FullReads();state.cost.treeCacheHits=state.treeObserver.CacheHits();
+        state.cost.receiverFullReads=state.receiverObserver.FullReads();state.cost.receiverCacheHits=state.receiverObserver.CacheHits();
+        result.cost=state.cost;
+    }
     state.running=false;return result;
 }
 }
