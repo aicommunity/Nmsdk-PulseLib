@@ -32,9 +32,10 @@ const char* GraphRoot = "TimeLearnerNativeGraph";
 void ComparisonTrace(const char* stage,const QJsonObject& first={},const QJsonObject& second={})
 {
     if(!std::getenv("TIMELEARNER_ARCHIVE_COMPARISON_TRACE"))return;
-    std::cerr << "ARCHIVE_COMPARISON " << stage << '\n';
-    if(!first.isEmpty())std::cerr << QJsonDocument(first).toJson(QJsonDocument::Compact).constData() << '\n';
-    if(!second.isEmpty())std::cerr << QJsonDocument(second).toJson(QJsonDocument::Compact).constData() << '\n';
+    // The Windows test main intentionally redirects stderr to NUL.
+    std::cout << "ARCHIVE_COMPARISON " << stage << '\n';
+    if(!first.isEmpty())std::cout << QJsonDocument(first).toJson(QJsonDocument::Compact).constData() << '\n';
+    if(!second.isEmpty())std::cout << QJsonDocument(second).toJson(QJsonDocument::Compact).constData() << '\n';
 }
 
 [[noreturn]] void Fail(const char* code, const QString& detail)
@@ -950,6 +951,7 @@ UEPtr<UContainer> ImportDatasetSnapshot(const QJsonObject& snapshot,UEPtr<UStora
 
 bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second)
 {
+    ComparisonTrace("archive-begin");
     const auto validHeader=[](QJsonObject archive) {
         const auto digest=archive.take("sha256");const int version=archive["schema_version"].toInt();
         return digest.isString() && digest.toString()==CanonicalModelDataSha256(archive) &&
@@ -966,12 +968,12 @@ bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second
         if(!SamePortableSnapshot(first["graph"].toObject(),second["graph"].toObject()))
         {ComparisonTrace("archive-graph");return false;}
         const auto left=first["class_definitions"].toArray(),right=second["class_definitions"].toArray();
-        if(left.size()!=right.size())return false;
+        if(left.size()!=right.size()){ComparisonTrace("definition-count");return false;}
         for(int index=0;index<left.size();++index)
         {
-            if(!left[index].isObject() || !right[index].isObject())return false;
+            if(!left[index].isObject() || !right[index].isObject()){ComparisonTrace("definition-not-object");return false;}
             auto a=left[index].toObject(),b=right[index].toObject();
-            if(!a["snapshot"].isObject() || !b["snapshot"].isObject())return false;
+            if(!a["snapshot"].isObject() || !b["snapshot"].isObject()){ComparisonTrace("definition-without-snapshot",a,b);return false;}
             const auto imageClass=[](const QJsonObject& definition) {
                 return definition["kind"]==QJsonValue("derived_image")?
                     definition["base_class"].toString():definition["name"].toString();
@@ -979,7 +981,7 @@ bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second
             if(!SamePortableSnapshot(CanonicalPrivateMembraneImage(a["snapshot"].toObject(),imageClass(a)),
                                      CanonicalPrivateMembraneImage(b["snapshot"].toObject(),imageClass(b))))
             {ComparisonTrace("archive-definition",a,b);return false;}
-            a.remove("snapshot");b.remove("snapshot");if(a!=b)return false;
+            a.remove("snapshot");b.remove("snapshot");if(a!=b){ComparisonTrace("definition-metadata",a,b);return false;}
         }
         auto a=first,b=second;
         // Replace only the representations whose complete comparison passed.
