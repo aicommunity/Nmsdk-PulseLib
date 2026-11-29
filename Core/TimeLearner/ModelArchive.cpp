@@ -936,7 +936,10 @@ UEPtr<UContainer> ImportDatasetSnapshot(const QJsonObject& snapshot,UEPtr<UStora
 bool SamePortableModelArchive(const QJsonObject& first,const QJsonObject& second)
 {
     const auto validHeader=[](QJsonObject archive) {
-        const auto digest=archive.take("sha256");const int version=archive["schema_version"].toInt();
+        // Qt 5.15.2 take() extracts before detaching shared storage, changing
+        // the caller's digest to null even though this object is a copy.
+        const auto digest=archive.value("sha256");archive.remove("sha256");
+        const int version=archive["schema_version"].toInt();
         return digest.isString() && digest.toString()==CanonicalModelDataSha256(archive) &&
             (version==1 || version==2) && archive["schema_version"]==QJsonValue(version) &&
             archive["kind"]==QJsonValue("timelearner_model_archive") &&
