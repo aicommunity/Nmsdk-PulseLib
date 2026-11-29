@@ -4,6 +4,7 @@
 #include "../NAxoneTreeChain.h"
 #include "../NDatasetMatrix.h"
 #include "../NPulseNeuron.h"
+#include <QJsonObject>
 #include <functional>
 #include <memory>
 
