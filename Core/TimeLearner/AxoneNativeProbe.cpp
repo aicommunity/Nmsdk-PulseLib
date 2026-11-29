@@ -53,7 +53,7 @@ struct AxoneNativeProbe::Impl {
     UModuleLifecycleObservation networkLife;
     NmsdkTools::ModelBoundarySources treePorts,receiverPorts;
     NmsdkTools::ModelRevisionObserver treeObserver,receiverObserver;
-    QJsonObject sourceIdentity,identity,integration;
+    QJsonObject sourceIdentity,identity,integration,treeIdentity,receiverIdentity;
     StimulusProfile profile;
     std::string treeRevision,receiverRevision,revision;
     std::vector<NameT> order;
@@ -175,6 +175,11 @@ PreparedVerificationProbe AxoneNativeProbe::Begin(const AxoneNativeProbeBindings
     state.treePorts={{&state.source->Output,"source"}};
     state.treeRevision=state.treeObserver.Read(physical.tree.Get(),state.treePorts,true).toStdString();
     state.receiverRevision=state.receiverObserver.Read(physical.receiver.Get(),state.receiverPorts,true).toStdString();
+    state.treeIdentity=NmsdkTools::IdentifyModel(physical.tree.Get(),state.treePorts);
+    state.receiverIdentity=NmsdkTools::IdentifyModel(physical.receiver.Get(),state.receiverPorts);
+    Need(state.treeIdentity["valid"].toBool() && state.receiverIdentity["valid"].toBool() &&
+        state.treeIdentity["sha256"]==QJsonValue(QString::fromStdString(state.treeRevision)) &&
+        state.receiverIdentity["sha256"]==QJsonValue(QString::fromStdString(state.receiverRevision)),"axone_probe_full_identity_mismatch");
     const auto integration=AssessNativeIntegration(physical.receiver,1.);state.integration=Admission(integration);
     Need(integration.valid,integration.reason.c_str());
     QJsonArray order;for(const auto& name:state.order)order.append(QString::fromStdString(name));
@@ -237,6 +242,7 @@ AxoneNativeProbeResult AxoneNativeProbe::Finish(const std::string& reason){
     }catch(const std::exception& error){state.reasons.push_back(error.what());state.rejected=true;}
     result.evidence.prepared=state.prepared;result.requestedSpecification=state.requestedSpecification;
     result.identity=state.identity;result.integrationAdmission=state.integration;
+    result.treeModelIdentity=state.treeIdentity;result.receiverModelIdentity=state.receiverIdentity;
     const auto endReason=state.rejected?"axone_physical_capture_rejected":reason;
     result.evidence.observation=state.recorder->Close(state.input.empty()?state.startTime:state.lastTime,state.rejected?"":state.revision,endReason);
     result.reasons=state.reasons;
