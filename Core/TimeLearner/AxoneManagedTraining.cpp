@@ -53,6 +53,7 @@ struct AxoneManagedTraining::Impl {
         const auto& dataset=physical.dataset;
         Need(dataset->MatrixData.GetRows()==int(config.sourceIsi.size()) && dataset->MatrixData.GetCols()==1 &&
             dataset->NumFeatures.GetData()==1 && dataset->NumSamples.GetData()==1 &&
+            dataset->Iteration.GetData()==0 &&
             dataset->MaxSpikesPerFeature.GetData()==int(config.sourceIsi.size()),"axone_training_dataset_shape_changed");
         for(std::size_t i=0;i<config.sourceIsi.size();++i)
             Need(dataset->MatrixData(int(i),0)==config.sourceIsi[i],"axone_training_pattern_changed");
@@ -212,7 +213,10 @@ AxoneManagedTraining::AxoneManagedTraining(std::string runId,AxoneNativeProbeBin
 AxoneManagedTraining::~AxoneManagedTraining()=default;
 std::optional<AxoneManagedPresentation> AxoneManagedTraining::Next(){
     auto& s=*implementation;Need(!s.probe.Running(),"axone_training_close_current_presentation_first");
-    if(s.terminal)return {};if(s.pending)return s.pending;
+    const auto publicRequest=[](const AxoneManagedPresentation& request){
+        auto copy=request;copy.request.onSample={};return copy;
+    };
+    if(s.terminal)return {};if(s.pending)return publicRequest(*s.pending);
     try{
         s.Check();const unsigned paths=unsigned(s.physical.paths.size());
         const unsigned searchNeeded=s.state=="MeasuringAnchor"?2u:1u;
@@ -233,7 +237,7 @@ std::optional<AxoneManagedPresentation> AxoneManagedTraining::Next(){
             if(s.config.onSample)s.config.onSample(sample);
         };
         Need(s.requested<s.config.maximumPresentations,"axone_training_presentation_budget_overrun");
-        ++s.requested;s.sourceSeen=false;s.pending=p;return p;
+        ++s.requested;s.sourceSeen=false;s.pending=p;return publicRequest(p);
     }catch(const std::exception& error){s.End("InvalidObservation",error.what());throw;}
 }
 void AxoneManagedTraining::Begin(){
