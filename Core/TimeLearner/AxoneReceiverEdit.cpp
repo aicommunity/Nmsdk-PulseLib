@@ -106,7 +106,7 @@ void ImageOwnedBanks(const AxoneReceiverEditContext& c,UEPtr<NPulseNeuron> recei
     }
 }
 QJsonObject UntouchedModel(const QJsonObject& identity,const AxoneReceivingBank& bank,Normalization mode){
-    auto model=identity["model"].toObject();QJsonArray nodes,bindings;
+    auto model=identity["model"].toObject();QJsonArray nodes,bindings,caches;
     const QString prefix=QString::fromStdString("$."+bank.membranePath),synapsePrefix=prefix+".ExcSynapse";
     const auto ownedSynapse=[&](const QString& path){
         if(!path.startsWith(synapsePrefix))return false;
@@ -133,7 +133,15 @@ QJsonObject UntouchedModel(const QJsonObject& identity,const AxoneReceivingBank&
              (source.endsWith(":Output") && ownedSynapse(source.chopped(7)) && target==prefix+".ExcChannel:SynapticInputs")))continue;
         bindings.append(binding);
     }
-    model["nodes"]=nodes;model["bindings"]=bindings;return model;
+    for(const auto& value:model["caches"].toArray()){
+        const auto cache=value.toObject();
+        if(mode==Normalization::SynapseCount && ownedSynapse(cache["path"].toString())){
+            Need(cache==QJsonObject{{"path",cache["path"]},{"cached_channels",QJsonArray{}},{"cached_membranes",QJsonArray{}}},
+                 "axone_receiver_edit_unsupported_synapse_cache");continue;
+        }
+        caches.append(cache);
+    }
+    model["nodes"]=nodes;model["bindings"]=bindings;model["caches"]=caches;return model;
 }
 void Transform(const AxoneReceiverEditContext& c,UEPtr<NPulseNeuron> receiver,
                const std::vector<UIPropertyOutput*>& ports,const std::vector<AxoneBankParameters>& values,UNet* network){
