@@ -34,6 +34,17 @@ RDK_LIB_TYPE QJsonObject ExportPhysicalGraphForEdit(
 RDK_LIB_TYPE RDK::UEPtr<RDK::UContainer> ImportPhysicalGraphForEdit(
     const QJsonObject& snapshot,RDK::UEPtr<RDK::UStorage> storage,
     RDK::UEPtr<RDK::UEnvironment> environment,const ModelBoundarySources& boundarySources = {});
+// Axonal counterpart through the SAME native XML/identity implementation.
+// Only NAxoneTreeChain roots are accepted. Images must already be registered
+// and the entire imported graph must match their effective parameters.
+// The returned tree has fresh dynamics and no owner. Outgoing receiver links,
+// controller history and training certificates are outside this snapshot;
+// this operation does not replace or commit any network-owned subtree.
+RDK_LIB_TYPE QJsonObject ExportAxoneTreeSnapshot(
+    RDK::UEPtr<RDK::UContainer> tree,const ModelBoundarySources& boundarySources = {});
+RDK_LIB_TYPE RDK::UEPtr<RDK::UContainer> ImportAxoneTreeSnapshot(
+    const QJsonObject& snapshot,RDK::UEPtr<RDK::UStorage> storage,
+    RDK::UEPtr<RDK::UEnvironment> environment,const ModelBoundarySources& boundarySources = {});
 // Private native import through already registered derived images. Only exact
 // class substitutions and the optional uniform FeedbackGain may differ from
 // the complete source identity. Gain is inherited from each replacement image,

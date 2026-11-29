@@ -166,6 +166,10 @@ bool SetPulseAmplitude(const double &value);
 // Выделяет память для новой чистой копии объекта этого класса
 // --------------------------
 virtual NPulseLTZoneCommon* New(void);
+
+// Actual summed input before an optional LT-zone integrator or stabilizer.
+// Read-only observation; Potential/PrePotential can represent later stages.
+double GetNeuralPotential(void) const { return NeuralPotential.GetData(); }
 // --------------------------
 
 // --------------------------

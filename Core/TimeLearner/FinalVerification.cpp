@@ -39,7 +39,8 @@ void ProtocolValid(const VerificationProtocol& p)
        p.originStimulusId.empty() || p.inputs.empty() || p.stimulusIds.size()!=p.inputs.size() ||
        !Finite(p.maximumSampleGap) || p.maximumSampleGap<=0. ||
        !Finite(p.minimumAmplitude) || p.minimumAmplitude<=0. ||
-       (p.routing!=ProbeRouting::ClassicBurst && p.routing!=ProbeRouting::BranchSoloBurst))
+       (p.routing!=ProbeRouting::ClassicBurst && p.routing!=ProbeRouting::BranchSoloBurst && p.routing!=ProbeRouting::AxoneFullBurst) ||
+       (p.routing==ProbeRouting::AxoneFullBurst && (p.schemaVersion!=3 || p.peakSelection!=PeakSelectionPolicy::AssignedBurstWave)))
         throw std::invalid_argument("invalid_verification_protocol");
     std::set<std::string> ids,stimuli,mapped;
     for(const auto& id:p.stimulusIds)
@@ -71,7 +72,7 @@ std::map<std::string,double> CheckedProbeContext(const VerificationProtocol& p,s
     const auto& s=o.specification;
     if(p.schemaVersion==3)
     {
-        if(s.baseline.size()!=(p.routing==ProbeRouting::ClassicBurst?p.inputs.size():1u))
+        if(s.baseline.size()!=(p.routing!=ProbeRouting::BranchSoloBurst?p.inputs.size():1u))
             fail("observation_physical_dimension_mismatch");
         if(p.routing==ProbeRouting::BranchSoloBurst ? prepared.selectedInputIndex!=inputIndex : bool(prepared.selectedInputIndex))
             fail("prepared_physical_input_mismatch");
@@ -145,7 +146,7 @@ Measurement CheckedMeasurement(const VerificationProtocol& p,std::size_t inputIn
         auto definition=std::find_if(p.inputs.begin(),p.inputs.end(),[&](const auto& x){return x.id==window.inputId;});
         if(definition==p.inputs.end() || definition->stimulusId!=window.stimulusId)
             fail("unexpected_peak_window");
-        if(p.schemaVersion==3 && window.channel!=(p.routing==ProbeRouting::ClassicBurst?
+        if(p.schemaVersion==3 && window.channel!=(p.routing!=ProbeRouting::BranchSoloBurst?
             std::size_t(definition-p.inputs.begin()):0u))fail("observation_input_channel_mismatch");
         if(p.routing==ProbeRouting::BranchSoloBurst && window.inputId!=input.id)
             fail("branch_selected_input_mismatch");
@@ -207,7 +208,7 @@ bool CanAdvanceUnassignedBurstCandidate(const VerificationProtocol& p,std::size_
         const auto& input=p.inputs.at(inputIndex);const auto& window=s.windows.front();
         const auto& assignment=o.burstAssignments.front();const auto& peak=o.peaks.front();
         if(window.inputId!=input.id || window.stimulusId!=input.stimulusId ||
-           window.channel!=(p.routing==ProbeRouting::ClassicBurst?inputIndex:0u) ||
+           window.channel!=(p.routing!=ProbeRouting::BranchSoloBurst?inputIndex:0u) ||
            assignment.channel!=window.channel || peak.inputId!=input.id || peak.stimulusId!=input.stimulusId ||
            (assignment.validity!=PeakValidity::Missing && assignment.validity!=PeakValidity::Ambiguous) ||
            peak.validity!=assignment.validity || peak.candidateCount!=0 ||
@@ -348,7 +349,7 @@ FinalVerificationSession::FinalVerificationSession(CapturedReferences refs,Verif
         const double tolerance=config.tolerances.amplitudeAbsolute+
             config.tolerances.amplitudeRelative*std::fabs(references.Inputs()[i].rawPotential);
         if(!Detail::Finite(tolerance))throw std::invalid_argument("nonfinite_amplitude_tolerance");
-        order.push_back(references.Protocol().routing==ProbeRouting::ClassicBurst?i:n-1-i);
+        order.push_back(references.Protocol().routing!=ProbeRouting::BranchSoloBurst?i:n-1-i);
     }
 }
 FinalVerificationSession::FinalVerificationSession(CapturedReferences refs,CandidateWindowReferenceSet closed,VerificationConfig cfg)

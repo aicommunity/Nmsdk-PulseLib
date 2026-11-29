@@ -521,6 +521,11 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->Default();
  UploadClass("NAxoneChainAndDelay",cont);
 
+ cont=new NAxoneTreeChain;
+ cont->SetName("AxoneTreeChain");
+ cont->Default();
+ UploadClass("NAxoneTreeChain",cont);
+
  cont=dynamic_pointer_cast<UContainer>(dynamic_cast<UStorage*>(storage)->TakeObject("NCGenerator"));
  cont->SetName("PNeuronNegCGenerator");
  dynamic_cast<NConstGenerator*>(cont)->Amplitude=-2;
@@ -1715,6 +1720,14 @@ UploadClass("NPredictor",cont);
  cont->Default();
  cont->Build();
  UploadClass("NNeuronTimeLearnerBranch",cont);
+
+ // A controller over explicitly bound network-owned physical components.
+ // Default/Build do not construct or reset an external source or neuron.
+ cont=new NNeuronAxoneTimeLearner;
+ cont->SetName("NeuronAxoneTimeLearner");
+ cont->Default();
+ cont->Build();
+ UploadClass("NNeuronAxoneTimeLearner",cont);
 
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");

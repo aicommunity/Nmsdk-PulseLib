@@ -7,7 +7,7 @@
 #include <set>
 
 namespace NMSDK::TimeLearner {
-enum class ProbeRouting { ClassicBurst, BranchSoloBurst };
+enum class ProbeRouting { ClassicBurst, BranchSoloBurst, AxoneFullBurst };
 enum class ModelStateKind { LearnedSolo, Recognition };
 enum class VerificationStatus { Collecting, Exact, OutsideTolerance, InvalidObservation, BudgetExhausted, ExternalStop };
 

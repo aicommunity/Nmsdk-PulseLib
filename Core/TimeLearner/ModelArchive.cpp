@@ -5,6 +5,7 @@
 #include "../NPulseNeuron.h"
 #include "../NPulseMembrane.h"
 #include "../NDatasetMatrix.h"
+#include "../NAxoneTreeChain.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -734,6 +735,42 @@ UEPtr<UContainer> ImportPhysicalGraphForEdit(const QJsonObject& snapshot,UEPtr<U
         Fail("invalid_edit_snapshot_context","native neuron required");
     return candidate.Release();
 }
+
+QJsonObject ExportAxoneTreeSnapshot(UEPtr<UContainer> tree,const ModelBoundarySources& sources)
+try
+{
+    if(!tree || !tree->GetStorage() || !tree->GetEnvironment() ||
+       !dynamic_pointer_cast<NMSDK::NAxoneTreeChain>(tree))
+        Fail("invalid_axone_snapshot_context","NAxoneTreeChain/storage/environment required");
+    const auto graph=RestSnapshot(tree,sources);CheckSnapshot(graph);
+    QJsonObject result{{"kind","axone_tree_edit_snapshot"},{"schema_version",1},
+        {"dynamic_checkpoint",false},{"graph",graph}};
+    result["sha256"]=CanonicalModelDataSha256(result);
+    return result;
+}
+catch(const UException& error){Fail("native_axone_snapshot_export_failed",QString::fromStdString(error.what()));}
+
+UEPtr<UContainer> ImportAxoneTreeSnapshot(const QJsonObject& snapshot,UEPtr<UStorage> storage,
+    UEPtr<UEnvironment> environment,const ModelBoundarySources& sources)
+try
+{
+    const std::set<QString> keys{"kind","schema_version","dynamic_checkpoint","graph","sha256"};
+    for(auto it=snapshot.begin();it!=snapshot.end();++it)
+        if(!keys.count(it.key()))Fail("unknown_axone_snapshot_field",it.key());
+    if(snapshot.size()!=int(keys.size()) || snapshot["kind"]!=QJsonValue("axone_tree_edit_snapshot") ||
+       snapshot["schema_version"]!=QJsonValue(1) || snapshot["dynamic_checkpoint"]!=QJsonValue(false) ||
+       !snapshot["graph"].isObject() || !storage || !environment)
+        Fail("invalid_axone_snapshot_context","closed schema/storage/environment required");
+    auto unsignedSnapshot=snapshot;unsignedSnapshot.remove("sha256");
+    if(snapshot["sha256"]!=QJsonValue(CanonicalModelDataSha256(unsignedSnapshot)))
+        Fail("axone_snapshot_digest_mismatch","snapshot");
+    const auto graph=snapshot["graph"].toObject();CheckSnapshot(graph);
+    Lease candidate{storage,LoadSnapshot(graph,storage,environment,sources),!sources.empty()};
+    if(!dynamic_pointer_cast<NMSDK::NAxoneTreeChain>(candidate.object))
+        Fail("invalid_axone_snapshot_context","NAxoneTreeChain required");
+    return candidate.Release();
+}
+catch(const UException& error){Fail("native_axone_snapshot_import_failed",QString::fromStdString(error.what()));}
 
 UEPtr<UContainer> ImportFeedbackProfileGraphForEdit(const QJsonObject& snapshot,UEPtr<UStorage> storage,
     UEPtr<UEnvironment> environment,const std::map<std::string,std::string>& classRenames,

@@ -67,7 +67,7 @@ virtual bool ACalculate(void);
 bool BuildStructure(void);
 
 public:
-/// Re-apply diagram coords/threshold (also when Ready skips full Build).
+/// Re-apply diagram coordinates only; never rewrite conduction parameters.
 void ApplyDiagramLayout(void);
 
 public:
