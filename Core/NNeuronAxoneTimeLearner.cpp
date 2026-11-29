@@ -512,14 +512,17 @@ void NNeuronAxoneTimeLearner::BeginManagedTraining(const std::string& runId,Axon
 }
 std::optional<AxoneManagedPresentation> NNeuronAxoneTimeLearner::NextManagedPresentation(){
     auto& s=*implementation;Need(bool(s.managed),"managed_training_not_started");
-    auto result=s.managed->Next();if(s.managed->Terminal()){s.active=false;s.Release();}PublishState();return result;
+    try{auto result=s.managed->Next();if(s.managed->Terminal()){s.active=false;s.Release();}PublishState();return result;}
+    catch(...){if(s.managed->Terminal()){s.active=false;s.Release();}PublishState();throw;}
 }
 void NNeuronAxoneTimeLearner::BeginManagedPresentation(){
     auto& s=*implementation;Need(s.managed && s.active,"managed_training_not_active");
     Need(s.sourceDriverLife.IsAlive() && s.treeLife.IsAlive() && s.receiverLife.IsAlive() &&
         !s.sourceDriverLife.IsCurrent() && !s.treeLife.IsCurrent() && !s.receiverLife.IsCurrent(),
         "coordinator_must_reset_physical_nodes_before_presentation");
-    s.managed->Begin();s.sourceDriverLife=s.sourceDriver->ObserveLifecycle();s.treeLife=s.tree->ObserveLifecycle();s.receiverLife=s.receiver->ObserveLifecycle();
+    try{s.managed->Begin();}
+    catch(...){if(s.managed->Terminal()){s.active=false;s.Release();}PublishState();throw;}
+    s.sourceDriverLife=s.sourceDriver->ObserveLifecycle();s.treeLife=s.tree->ObserveLifecycle();s.receiverLife=s.receiver->ObserveLifecycle();
     PublishState();
 }
 AxoneNativeProbeResult NNeuronAxoneTimeLearner::FinishManagedPresentation(){
