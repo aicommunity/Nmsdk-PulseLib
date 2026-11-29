@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <functional>
 #include <memory>
+#include <cstdint>
 
 namespace NMSDK::TimeLearner {
 struct AxoneNativePath {
@@ -31,6 +32,14 @@ struct AxoneNativeProbeRequest {
     unsigned endTick=0;
     std::vector<double> sourceIsi;
     std::function<void(const AxoneNativeSample&)> onSample;
+    // Optional wall-clock diagnostics; physical clocks and guards are unchanged.
+    bool collectCost=false;
+};
+struct AxoneNativeProbeCost {
+    bool enabled=false;
+    std::uint64_t checkCalls=0,contextNanoseconds=0,treeRevisionNanoseconds=0,
+        receiverRevisionNanoseconds=0,patternNanoseconds=0;
+    std::size_t treeFullReads=0,treeCacheHits=0,receiverFullReads=0,receiverCacheHits=0;
 };
 struct AxoneNativeProbeResult {
     bool captureComplete=false,packetPreserved=false;
@@ -40,6 +49,7 @@ struct AxoneNativeProbeResult {
     std::vector<AxonePulseEvent> sourceEvents;
     std::vector<std::vector<AxonePulseEvent>> terminalEvents;
     std::vector<std::string> reasons;
+    AxoneNativeProbeCost cost;
 };
 // Semantic identity only, with the same source normalization, path declarations
 // and boundary ports as Begin. It does not reset, calculate or admit a probe.

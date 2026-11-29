@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "TimeLearner/AxoneManagedTraining.h"
+#include "TimeLearner/AxoneLocalTraining.h"
 
 namespace NMSDK {
 
@@ -19,6 +20,7 @@ struct AxoneLearnerSample {
 // only. Version 1 is a terminal-onset diagnostic. Version 2 delegates complete
 // packet measurements, parameter search and fresh verification to the managed
 // session, using the SAME private terminal-delay authority as version 1.
+// Version 3 adds locally driven physical feedback through that same authority.
 // The coordinator resets/advances the root model between presentations.
 class RDK_LIB_TYPE NNeuronAxoneTimeLearner:public RDK::UNet {
 public:
@@ -49,6 +51,12 @@ public:
     void BeginManagedPresentation();
     TimeLearner::AxoneNativeProbeResult FinishManagedPresentation();
     QJsonObject ManagedTrainingReport() const;
+    void BeginLocalTraining(const std::string& runId,const TimeLearner::AxoneLocalFeedbackBindings&,
+        TimeLearner::AxoneLocalTrainingConfig configuration);
+    std::optional<TimeLearner::AxoneLocalPresentation> NextLocalPresentation();
+    void BeginLocalPresentation();
+    TimeLearner::AxoneNativeProbeResult FinishLocalPresentation();
+    QJsonObject LocalTrainingReport() const;
     bool IsTrained() const;
 
 protected:

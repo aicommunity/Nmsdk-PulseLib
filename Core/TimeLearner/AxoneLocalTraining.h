@@ -1,0 +1,72 @@
+#pragma once
+#include "AxoneNativeProbe.h"
+#include "AxoneLocalTimingRule.h"
+#include "../NAxoneDelay.h"
+#include <optional>
+
+namespace NMSDK::TimeLearner {
+enum class AxoneLocalFeedbackMode { PhysicalTeacher, ReceiverActivity };
+struct AxoneLocalFeedbackBindings {
+    RDK::UEPtr<NDatasetMatrix> teacherDataset;
+    // One delivered signal per terminal. Routes may share the same physical
+    // delay component; every route reads the SAME teacher/receiver output.
+    std::vector<RDK::UEPtr<NAxoneDelay>> routes;
+};
+struct AxoneLocalSample {
+    AxoneNativeSample physical;
+    double feedbackOrigin=0.;
+    std::vector<double> feedback;
+};
+struct AxoneLocalTrainingConfig {
+    VerificationProtocol protocol;
+    std::vector<double> sourceIsi;
+    std::vector<AxoneLocalTimingParameters> rules;
+    AxoneLocalFeedbackMode feedbackMode=AxoneLocalFeedbackMode::ReceiverActivity;
+    double teacherFirstIsi=.03,feedbackEventThreshold=.5;
+    unsigned endTick=0,maximumPresentations=128,learningPresentations=16,maximumDelayTicks=0;
+    bool plasticityEnabled=true;
+    VerificationTolerances tolerances;
+    std::function<void(const AxoneLocalSample&)> onSample;
+};
+struct AxoneLocalAuthority {
+    // NNeuronAxoneTimeLearner holds the existing private-terminal leases.
+    std::function<void()> checkCurrent;
+    std::function<bool(const std::vector<unsigned>&)> editDelays;
+};
+struct AxoneLocalPresentation {
+    std::string purpose;
+    std::size_t inputIndex=0;
+    AxoneNativeProbeRequest request;
+};
+// Fixed-length local learning with actual delivered feedback, followed by an
+// independent fresh all-input verification. Only terminal/feedback edges and
+// the native clock enter AxoneLocalTimingRule. Initial/final somatic diagnostics
+// never select a local update or stop an otherwise complete local epoch.
+// The root coordinator performs every Reset and Calculate. No physics or
+// second parameter-lease registry is owned here; edits are batched at a closed
+// presentation boundary and the last reference terminal remains fixed.
+class RDK_LIB_TYPE AxoneLocalTraining {
+public:
+    AxoneLocalTraining(std::string runId,const AxoneNativeProbeBindings&,
+        std::vector<RDK::UEPtr<NAxoneDelay>>,const AxoneLocalFeedbackBindings&,
+        AxoneLocalTrainingConfig,AxoneLocalAuthority);
+    ~AxoneLocalTraining();
+    std::optional<AxoneLocalPresentation> Next();
+    void Begin();
+    bool Observe();
+    AxoneNativeProbeResult Finish();
+    void Stop(const std::string& reason);
+    bool Running() const;
+    bool Terminal() const;
+    bool IsTrained() const;
+    unsigned Requested() const;
+    unsigned Actual() const;
+    unsigned Completed() const;
+    std::string State() const;
+    std::string Reason() const;
+    QJsonObject Report() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> implementation;
+};
+}
