@@ -5,6 +5,7 @@
 
 namespace NMSDK::TimeLearner {
 enum class RecognitionResetPolicy { PerTrial, PreserveNeuronDynamics };
+enum class RecognitionSomaLayout { LearnerTopology, FullPhysicalReceiver };
 struct NativeRecognitionTrialRequest {
     std::string runId,trialId,sampleId,label,patternHash;
     MDMatrix<double> pattern;
@@ -14,6 +15,11 @@ struct NativeRecognitionTrialRequest {
     // Opt-in schema 2: the actual LTZone decision potential, not soma amplitude
     // or spike output reconstructed as an analogue measurement.
     bool recordThresholdPotential=false;
+    // Explicit schema 3: pulse count and physical receiving-channel count
+    // are independent. The executor verifies every declared SomaN belongs
+    // to the receiver, in order; no bank is disconnected or substituted.
+    // Existing learner trials keep their original topology/count contract.
+    RecognitionSomaLayout somaLayout=RecognitionSomaLayout::LearnerTopology;
 };
 struct NativeRecognitionTrialSample {
     double time=0.,stimulus=0.,ltOutput=0.;
