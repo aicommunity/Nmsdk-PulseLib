@@ -5,6 +5,7 @@
 #include "../NPulseNeuron.h"
 #include "../NPulseChannel.h"
 #include "../NPulseSynapse.h"
+#include "../NPulseGenerator.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <cmath>
@@ -438,17 +439,19 @@ struct ObservedPort {
 };
 }
 
-struct ModelRevisionObserver::Impl {
+namespace {
+struct ObservedModelSnapshot {
     UContainer* root=nullptr;ModelBoundarySources ports;
     std::vector<ObservedNode> nodes;std::vector<ObservedPort> boundaries;
     QString digest;std::size_t fullReads=0,cacheHits=0;
-    void Clear(){root=nullptr;nodes.clear();boundaries.clear();ports.clear();digest.clear();}
+    bool oneShotSource=false;
+    void Clear(){root=nullptr;nodes.clear();boundaries.clear();ports.clear();digest.clear();oneShotSource=false;}
     bool Unchanged(UEPtr<UContainer> model,const ModelBoundarySources& actualPorts) const
     {
         if(root!=model.Get() || ports!=actualPorts || nodes.empty())return false;
         // Do not dereference ANY stored node/property until all named owners'
         // lifetimes and memberships have been checked. UEPtr is a raw pointer.
-        for(const auto& n:nodes)if(!n.lifetime.IsAlive() || !n.lifetime.IsCurrent())return false;
+        for(const auto& n:nodes)if(!n.lifetime.IsAlive() || (!oneShotSource && !n.lifetime.IsCurrent()))return false;
         for(const auto& b:boundaries)if(!b.lifetime.IsAlive() || !b.lifetime.IsCurrent())return false;
         for(const auto& n:nodes)
         {
@@ -493,9 +496,10 @@ struct ModelRevisionObserver::Impl {
         for(const auto& b:boundaries)if(b.property->GetType()!=b.mask)return false;
         return true;
     }
-    void Capture(UEPtr<UContainer> model,const ModelBoundarySources& actualPorts,const QString& hash)
+    void Capture(UEPtr<UContainer> model,const ModelBoundarySources& actualPorts,const QString& hash,bool sourceMode=false)
     {
-        Clear();std::vector<Node> collected;std::set<const UContainer*> seen;Collect(model,"$",collected,seen);
+        Clear();oneShotSource=sourceMode;
+        std::vector<Node> collected;std::set<const UContainer*> seen;Collect(model,"$",collected,seen);
         for(const auto& entry:collected)
         {
             auto c=entry.component.Get();ObservedNode n;n.component=c;n.lifetime=c->ObserveLifecycle();
@@ -513,7 +517,23 @@ struct ModelRevisionObserver::Impl {
                     p.external=p.input->UsesExternalDataSource();p.connected=p.input->IsConnected() || p.external;
                     p.inspectable=p.input->CanInspectDataSources();p.sources=p.input->GetDataSources();
                 }
-                if((p.mask & ptParameter) && !Excluded(name) && !p.connected)p.parameter=ParameterMatch(p.property);
+                const bool frozenValue=oneShotSource ? name!="Frequency" && name!="Delay" : !Excluded(name);
+                if((p.mask & ptParameter) && frozenValue && (oneShotSource || !p.connected))
+                {
+                    if(oneShotSource && name=="Coord")
+                    {
+                        auto coord=dynamic_cast<UVBaseDataProperty<MVector<double,3>>*>(p.property);
+                        if(!coord)throw std::runtime_error("unsupported_source_coordinate_type");
+                        const auto saved=coord->GetData();
+                        p.parameter=[coord,saved] {
+                            const auto& now=coord->GetData();
+                            for(int axis=0;axis<3;++axis)
+                                if(!std::isfinite(now(axis)) || now(axis)!=saved(axis))return false;
+                            return true;
+                        };
+                    }
+                    else p.parameter=ParameterMatch(p.property);
+                }
                 n.properties.push_back(std::move(p));
             }
             n.net=dynamic_cast<UNet*>(c);if(n.net)n.aliases=n.net->GetPropertyAliases();
@@ -540,6 +560,8 @@ struct ModelRevisionObserver::Impl {
         root=model.Get();ports=actualPorts;digest=hash;
     }
 };
+}
+struct ModelRevisionObserver::Impl : ObservedModelSnapshot {};
 ModelRevisionObserver::ModelRevisionObserver():implementation(new Impl){}
 ModelRevisionObserver::~ModelRevisionObserver()=default;
 void ModelRevisionObserver::Clear(){implementation->Clear();}
@@ -557,6 +579,39 @@ QString ModelRevisionObserver::Read(UEPtr<UContainer> model,const ModelBoundaryS
     state.Clear();const auto identity=IdentifyModel(model,ports);
     if(!identity["valid"].toBool())throw std::runtime_error("invalid_model_revision");
     state.Capture(model,ports,identity["sha256"].toString());return state.digest;
+}
+
+struct OneShotPulseSourceGuard::Impl : ObservedModelSnapshot {
+    UContainer* owner=nullptr;
+    UModuleLifecycleObservation ownerLife;
+    std::string memberName;
+};
+OneShotPulseSourceGuard::OneShotPulseSourceGuard():implementation(new Impl){}
+OneShotPulseSourceGuard::~OneShotPulseSourceGuard()=default;
+void OneShotPulseSourceGuard::Clear(){implementation.reset(new Impl);}
+void OneShotPulseSourceGuard::Capture(NMSDK::NPulseGeneratorTransit* source)
+{
+    Clear();auto next=std::make_unique<Impl>();
+    if(!source || !source->GetOwner() || !source->IsReady() || !source->IsInit() || source->GetNumComponents()!=0)
+        throw std::runtime_error("invalid_one_shot_source");
+    const auto identity=IdentifyModel(source);
+    if(!identity["valid"].toBool())throw std::runtime_error("invalid_one_shot_source_identity");
+    next->owner=source->GetOwner();next->ownerLife=next->owner->ObserveLifecycle();next->memberName=source->GetName();
+    next->Capture(source,{},identity["sha256"].toString(),true);
+    // Check capture itself: NaN or unsupported diagnostic values never create
+    // a reusable baseline. Failure leaves this guard empty.
+    if(!next->Unchanged(source,{}) || next->owner->GetComponent(next->memberName,true).Get()!=source)
+        throw std::runtime_error("invalid_one_shot_source_snapshot");
+    implementation=std::move(next);
+}
+bool OneShotPulseSourceGuard::Unchanged(NMSDK::NPulseGeneratorTransit* source) const
+{
+    const auto& state=*implementation;
+    // No source/property dereference before all captured owners are alive.
+    if(!source || state.root!=source || state.nodes.size()!=1 || !state.nodes[0].lifetime.IsAlive() ||
+       !state.ownerLife.IsAlive() || !state.ownerLife.IsCurrent())return false;
+    if(source->GetOwner()!=state.owner || state.owner->GetComponent(state.memberName,true).Get()!=source)return false;
+    return state.Unchanged(source,{});
 }
 
 QJsonObject VerifyModelIdentity(const QJsonObject& expected, UEPtr<UContainer> model,

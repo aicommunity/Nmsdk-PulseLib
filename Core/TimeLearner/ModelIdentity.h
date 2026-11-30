@@ -4,6 +4,8 @@
 #include <memory>
 #include "ModelBoundary.h"
 
+namespace NMSDK { class NPulseGeneratorTransit; }
+
 namespace NmsdkTools {
 // Version-1 length-framed UTF8/binary64 encoding shared by identity and archive.
 // Streams canonical bytes into SHA256 without retaining a document-sized
@@ -32,6 +34,25 @@ public:
     void Clear();
     std::size_t FullReads() const;
     std::size_t CacheHits() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> implementation;
+};
+// A frozen, childless ordinary source used by NDatasetBase one-shot playback.
+// Every check reads actual typed values and property/binding membership. Only
+// Frequency/Delay VALUES and source Reset generation may vary; callers must
+// check those values against the live dataset state. Their bindings are frozen.
+// Unlike semantic model identity, presentation/diagnostic parameters are also
+// frozen. This is not a hash or a change counter. Single scheduler thread only.
+class RDK_LIB_TYPE OneShotPulseSourceGuard {
+public:
+    OneShotPulseSourceGuard();
+    ~OneShotPulseSourceGuard();
+    OneShotPulseSourceGuard(const OneShotPulseSourceGuard&)=delete;
+    OneShotPulseSourceGuard& operator=(const OneShotPulseSourceGuard&)=delete;
+    void Capture(NMSDK::NPulseGeneratorTransit* source);
+    bool Unchanged(NMSDK::NPulseGeneratorTransit* source) const;
+    void Clear();
 private:
     struct Impl;
     std::unique_ptr<Impl> implementation;

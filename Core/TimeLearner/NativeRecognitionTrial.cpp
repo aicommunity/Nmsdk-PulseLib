@@ -14,17 +14,6 @@ namespace NMSDK::TimeLearner {
 namespace {
 using namespace RDK;
 void Require(bool ok,const char* reason) { if(!ok)throw std::runtime_error(reason); }
-std::map<std::string,std::string> Parameters(NPulseGeneratorTransit& source)
-{
-    std::map<std::string,std::string> values{{"$class",source.GetCompClassName()}};
-    for(const auto& name:source.GetPropertiesOrder())
-    {
-        const auto p=source.FindProperty(name);
-        if(p && (p->GetType() & ptParameter) && name!="Frequency" && name!="Delay")
-            source.GetPropertyValue(name,values[name]);
-    }
-    return values;
-}
 void Events(const MDMatrix<double>& history,double time,double begin,
     std::optional<double>& watermark,std::vector<double>& out)
 {
@@ -64,7 +53,7 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
     Require(NmsdkTools::CanonicalModelDataSha256(values).toStdString()==request.patternHash,"recognition_pattern_hash_mismatch");
     Require(seen.insert({request.runId,request.trialId}).second,"reused_recognition_trial_id");
     current.emplace();current->request=std::move(request);queued=true;
-    physical.reset();watched.clear();sourceParameters.clear();source={};zone={};
+    physical.reset();watched.clear();sourceGuard.Clear();source={};zone={};
     lastStimulus.reset();lastSpike.reset();lastSample.reset();saved=false;
 }
 
@@ -91,7 +80,7 @@ void NativeRecognitionTrialExecutor::Check(const NativeProbeBindings& b) const
         b.dataset->NumSamples.GetData()==1 && b.dataset->NumFeatures.GetData()==1 &&
         b.dataset->MaxSpikesPerFeature.GetData()==current->request.pattern.GetRows() && b.dataset->Iteration.GetData()==0 &&
         NativeTrainingPatternEqual(b.dataset->MatrixData.GetData(),current->request.pattern),"recognition_presentation_changed");
-    Require(Parameters(*source)==sourceParameters && source->Delay.GetData()==0. &&
+    Require(sourceGuard.Unchanged(source.Get()) && source->Delay.GetData()==0. &&
         b.dataset->StateGeneration.GetData()==2 && !b.dataset->AdvanceSampleAfterBurst.GetData() &&
         b.dataset->Delay.GetData()==std::max(oldDelay,current->request.duration+2./current->frequencyHz),
         "recognition_stimulus_control_changed");
@@ -174,7 +163,7 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
             "recognition_reset_retained_spikes");
         b.dataset->Delay=std::max(oldDelay,current->request.duration+2./frequency);
         b.dataset->AdvanceSampleAfterBurst=false;b.dataset->StateGeneration=2;
-        sourceParameters=Parameters(*source);
+        sourceGuard.Capture(source.Get());
         std::set<UContainer*> seenNodes;
         std::function<void(UEPtr<UContainer>)> collect=[&](UEPtr<UContainer> node) {
             Require(node && seenNodes.insert(node.Get()).second,"invalid_recognition_tree");
