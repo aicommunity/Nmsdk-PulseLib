@@ -190,6 +190,7 @@ bool NAxoneTreeChain::Build(void)
 void NAxoneTreeChain::Free(void)
 {
     if(releasing) throw std::runtime_error("NAxoneTreeChain: recursive Free");
+    AdvanceIdentityObservation();
     releasing = true;
     struct Guard { bool* value; ~Guard() { if(value) *value = false; } } guard{&releasing};
     // Disconnect the complete graph before any source section is returned to
