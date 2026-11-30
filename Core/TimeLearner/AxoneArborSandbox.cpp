@@ -128,7 +128,11 @@ bool AxoneArborSandbox::Clear() noexcept{
     try{
         if(s.environment){
             Need(s.environment!=s.workingEnvironment,"sandbox_cannot_destroy_working_environment");
-            if(auto root=s.environment->GetModel())root->BreakLinks();
+            if(auto root=s.environment->GetModel()){
+                auto network=RDK::dynamic_pointer_cast<RDK::UNet>(root);
+                Need(bool(network),"sandbox_private_root_is_not_network");
+                network->BreakLinks();
+            }
             Need(s.environment->DestroyModel(),"sandbox_destroy_private_model_failed");
         }
         s.candidate={};s.environment=0;s.working={};s.workingEnvironment=0;s.storage=0;

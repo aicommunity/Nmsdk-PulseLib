@@ -120,8 +120,8 @@ void AxoneArborReadout::Begin(const AxoneArborBindings& bindings,AxoneArborReado
             request.expectedSourceTicks[i]>previous && request.expectedSourceTicks[i]<request.endTick,"arbor_readout_invalid_isi_or_expected_tick");previous=request.expectedSourceTicks[i];}
     auto next=std::make_unique<Impl>();auto& s=*next;s.physical=bindings;s.request=std::move(request);
     s.description=NmsdkTools::InspectAxoneArborBindings(bindings);s.frequency=bindings.network->GetTimeStep();
-    std::uint64_t signals=1;for(const auto& item:bindings.receivers)signals+=2*item.paths.size()+2;
-    Need(std::uint64_t(s.request.endTick+1)<=s.request.maximumScalarSamples/signals,"arbor_readout_scalar_budget_exceeded");
+    std::uint64_t scalarSignals=1;for(const auto& item:bindings.receivers)scalarSignals+=2*item.paths.size()+2;
+    Need(std::uint64_t(s.request.endTick+1)<=s.request.maximumScalarSamples/scalarSignals,"arbor_readout_scalar_budget_exceeded");
     s.source=bindings.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);Need(bool(s.source),"arbor_readout_source_missing");
     s.treePorts={{&s.source->Output,"source"}};s.treeBefore=NmsdkTools::IdentifyModel(bindings.tree.Get(),s.treePorts);
     Need(s.treeBefore["valid"].toBool() && s.treeBefore["sha256"].toString().toStdString()==s.request.expectedTreeSha256,"arbor_readout_initial_tree_mismatch");
@@ -146,7 +146,7 @@ void AxoneArborReadout::Begin(const AxoneArborBindings& bindings,AxoneArborReado
     s.stimulus={{"pulse_width_s",s.source->PulseLength.GetData()},{"amplitude",1.},{"frequency_hz",int(s.frequency)},
         {"end_tick",int(s.request.endTick)},{"maximum_samples",int(s.request.maximumSamples)},
         {"maximum_recorded_events",int(s.request.maximumRecordedEvents)},{"maximum_scalar_samples",double(s.request.maximumScalarSamples)},
-        {"output_event_threshold",s.request.outputEventThreshold},{"signals_per_sample",double(signals)}};
+        {"output_event_threshold",s.request.outputEventThreshold},{"signals_per_sample",double(scalarSignals)}};
     QJsonArray isi,ticks;for(const auto gap:s.request.sourceIsi)isi.append(gap);for(const auto tick:s.request.expectedSourceTicks)ticks.append(int(tick));
     s.stimulus.insert("source_isi_s",isi);s.stimulus.insert("expected_source_ticks",ticks);
     s.startTime=bindings.network->GetEnvironment()->GetTime().GetDoubleTime();Need(std::isfinite(s.startTime),"arbor_readout_invalid_start");
