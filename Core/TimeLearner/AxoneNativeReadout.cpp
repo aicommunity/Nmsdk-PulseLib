@@ -96,7 +96,9 @@ bool AxoneNativeReadout::Running()const{return implementation && implementation-
 void AxoneNativeReadout::Begin(const AxoneNativeProbeBindings& physical,AxoneNativeReadoutRequest request){
     Need(!Running(),"axone_readout_already_running");const auto key=std::make_pair(request.runId,request.trialId);
     Need(!request.runId.empty() && !request.trialId.empty() && !seenTrials.count(key),"axone_readout_invalid_or_reused_trial");
-    Need(!request.sourceIsi.empty() && request.sourceIsi.size()<=4096 && request.endTick>0 && request.endTick<=200000 &&
+    Need(!request.sourceIsi.empty() && request.sourceIsi.size()<=4096 && request.endTick>0 &&
+        request.maximumSamples>1 && request.maximumSamples<=AxoneNativeReadoutRequest::HardMaximumSamples &&
+        request.endTick<request.maximumSamples &&
         std::isfinite(request.outputEventThreshold) && request.outputEventThreshold>0.,"axone_readout_invalid_request");
     double duration=0.;for(double gap:request.sourceIsi){duration+=gap;Need(std::isfinite(gap) && gap>=0. && std::isfinite(duration),"axone_readout_invalid_isi");}
     Need(physical.network && physical.dataset && physical.tree && physical.receiver && physical.paths.size()>=2 && physical.paths.size()<=16,
@@ -140,7 +142,8 @@ void AxoneNativeReadout::Begin(const AxoneNativeProbeBindings& physical,AxoneNat
     for(double gap:s.request.sourceIsi)isi.append(gap);
     s.stimulus={{"source_isi_s",isi},{"source_event_count",int(isi.size())},{"path_count",int(physical.paths.size())},
         {"pulse_width_s",s.source->PulseLength.GetData()},{"amplitude",1.},{"frequency_hz",int(s.frequency)},
-        {"output_event_threshold",s.request.outputEventThreshold},{"end_tick",int(s.request.endTick)}};
+        {"output_event_threshold",s.request.outputEventThreshold},{"end_tick",int(s.request.endTick)},
+        {"maximum_samples",int(s.request.maximumSamples)}};
     s.networkLife=network->ObserveLifecycle();s.operationSequence=network->OperationFailureSequence();
     for(auto root:{UEPtr<UContainer>(physical.dataset.Get()),UEPtr<UContainer>(physical.tree.Get()),UEPtr<UContainer>(physical.receiver.Get())})Watch(root,s.frequency,s.watched);
     for(const auto& node:s.watched)s.lifetimes.push_back(node->ObserveLifecycle());s.Check(true);
