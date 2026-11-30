@@ -111,8 +111,14 @@ AxoneTreeDependencyResult DiscoverAxoneTreeDependencies(UNet& network,NAxoneTree
             edge("section:"+section.id,other);
         }
         for(const auto& port:topology.ports){
-            const auto actual=tree.FindProperty(port.first);
-            Need(actual.Get()==&sections.at(port.second)->Output,"dependency_port_alias_mismatch");
+            // Composite aliases belong to UNet's nested-property registry;
+            // UComponent::FindProperty only resolves aliases of local fields.
+            const auto alias=tree.GetPropertyAlias(port.first);
+            Need(alias && alias->ComponentPath==port.second && alias->PropertyName=="Output" &&
+                tree.ResolveAlias(port.first)==port.second+".Output","dependency_port_alias_mismatch");
+            const auto owner=tree.GetComponent(alias->ComponentPath,true);
+            Need(owner.Get()==sections.at(port.second).Get() && owner->FindProperty(alias->PropertyName).Get()==&sections.at(port.second)->Output,
+                "dependency_port_alias_mismatch");
         }
         edge("section:"+topology.ports.at(topology.outputPort),output);
         std::set<std::pair<const UIProperty*,const UContainer*>> forwardListeners;
