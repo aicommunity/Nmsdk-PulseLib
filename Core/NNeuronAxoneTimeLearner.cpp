@@ -7,6 +7,7 @@
 #include "NPulseSynapseCommon.h"
 #include "NPulseLTZoneCommon.h"
 #include "TimeLearner/AxoneConductionObservation.h"
+#include "TimeLearner/AxoneDelayAuthority.h"
 #include "TimeLearner/ModelIdentity.h"
 #include "TimeLearner/StrictNativeJson.h"
 #include <QJsonArray>
@@ -14,7 +15,6 @@
 #include <cmath>
 #include <limits>
 #include <map>
-#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -57,13 +57,6 @@ QJsonObject DelayInvariant(const QJsonObject& identity,const std::set<QString>& 
     }
     Need(seen==editable,"missing_owned_delay_identity_node");model["nodes"]=nodes;return model;
 }
-struct LeaseSlot{
-    NNeuronAxoneTimeLearner* owner=nullptr;
-    UModuleIdentityObservation ownerIdentity,delayIdentity;
-    bool IsCurrent()const{return ownerIdentity.IsCurrent() && delayIdentity.IsCurrent();}
-};
-std::mutex leaseMutex;
-std::map<const NAxoneDelay*,LeaseSlot> delayLeases;
 }
 
 struct NNeuronAxoneTimeLearner::Impl {
@@ -82,7 +75,7 @@ struct NNeuronAxoneTimeLearner::Impl {
     UEPtr<NPulseNeuron> receiver;
     UEPtr<NPulseLTZoneCommon> zone;
     std::vector<Path> paths;
-    std::vector<const NAxoneDelay*> leased;
+    AxoneDelayAuthority delayAuthority;
     NmsdkTools::ModelBoundarySources treePorts,receiverPorts;
     NmsdkTools::ModelRevisionObserver treeObserver,receiverObserver;
     UModuleLifecycleObservation sourceLife,sourceDriverLife,treeLife,receiverLife;
@@ -103,19 +96,14 @@ struct NNeuronAxoneTimeLearner::Impl {
     std::unique_ptr<AxoneManagedTraining> managed;
     std::unique_ptr<AxoneLocalTraining> local;
 
-    explicit Impl(NNeuronAxoneTimeLearner* value):owner(value){}
+    explicit Impl(NNeuronAxoneTimeLearner* value):owner(value),delayAuthority(value){}
     ~Impl(){Release();}
     void Release(){
-        std::lock_guard<std::mutex> guard(leaseMutex);
-        for(auto delay:leased){auto at=delayLeases.find(delay);if(at!=delayLeases.end() && at->second.owner==owner)delayLeases.erase(at);}
-        leased.clear();
+        delayAuthority.Release();
     }
     void Acquire(){
-        std::lock_guard<std::mutex> guard(leaseMutex);
-        for(auto it=delayLeases.begin();it!=delayLeases.end();)if(!it->second.IsCurrent())it=delayLeases.erase(it);else ++it;
-        for(const auto& path:paths){const auto at=delayLeases.find(path.delay.Get());
-            Need(at==delayLeases.end() || at->second.owner==owner,"another_controller_owns_terminal_delay");}
-        for(const auto& path:paths){delayLeases[path.delay.Get()]={owner,owner->ObserveIdentity(),path.delay->ObserveIdentity()};leased.push_back(path.delay.Get());}
+        std::vector<UEPtr<NAxoneDelay>> delays;for(const auto& path:paths)delays.push_back(path.delay);
+        Need(delayAuthority.TryAcquire(delays),"another_controller_owns_terminal_delay");
     }
     static void ObserveIdentities(UContainer* root,std::vector<UModuleIdentityObservation>& result){
         result.push_back(root->ObserveIdentity());
@@ -525,9 +513,7 @@ void NNeuronAxoneTimeLearner::BeginManagedTraining(const std::string& runId,Axon
         for(const auto& p:physical.paths)context.banks.push_back({p.membranePath,p.id,&s.tree->GetPortComponent(p.port)->Output});
         context.checkLease=[&s]{
             s.Revision(true,true);s.RefreshSynapses();s.CheckExposure();
-            std::lock_guard<std::mutex> guard(leaseMutex);
-            for(const auto& p:s.paths){const auto at=delayLeases.find(p.delay.Get());
-                Need(at!=delayLeases.end() && at->second.owner==s.owner && at->second.IsCurrent(),"managed_terminal_lease_lost");}
+            Need(s.delayAuthority.IsCurrent(),"managed_terminal_lease_lost");
         };
         AxoneManagedAuthority authority;
         authority.checkCurrent=[&s]{s.Revision(true);s.CheckExposure();};
@@ -587,9 +573,7 @@ void NNeuronAxoneTimeLearner::BeginLocalTraining(const std::string& runId,const 
         AxoneLocalAuthority authority;
         authority.checkCurrent=[&s]{
             s.Revision(true);s.CheckExposure();if(!s.active)return;
-            std::lock_guard<std::mutex> guard(leaseMutex);
-            for(const auto& p:s.paths){const auto at=delayLeases.find(p.delay.Get());
-                Need(at!=delayLeases.end() && at->second.owner==s.owner && at->second.IsCurrent(),"local_terminal_lease_lost");}
+            Need(s.delayAuthority.IsCurrent(),"local_terminal_lease_lost");
         };
         authority.editDelays=[this,&s](const std::vector<unsigned>& candidate){
             Need(candidate.size()==s.paths.size() && candidate.back()==unsigned(std::floor(s.paths.back().delay->DelayTime.GetData()*s.frequency)),
