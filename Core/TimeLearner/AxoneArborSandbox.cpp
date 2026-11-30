@@ -48,6 +48,15 @@ bool AxoneArborSandbox::WorkingUnchanged() const{
     }catch(const std::exception&){return false;}
 }
 void AxoneArborSandbox::Load(const QJsonObject& archive,const AxoneArborBindings& working){
+    LoadArchive(archive,working,true);
+}
+void AxoneArborSandbox::LoadPreparedBranch(const QJsonObject& archive,const AxoneArborBindings& working){
+    Need(working.network && archive["bindings"].toObject()["receivers"].toArray().size()==1,"sandbox_prepared_branch_requires_one_receiver");
+    const auto nodes=archive["graph"].toObject()["identity"].toObject()["model"].toObject()["nodes"].toArray();
+    Need(!nodes.isEmpty() && nodes[0].toObject()["frequency_hz"].toString()==QString::number(working.network->GetTimeStep()),"sandbox_prepared_branch_clock_mismatch");
+    LoadArchive(archive,working,false);
+}
+void AxoneArborSandbox::LoadArchive(const QJsonObject& archive,const AxoneArborBindings& working,bool requireSamePhysics){
     auto& s=*implementation;Need(!s.environment && !s.captured,"sandbox_requires_explicit_clear_before_reload");
     Need(working.network && working.network->GetStorage() && working.network->GetEnvironment(),"sandbox_missing_working_context");
     s.working=working;s.storage=working.network->GetStorage();s.workingEnvironment=working.network->GetEnvironment();
@@ -58,8 +67,8 @@ void AxoneArborSandbox::Load(const QJsonObject& archive,const AxoneArborBindings
     s.captured=true;
     try{
         const auto actual=NmsdkTools::ExportAxoneArborArchive(working);
-        Need(actual["graph"].toObject()["identity"]==archive["graph"].toObject()["identity"] && actual["bindings"]==archive["bindings"] &&
-            actual["image_definitions_sha256"]==archive["image_definitions_sha256"],"sandbox_archive_does_not_match_working_physics");
+        Need(!requireSamePhysics || (actual["graph"].toObject()["identity"]==archive["graph"].toObject()["identity"] && actual["bindings"]==archive["bindings"] &&
+            actual["image_definitions_sha256"]==archive["image_definitions_sha256"]),"sandbox_archive_does_not_match_working_physics");
         s.imagesFingerprint=actual["image_definitions_sha256"].toString();
         s.environment=new RDK::UEnvironment;
         Need(s.environment->SetLogger(s.workingEnvironment->GetLogger()) && s.environment->SetStorage(s.storage.Get()),"sandbox_environment_setup_failed");

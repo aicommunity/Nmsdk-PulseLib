@@ -740,6 +740,48 @@ UEPtr<UContainer> ImportPhysicalGraphForEdit(const QJsonObject& snapshot,UEPtr<U
     return candidate.Release();
 }
 
+namespace {
+ModelBoundarySources SectionInputSources(UEPtr<UContainer> section){
+    if(!section || (!dynamic_pointer_cast<NMSDK::NAxoneChain>(section) && !dynamic_pointer_cast<NMSDK::NAxoneChainAndDelay>(section)))
+        Fail("unsupported_attachment_section","native axon carrier required");
+    auto property=section->FindProperty("Input");auto input=property?dynamic_cast<UIPropertyInput*>(property.Get()):nullptr;
+    if(!input || input->UsesExternalDataSource() || !input->CanInspectDataSources())Fail("invalid_attachment_section_input","inspectable root Input required");
+    const auto sources=input->GetDataSources();if(sources.size()>1 || (input->IsConnected() && sources.empty()))
+        Fail("invalid_attachment_section_input","at most one ordinary property source");
+    ModelBoundarySources ports;if(!sources.empty())ports[sources.front()]="attachment_input";return ports;
+}
+}
+QJsonObject AxoneSectionAttachmentProfile(UEPtr<UContainer> section){
+    const auto identity=IdentifyModel(section,SectionInputSources(section));
+    if(!identity["valid"].toBool())Fail("invalid_attachment_section_identity","complete native physical carrier required");
+    auto model=identity["model"].toObject();QJsonArray bindings;
+    for(const auto& entry:model["bindings"].toArray()){
+        const auto binding=entry.toObject();
+        if(binding["kind"]==QJsonValue("stimulus_port") && binding["target"]!=QJsonValue("$:Input"))
+            Fail("attachment_section_has_other_external_input",binding["target"].toString());
+        if(binding["target"]!=QJsonValue("$:Input"))bindings.append(binding);
+    }
+    model["bindings"]=bindings;model.remove("stimulus_ports");model["schema_version"]=1;return model;
+}
+UEPtr<UContainer> CloneDetachedAxoneSection(UEPtr<UContainer> section){
+    const auto ports=SectionInputSources(section);const auto expected=AxoneSectionAttachmentProfile(section);
+    if(!section->GetStorage() || !section->GetEnvironment())Fail("invalid_attachment_section_context","storage/environment required");
+    const auto snapshot=RestSnapshot(section,ports);CheckSnapshot(snapshot);
+    Lease clone{section->GetStorage(),LoadSnapshot(snapshot,section->GetStorage(),section->GetEnvironment(),ports),true};
+    auto connector=dynamic_pointer_cast<UConnector>(clone.object);auto property=clone.object->FindProperty("Input");
+    auto input=property?dynamic_cast<UIPropertyInput*>(property.Get()):nullptr;
+    if(!connector || !input)Fail("invalid_attachment_section_input","native connector missing");
+    std::vector<UCItem> previous;connector->GetCItem("Input",previous);
+    for(int i=int(previous.size())-1;i>=0;--i)previous[i].Item->Disconnect(connector,previous[i].Name,"Input",i);
+    const auto direct=input->GetDataSources();for(int i=int(direct.size())-1;i>=0;--i)
+        if(!input->ResetPointer(i,const_cast<UIPropertyOutput*>(dynamic_cast<const UIPropertyOutput*>(direct[i]))))
+            Fail("attachment_input_detach_failed","direct binding");
+    InitializeNative(clone.object);
+    if(input->IsConnected() || input->UsesExternalDataSource() || !input->GetDataSources().empty() || AxoneSectionAttachmentProfile(clone.object)!=expected)
+        Fail("attachment_clone_profile_changed","only root Input may differ");
+    return clone.Release();
+}
+
 QJsonObject ExportAxoneTreeSnapshot(UEPtr<UContainer> tree,const ModelBoundarySources& sources)
 try
 {

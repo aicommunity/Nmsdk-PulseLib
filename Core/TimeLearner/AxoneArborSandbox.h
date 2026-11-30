@@ -14,6 +14,11 @@ public:
     AxoneArborSandbox(const AxoneArborSandbox&)=delete;
     AxoneArborSandbox& operator=(const AxoneArborSandbox&)=delete;
     void Load(const QJsonObject& archive,const AxoneArborBindings& working);
+    // Explicit donor path for structural preparation. The archive may describe
+    // a DIFFERENT, single-recipient model at the same clock. The working model
+    // is still guarded and never replaced. Matching existing images are reused;
+    // unused new donor images may remain registered after cleanup.
+    void LoadPreparedBranch(const QJsonObject& archive,const AxoneArborBindings& working);
     bool Loaded() const;
     const AxoneArborBindings& Bindings() const;
     // Checks physical parameters/connections, all working lifetimes, images,
@@ -30,6 +35,7 @@ public:
     // requires worker recovery, never a new model attempt in the same scope.
     bool Clear() noexcept;
 private:
+    void LoadArchive(const QJsonObject&,const AxoneArborBindings&,bool requireSamePhysics);
     struct Impl;
     std::unique_ptr<Impl> implementation;
 };

@@ -7,6 +7,11 @@ struct AxoneArborReceiverBinding {
     std::string id;
     RDK::UEPtr<NPulseNeuron> receiver;
     std::vector<AxoneNativePath> paths;
+    // UEPtr's legacy assignment takes a non-const reference. Keep this value
+    // type const-copyable without changing ownership or the legacy pointer API.
+    AxoneArborReceiverBinding& operator=(const AxoneArborReceiverBinding& other){
+        id=other.id;receiver=other.receiver.Get();paths=other.paths;return *this;
+    }
 };
 struct AxoneArborBindings {
     RDK::UEPtr<RDK::UNet> network;
@@ -14,6 +19,9 @@ struct AxoneArborBindings {
     RDK::UEPtr<NAxoneTreeChain> tree;
     // Must enumerate every actual receiver, in native scheduler order.
     std::vector<AxoneArborReceiverBinding> receivers;
+    AxoneArborBindings& operator=(const AxoneArborBindings& other){
+        network=other.network.Get();dataset=other.dataset.Get();tree=other.tree.Get();receivers=other.receivers;return *this;
+    }
 };
 }
 namespace NmsdkTools {
