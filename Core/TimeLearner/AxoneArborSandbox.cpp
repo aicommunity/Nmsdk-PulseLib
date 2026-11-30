@@ -20,7 +20,7 @@ struct AxoneArborSandbox::Impl {
     AxoneArborBindings working,candidate;
     RDK::UEPtr<RDK::UStorage> storage;
     RDK::UEPtr<RDK::UEnvironment> workingEnvironment,environment;
-    RDK::ULongTime workingTime=0;
+    ULongTime workingTime=0;
     QJsonObject workingIdentity;
     QString imagesFingerprint;
     std::vector<RDK::UModuleLifecycleObservation> workingLifetimes;
