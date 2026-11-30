@@ -584,6 +584,7 @@ QString ModelRevisionObserver::Read(UEPtr<UContainer> model,const ModelBoundaryS
 struct OneShotPulseSourceGuard::Impl : ObservedModelSnapshot {
     UContainer* owner=nullptr;
     UModuleLifecycleObservation ownerLife;
+    UModuleIdentityObservation sourceIdentity,ownerIdentity;
     std::string memberName;
 };
 OneShotPulseSourceGuard::OneShotPulseSourceGuard():implementation(new Impl){}
@@ -597,6 +598,7 @@ void OneShotPulseSourceGuard::Capture(NMSDK::NPulseGeneratorTransit* source)
     const auto identity=IdentifyModel(source);
     if(!identity["valid"].toBool())throw std::runtime_error("invalid_one_shot_source_identity");
     next->owner=source->GetOwner();next->ownerLife=next->owner->ObserveLifecycle();next->memberName=source->GetName();
+    next->sourceIdentity=source->ObserveIdentity();next->ownerIdentity=next->owner->ObserveIdentity();
     next->Capture(source,{},identity["sha256"].toString(),true);
     // Check capture itself: NaN or unsupported diagnostic values never create
     // a reusable baseline. Failure leaves this guard empty.
@@ -607,8 +609,10 @@ void OneShotPulseSourceGuard::Capture(NMSDK::NPulseGeneratorTransit* source)
 bool OneShotPulseSourceGuard::Unchanged(NMSDK::NPulseGeneratorTransit* source) const
 {
     const auto& state=*implementation;
-    // No source/property dereference before all captured owners are alive.
+    // A pooled source may remain alive at the same address. Native one-shot
+    // Reset preserves use identity; Free, UnInit and detach do not.
     if(!source || state.root!=source || state.nodes.size()!=1 || !state.nodes[0].lifetime.IsAlive() ||
+       !state.sourceIdentity.IsCurrent() || !state.ownerIdentity.IsCurrent() ||
        !state.ownerLife.IsAlive() || !state.ownerLife.IsCurrent())return false;
     if(source->GetOwner()!=state.owner || state.owner->GetComponent(state.memberName,true).Get()!=source)return false;
     return state.Unchanged(source,{});

@@ -44,6 +44,7 @@ private:
 // check those values against the live dataset state. Their bindings are frozen.
 // Unlike semantic model identity, presentation/diagnostic parameters are also
 // frozen. This is not a hash or a change counter. Single scheduler thread only.
+// A source/owner use identity change requires fresh Capture; Reset alone does not.
 class RDK_LIB_TYPE OneShotPulseSourceGuard {
 public:
     OneShotPulseSourceGuard();
