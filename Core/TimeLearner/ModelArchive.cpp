@@ -1,5 +1,6 @@
 #include "ModelArchive.h"
 #include "AxoneNetworkArchive.h"
+#include "AxoneArborArchive.h"
 #include "NativeCalculationPolicy.h"
 #include "NativeOperationChecks.h"
 #include "../../../../Rdk/Core/Engine/UClassImageRegistry.h"
@@ -1226,4 +1227,171 @@ try
     return b;
 }
 catch(const UException& error){Fail("native_axone_network_import_failed",QString::fromStdString(error.what()));}
+
+namespace {
+using ArborBindings=NMSDK::TimeLearner::AxoneArborBindings;
+QJsonObject ArborBindingsDescription(const ArborBindings& b){
+    if(!b.network || !b.dataset || !b.tree || b.receivers.empty() || b.receivers.size()>16)
+        Fail("invalid_axone_arbor_bindings","source, tree and 1..16 receivers required");
+    const auto owner=b.network;const auto environment=owner->GetEnvironment();
+    if(!environment || environment->GetModel()!=owner || environment->GetUseIndTimeStepFlag() ||
+        owner->GetNumComponents()!=int(b.receivers.size()+2) || b.dataset->GetOwner()!=owner || b.tree->GetOwner()!=owner ||
+        owner->GetTimeStep()==0 || 1000000u%owner->GetTimeStep()!=0)
+        Fail("invalid_axone_arbor_context","closed passive top-level network at the native clock required");
+    AxoneRate(UEPtr<UContainer>(owner.Get()),owner->GetTimeStep());
+    NMSDK::TimeLearner::RequireNativeCalculationScheduleAncestors(*owner);
+    const auto dataset=b.dataset;auto source=dataset->GetComponentL<NMSDK::NPulseGeneratorTransit>("Generator1",true);
+    if(!source || dataset->NumFeatures.GetData()!=1 || dataset->NumSamples.GetData()!=1 || dataset->Iteration.GetData()!=0 ||
+        dataset->Generators.size()!=1 || dataset->Generators[0]!=source.Get() || dataset->MatrixData.GetCols()!=1 ||
+        dataset->MaxSpikesPerFeature.GetData()<1 || dataset->MaxSpikesPerFeature.GetData()>4096 ||
+        dataset->MatrixData.GetRows()!=dataset->MaxSpikesPerFeature.GetData() || dataset->StateGeneration.GetData()!=2 ||
+        dataset->LoopSamples.GetData() || dataset->AdvanceSampleAfterBurst.GetData())
+        Fail("invalid_axone_arbor_source","ordinary single-feature matrix source required");
+    double duration=0.;for(int i=0;i<dataset->MatrixData.GetRows();++i){
+        const auto gap=dataset->MatrixData(i,0);duration+=gap;
+        if(!std::isfinite(gap) || gap<0. || !std::isfinite(duration))Fail("invalid_axone_arbor_source","invalid ISI");
+    }
+    if(source->Amplitude.GetData()!=1. || !std::isfinite(source->PulseLength.GetData()) || source->PulseLength.GetData()<1./owner->GetTimeStep() ||
+        source->FrequencyDeviation.GetData()!=0. || source->UseTransitSignal.GetData() || source->UsePatternOutput.GetData() ||
+        !std::isfinite(dataset->Delay.GetData()) || dataset->Delay.GetData()<=duration+source->PulseLength.GetData() ||
+        !dataset->ResetDelay.GetData() || source->Frequency.GetData()!=0. || source->Delay.GetData()!=0.)
+        Fail("invalid_axone_arbor_source","explicit quiescent Reset required");
+    const auto links=b.tree->Input.GetDataSources();
+    if(links.size()!=1 || links.front()!=&source->Output || b.tree->Input.UsesExternalDataSource())
+        Fail("invalid_axone_arbor_bindings","ordinary generator must directly feed the shared tree");
+    std::vector<NameT> actual;owner->GetComponentsList(actual);
+    std::vector<NameT> expected{dataset->GetName(),b.tree->GetName()};
+    std::set<const UContainer*> participants{dataset.Get(),b.tree.Get()};std::set<std::string> receiverIds;
+    QJsonArray receivers;
+    const auto topology=NMSDK::NAxoneTreeChain::ParseTopology(b.tree->Topology.GetData());
+    for(const auto& item:b.receivers){
+        if(item.id.empty() || !receiverIds.insert(item.id).second || !item.receiver || item.receiver->GetOwner()!=owner ||
+            !participants.insert(item.receiver.Get()).second || item.paths.size()<2 || item.paths.size()>16 ||
+            item.receiver->NumSomaMembraneParts.GetData()!=int(item.paths.size()))
+            Fail("invalid_axone_arbor_receiver","unique actual receivers and full 2..16-path banks required");
+        expected.push_back(item.receiver->GetName());
+        std::set<std::string> ids,ports,banks,somas;QJsonArray paths;
+        for(const auto& path:item.paths){
+            if(path.id.empty() || !ids.insert(path.id).second || !ports.insert(path.port).second ||
+                !banks.insert(path.membranePath).second || !somas.insert(path.somaPath).second)
+                Fail("invalid_axone_arbor_path","duplicate receiving path");
+            auto terminal=b.tree->GetPortComponent(path.port);
+            auto bank=item.receiver->GetComponentL<NMSDK::NPulseMembrane>(path.membranePath,true);
+            auto soma=item.receiver->GetComponentL<NMSDK::NPulseMembrane>(path.somaPath,true);
+            if(!terminal || !bank || !soma || bank->NumExcitatorySynapses.GetData()<1 || bank->NumExcitatorySynapses.GetData()>4096)
+                Fail("invalid_axone_arbor_path","missing terminal, bank or soma");
+            QString endpoint;
+            for(int i=1;i<=bank->NumExcitatorySynapses.GetData();++i){
+                auto synapse=bank->GetComponentL<NMSDK::NPulseSynapseCommon>("ExcSynapse"+std::to_string(i),true);
+                if(!synapse)Fail("invalid_axone_arbor_path","missing receiving synapse");
+                const auto sources=synapse->Input.GetDataSources();
+                if(sources.size()!=1 || !synapse->Input.CanInspectDataSources() || synapse->Input.UsesExternalDataSource())
+                    Fail("invalid_axone_arbor_path","uninspectable or ambiguous receiving source");
+                QString current;
+                if(sources[0]==&terminal->Output)current="section_output";
+                else if(sources[0]==&b.tree->Output && terminal==b.tree->GetPortComponent(topology.outputPort))current="tree_output";
+                else Fail("invalid_axone_arbor_path","bank does not use its declared terminal");
+                if(!endpoint.isEmpty() && endpoint!=current)Fail("invalid_axone_arbor_path","mixed source endpoints inside a bank");
+                endpoint=current;
+            }
+            paths.append(QJsonObject{{"id",QString::fromStdString(path.id)},{"port",QString::fromStdString(path.port)},
+                {"membrane",QString::fromStdString(path.membranePath)},{"soma",QString::fromStdString(path.somaPath)},{"source_endpoint",endpoint}});
+        }
+        receivers.append(QJsonObject{{"id",QString::fromStdString(item.id)},{"receiver",QString::fromStdString(item.receiver->GetName())},{"paths",paths}});
+    }
+    if(actual!=expected)Fail("invalid_axone_arbor_order","source/tree/all receivers in declared native order required");
+    for(int i=0;i<owner->GetNumComponents();++i)if(!participants.count(owner->GetComponentByIndex(i).Get()))
+        Fail("invalid_axone_arbor_bindings","omitted physical root or controller");
+    return {{"dataset",QString::fromStdString(dataset->GetName())},{"tree",QString::fromStdString(b.tree->GetName())},{"receivers",receivers}};
+}
+void CheckAxoneArborArchive(const QJsonObject& archive){
+    const std::set<QString> keys{"kind","schema_version","dynamic_checkpoint","training_attested","classifier_attested", "lineage_role","lineage",
+        "graph","class_definitions","image_definitions_sha256","bindings","sha256"};
+    for(auto at=archive.begin();at!=archive.end();++at)if(!keys.count(at.key()))Fail("unknown_axone_arbor_field",at.key());
+    if(archive.size()!=int(keys.size()) || archive["kind"]!=QJsonValue("axone_arbor_network_archive") || archive["schema_version"]!=QJsonValue(1) ||
+        archive["dynamic_checkpoint"]!=QJsonValue(false) || archive["training_attested"]!=QJsonValue(false) || archive["classifier_attested"]!=QJsonValue(false) ||
+        archive["lineage_role"]!=QJsonValue("external_reference_only") || !archive["lineage"].isObject() || !archive["graph"].isObject() ||
+        !archive["class_definitions"].isArray() || !archive["bindings"].isObject())
+        Fail("invalid_axone_arbor_archive","closed physical-only schema required");
+    auto unsignedArchive=archive;unsignedArchive.remove("sha256");
+    if(archive["sha256"]!=QJsonValue(CanonicalModelDataSha256(unsignedArchive)))Fail("axone_arbor_digest_mismatch","payload");
+    CheckAxoneLineage(archive["lineage"].toObject());CheckSnapshot(archive["graph"].toObject());
+    if(archive["image_definitions_sha256"]!=QJsonValue(ModelImageDefinitionsFingerprint(archive["class_definitions"].toArray())))
+        Fail("axone_arbor_image_fingerprint_mismatch","definitions");
+    const auto bindings=archive["bindings"].toObject();
+    if(bindings.size()!=3 || !bindings.contains("dataset") || !bindings.contains("tree") || !bindings["receivers"].isArray())
+        Fail("invalid_axone_arbor_bindings","closed source/tree/receivers description required");
+    std::set<QString> names,receiverIds;
+    for(const auto* key:{"dataset","tree"}){const auto name=RequiredString(bindings,key);
+        if(name.contains('.') || name.contains(':') || !names.insert(name).second)Fail("invalid_axone_arbor_bindings","root names");}
+    const auto receivers=bindings["receivers"].toArray();
+    if(receivers.isEmpty() || receivers.size()>16)Fail("invalid_axone_arbor_bindings","receiver count");
+    const std::set<QString> pathKeys{"id","port","membrane","soma","source_endpoint"};
+    for(const auto& value:receivers){
+        if(!value.isObject())Fail("invalid_axone_arbor_receiver","object required");const auto item=value.toObject();
+        if(item.size()!=3 || !item.contains("id") || !item.contains("receiver") || !item["paths"].isArray() ||
+            !receiverIds.insert(RequiredString(item,"id")).second)Fail("invalid_axone_arbor_receiver","closed unique description required");
+        const auto name=RequiredString(item,"receiver");
+        if(name.contains('.') || name.contains(':') || !names.insert(name).second)Fail("invalid_axone_arbor_receiver","root names");
+        const auto paths=item["paths"].toArray();if(paths.size()<2 || paths.size()>16)Fail("invalid_axone_arbor_path","path count");
+        std::set<QString> ids,ports,banks,somas;
+        for(const auto& entry:paths){
+            if(!entry.isObject() || entry.toObject().size()!=5)Fail("invalid_axone_arbor_path","closed path required");
+            const auto path=entry.toObject();for(auto at=path.begin();at!=path.end();++at)
+                if(!pathKeys.count(at.key()) || !at.value().isString() || at.value().toString().isEmpty())Fail("invalid_axone_arbor_path",at.key());
+            if(path["source_endpoint"]!=QJsonValue("section_output") && path["source_endpoint"]!=QJsonValue("tree_output"))
+                Fail("invalid_axone_arbor_path","unknown source endpoint");
+            if(!ids.insert(path["id"].toString()).second || !ports.insert(path["port"].toString()).second ||
+                !banks.insert(path["membrane"].toString()).second || !somas.insert(path["soma"].toString()).second)
+                Fail("invalid_axone_arbor_path","duplicate receiving path");
+        }
+    }
+}
+}
+
+QJsonObject InspectAxoneArborBindings(const NMSDK::TimeLearner::AxoneArborBindings& b){return ArborBindingsDescription(b);}
+
+QJsonObject ExportAxoneArborArchive(const NMSDK::TimeLearner::AxoneArborBindings& b,const QJsonObject& lineage)
+try{
+    CheckAxoneLineage(lineage);const auto bindings=ArborBindingsDescription(b);UEPtr<UContainer> root=b.network.Get();
+    const auto before=Identity(root);const auto life=root->ObserveLifecycle();const auto time=b.network->GetEnvironment()->GetTime().GetTime();
+    const auto graph=RestSnapshot(root);const auto definitions=ImageDefinitions(root->GetStorage(),root->GetEnvironment(),graph["identity"].toObject(),{});
+    QJsonObject archive{{"kind","axone_arbor_network_archive"},{"schema_version",1},{"dynamic_checkpoint",false},
+        {"training_attested",false},{"classifier_attested",false},{"lineage_role","external_reference_only"},{"lineage",lineage},
+        {"graph",graph},{"class_definitions",definitions},{"image_definitions_sha256",ModelImageDefinitionsFingerprint(definitions)},{"bindings",bindings}};
+    archive["sha256"]=CanonicalModelDataSha256(archive);CheckAxoneArborArchive(archive);
+    if(Identity(root)!=before || ArborBindingsDescription(b)!=bindings || !life.IsCurrent() ||
+        time!=b.network->GetEnvironment()->GetTime().GetTime())Fail("axone_arbor_export_changed_source","live model, bindings or clock");
+    return archive;
+}catch(const UException& error){Fail("native_axone_arbor_export_failed",QString::fromStdString(error.what()));}
+
+NMSDK::TimeLearner::AxoneArborBindings ImportAxoneArborArchive(const QJsonObject& archive,RDK::UNet& owner)
+try{
+    CheckAxoneArborArchive(archive);const auto environment=owner.GetEnvironment();const auto storage=owner.GetStorage();
+    const auto graph=archive["graph"].toObject(),identity=graph["identity"].toObject();const auto nodes=identity["model"].toObject()["nodes"].toArray();
+    if(!storage || !environment || environment->GetModel()!=UEPtr<UNet>(&owner) || environment->GetUseIndTimeStepFlag() ||
+        owner.GetNumComponents()!=0 || owner.IsInit() || owner.GetCompClassName()!=graph["component_class"].toString().toStdString() ||
+        nodes.isEmpty() || nodes[0].toObject()["frequency_hz"]!=QJsonValue(QString::number(owner.GetTimeStep())))
+        Fail("invalid_axone_arbor_import_owner","fresh empty root at the archived clock required");
+    PrepareDefinitions(archive["class_definitions"].toArray(),storage,environment,Classes(identity));
+    USerStorageXML xml;
+    if(!xml.Load(graph["native_xml"].toString().toStdString(),GraphRoot) || !xml.SelectNode(graph["component_name"].toString().toStdString()))
+        Fail("invalid_native_xml","arbor root");
+    TProjectLoadDiagnostics diagnostics;const auto marker=owner.OperationFailureSequence();
+    if(!owner.LoadComponent(&xml,true,&diagnostics) || !diagnostics.errors.empty() || !diagnostics.warnings.empty())
+        Fail("native_axone_arbor_load_failed","discard the new owner");
+    RequireNativeOperationsUnchanged(owner,marker);InitializeAndResetNative(UEPtr<UContainer>(&owner));RequireMatch(identity,UEPtr<UContainer>(&owner));
+    const auto description=archive["bindings"].toObject();ArborBindings b;b.network=UEPtr<UNet>(&owner);
+    b.dataset=owner.GetComponentL<NMSDK::NDatasetMatrix>(description["dataset"].toString().toStdString(),true);
+    b.tree=owner.GetComponentL<NMSDK::NAxoneTreeChain>(description["tree"].toString().toStdString(),true);
+    for(const auto& entry:description["receivers"].toArray()){
+        const auto item=entry.toObject();NMSDK::TimeLearner::AxoneArborReceiverBinding receiver;
+        receiver.id=item["id"].toString().toStdString();receiver.receiver=owner.GetComponentL<NMSDK::NPulseNeuron>(item["receiver"].toString().toStdString(),true);
+        for(const auto& value:item["paths"].toArray()){const auto path=value.toObject();receiver.paths.push_back({path["id"].toString().toStdString(),
+            path["port"].toString().toStdString(),path["membrane"].toString().toStdString(),path["soma"].toString().toStdString()});}
+        b.receivers.push_back(std::move(receiver));
+    }
+    if(ArborBindingsDescription(b)!=description)Fail("axone_arbor_import_binding_mismatch","discard the new owner");
+    return b;
+}catch(const UException& error){Fail("native_axone_arbor_import_failed",QString::fromStdString(error.what()));}
 }
