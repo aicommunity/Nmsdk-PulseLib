@@ -51,6 +51,8 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
         (request.label=="target" || request.label=="foil"),"invalid_recognition_trial_identity");
     Require(request.resetPolicy==RecognitionResetPolicy::PerTrial ||
         request.resetPolicy==RecognitionResetPolicy::PreserveNeuronDynamics,"invalid_recognition_reset_policy");
+    Require(request.somaLayout==RecognitionSomaLayout::LearnerTopology ||
+        request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver,"invalid_recognition_soma_layout");
     Require(Detail::Finite(request.duration) && request.duration>0. && request.maximumSamples>=2 &&
         double(request.maximumSamples)<=9007199254740991.,
         "invalid_recognition_trial_budget");
@@ -71,7 +73,8 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
 void NativeRecognitionTrialExecutor::Check(const NativeProbeBindings& b) const
 {
     Require(physical && ownerLife.IsCurrent() && b.owner==physical->owner &&
-        b.neuron.Get()==physical->neuron.Get() && b.dataset.Get()==physical->dataset.Get() && b.somas==physical->somas,
+        b.neuron.Get()==physical->neuron.Get() && b.dataset.Get()==physical->dataset.Get() && b.somas==physical->somas &&
+        b.inputCount==physical->inputCount && b.branch==physical->branch,
         "recognition_trial_graph_or_lifecycle_changed");
     RequireNativeCalculationScheduleAncestors(*b.owner);
     NmsdkTools::RequireNativeOperationsUnchanged(*b.owner,operationSequence);
@@ -117,6 +120,15 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
         revision=readRevision;current->modelBefore=revision(true);
         Require(!current->modelBefore.empty(),"missing_recognition_model_revision");
         Require(current->request.pattern.GetRows()==b.inputCount,"recognition_input_dimension_mismatch");
+        if(current->request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver)
+        {
+            const int count=b.neuron->NumSomaMembraneParts.GetData();
+            Require(count>0 && b.somas.size()==std::size_t(count),"recognition_full_receiver_soma_count");
+            for(int i=0;i<count;++i)
+                Require(b.somas[i] && b.neuron->GetComponentL<NPulseMembrane>("Soma"+std::to_string(i+1),true)==b.somas[i],
+                    "recognition_full_receiver_soma_binding");
+        }
+        else Require(b.somas.size()==(b.branch?1u:std::size_t(b.inputCount)),"missing_recognition_somas");
         const double frequency=b.owner->GetTimeStep();
         Require(Detail::Finite(frequency) && frequency>0. && Detail::Finite(time),"invalid_recognition_clock");
         current->frequencyHz=frequency;current->begin=time;current->end=time+current->request.duration;
@@ -183,7 +195,6 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
             for(const auto& name:names)collect(node->GetComponent(name,true));
         };
         collect(b.neuron.Get());collect(b.dataset.Get());
-        Require(b.somas.size()==(b.branch?1u:std::size_t(b.inputCount)),"missing_recognition_somas");
         Require(revision(true)==current->modelBefore,"recognition_prepare_changed_model");
         current->armed=true;queued=false;running=true;Check(b);
     }
@@ -297,7 +308,8 @@ QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& 
         for(double t:o.stimulusTimes)relativeStimuli.append(t-o.stimulusTimes.front());
         for(double t:o.spikeTimes)relativeSpikes.append(t-o.stimulusTimes.front());
     }
-    QJsonObject result{{"kind","native_recognition_trial"},{"schema_version",o.request.recordThresholdPotential?2:1},
+    QJsonObject result{{"kind","native_recognition_trial"},{"schema_version",
+        o.request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver?3:o.request.recordThresholdPotential?2:1},
         {"run_id",QString::fromStdString(o.request.runId)},{"trial_id",QString::fromStdString(o.request.trialId)},
         {"sample_id",QString::fromStdString(o.request.sampleId)},{"label",QString::fromStdString(o.request.label)},
         {"pattern_hash",QString::fromStdString(o.request.patternHash)},{"pattern_isi",pattern},
@@ -312,6 +324,8 @@ QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& 
         {"relative_stimulus_times",relativeStimuli},{"relative_spike_times",relativeSpikes},
         {"spike_count",double(o.spikeTimes.size())},{"samples",samples},
         {"evaluation_verdict",QJsonValue(QJsonValue::Null)}};
+    if(o.request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver)
+        result["soma_layout"]="full_physical_receiver";
     if(o.request.recordThresholdPotential)
     {
         result["threshold_potential_source"]=o.thresholdPotentialPath.empty()?QJsonValue(QJsonValue::Null):QJsonValue(QJsonObject{
