@@ -34,9 +34,7 @@ void Parameters(const std::vector<InputParameters>& values) {
 }
 void Validate(const CandidateWindowPolicy& policy,const CandidateWindowArithmeticSeed& seed,const CandidateWindowCandidateFacts& current,
     CandidateWindowComputation& result) {
-    Require(policy.schemaVersion==1 && policy.policyId=="reference-anchored-candidate-window-v1" &&
-        policy.seedRule=="immutable_reference_full_before" && policy.coordinateMode=="relative_native_frame_interval" &&
-        policy.proposalsPerLogicalRequest==1,Status::Unsupported,"candidate_window_unknown_policy_or_strategy");
+    Require(HasKnownCandidateWindowStrategy(policy),Status::Unsupported,"candidate_window_unknown_policy_or_strategy");
     Require(policy.maximumFeatureTerms>0 && policy.maximumFeatureTerms<=Max,
         Status::InvalidSpecification,"candidate_window_invalid_feature_budget");
     const auto n=seed.initialParameters.size();
@@ -61,6 +59,10 @@ void Validate(const CandidateWindowPolicy& policy,const CandidateWindowArithmeti
             p.hardLastFrame,p.maximumWindowFrames})Require(value<=Max,Status::InvalidSpecification,"candidate_window_inexact_policy_count");
         Require(p.hardFirstFrame<p.hardLastFrame && p.hardLastFrame<current.declaredMaximumSamples && p.maximumWindowFrames>=2,
             Status::InvalidSpecification,"candidate_window_invalid_declared_envelope");
+        if(IsDeclaredCandidateWindowEnvelope(policy))Require(HasOnlyDeclaredCandidateWindowBounds(p),
+            Status::InvalidSpecification,"candidate_window_declared_envelope_has_prediction_guards");
+        if(IsDeclaredCandidateWindowEnvelope(policy))Require(p.hardLastFrame-p.hardFirstFrame<p.maximumWindowFrames,
+            Status::InvalidSpecification,"candidate_window_declared_envelope_exceeds_width");
     }
     Parameters(seed.initialParameters);Parameters(current.parameters);
     try {ValidateTrainingCapacitance(seed.initialCapacitance);ValidateTrainingCapacitance(current.capacitance);}
@@ -89,8 +91,9 @@ CandidateWindowComputation CalculateCandidateWindowArithmetic(const CandidateWin
         result.uncertaintyFrames=Add(Add(Multiply(result.lengthChange,p.lengthGuardFrames),Multiply(result.synapseCountChange,p.synapseCountGuardFrames)),
             Add(Multiply(result.resistanceChanges,p.resistanceChangeGuardFrames),Multiply(result.capacitanceChanges,p.capacitanceChangeGuardFrames)));
         const auto left=Add(p.baseLeftGuardFrames,result.uncertaintyFrames),right=Add(p.baseRightGuardFrames,result.uncertaintyFrames);
-        const auto first=SignedAdd(SignedAdd(std::int64_t(seed.firstFrame),result.shiftFrames),-std::int64_t(left));
-        const auto last=SignedAdd(SignedAdd(std::int64_t(seed.lastFrame),result.shiftFrames),std::int64_t(right));
+        const bool declared=IsDeclaredCandidateWindowEnvelope(policy);
+        const auto first=declared?std::int64_t(p.hardFirstFrame):SignedAdd(SignedAdd(std::int64_t(seed.firstFrame),result.shiftFrames),-std::int64_t(left));
+        const auto last=declared?std::int64_t(p.hardLastFrame):SignedAdd(SignedAdd(std::int64_t(seed.lastFrame),result.shiftFrames),std::int64_t(right));
         Require(first>=0 && last>=0 && first<last && std::uint64_t(first)>=p.hardFirstFrame && std::uint64_t(last)<=p.hardLastFrame,
             Status::OutsideEnvelope,"candidate_window_outside_declared_envelope");
         const auto width=Add(std::uint64_t(last-first),1);
