@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace NMSDK {
+namespace TimeLearner { class AxoneArborAttachment; }
 
 struct AxoneTreeSection {
     std::string id, parent, carrier;
@@ -53,9 +54,15 @@ protected:
     virtual void UpdateComputationOrder(void) override;
 
 private:
+    friend class TimeLearner::AxoneArborAttachment;
+    // Only the attachment coordinator may undo its exact append. Ordinary
+    // Topology assignments keep the existing extension-only contract.
+    void RollbackAttachmentTopology(const std::string& expected,const std::string& previous);
     AxoneTreeTopology active;
     bool building = false;
     bool releasing = false;
+    bool restoringAttachment = false;
+    bool attachmentEditing = false;
 };
 
 } // namespace NMSDK
