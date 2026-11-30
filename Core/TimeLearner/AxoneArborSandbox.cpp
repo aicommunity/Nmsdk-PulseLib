@@ -43,8 +43,8 @@ bool AxoneArborSandbox::WorkingUnchanged() const{
         s.working.network->GetStorage()!=s.storage.Get())return false;
     for(const auto& observation:s.workingLifetimes)if(!observation.IsCurrent())return false;
     try{
-        return NmsdkTools::IdentifyModel(s.working.network)==s.workingIdentity &&
-            NmsdkTools::ModelImageDefinitionsFingerprint(NmsdkTools::CaptureModelImageDefinitions(s.working.network))==s.imagesFingerprint;
+        return NmsdkTools::IdentifyModel(s.working.network.Get())==s.workingIdentity &&
+            NmsdkTools::ModelImageDefinitionsFingerprint(NmsdkTools::CaptureModelImageDefinitions(s.working.network.Get()))==s.imagesFingerprint;
     }catch(const std::exception&){return false;}
 }
 void AxoneArborSandbox::Load(const QJsonObject& archive,const AxoneArborBindings& working){
