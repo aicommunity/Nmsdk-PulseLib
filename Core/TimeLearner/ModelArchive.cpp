@@ -1349,6 +1349,8 @@ void CheckAxoneArborArchive(const QJsonObject& archive){
 }
 }
 
+QJsonObject InspectAxoneArborBindings(const NMSDK::TimeLearner::AxoneArborBindings& b){return ArborBindingsDescription(b);}
+
 QJsonObject ExportAxoneArborArchive(const NMSDK::TimeLearner::AxoneArborBindings& b,const QJsonObject& lineage)
 try{
     CheckAxoneLineage(lineage);const auto bindings=ArborBindingsDescription(b);UEPtr<UContainer> root=b.network.Get();

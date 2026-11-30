@@ -17,6 +17,10 @@ struct AxoneArborBindings {
 };
 }
 namespace NmsdkTools {
+// Read-only closed binding/source/scheduler validation at an explicit Reset.
+// No archive, image registration, model reset or calculation is performed.
+RDK_LIB_TYPE QJsonObject InspectAxoneArborBindings(
+    const NMSDK::TimeLearner::AxoneArborBindings&);
 // Whole passive root: one ordinary dataset, one axon tree and 1..16 receivers.
 // Export follows an explicit caller Reset; it does not reset or calculate the
 // live source. Native rest normalization and image closure match the existing
