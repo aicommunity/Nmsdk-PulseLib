@@ -35,9 +35,7 @@ CompositeInputWindow Window(const QJsonValue& value) {
     Require(Window(result)==w);return result;
 }
 void PolicyTags(const CandidateWindowPolicy& p) {
-    Require(p.schemaVersion==1 && p.policyId=="reference-anchored-candidate-window-v1" &&
-        p.seedRule=="immutable_reference_full_before" && p.coordinateMode=="relative_native_frame_interval" &&
-        p.proposalsPerLogicalRequest==1,"candidate_window_unknown_policy_or_strategy");
+    Require(HasKnownCandidateWindowStrategy(p),"candidate_window_unknown_policy_or_strategy");
 }
 }
 QJsonObject EncodeCandidateWindowPolicy(const CandidateWindowPolicy& p) {
@@ -46,6 +44,10 @@ QJsonObject EncodeCandidateWindowPolicy(const CandidateWindowPolicy& p) {
     QJsonArray inputs;
     for(const auto& i:p.inputs) {
         Require(i.hardFirstFrame<i.hardLastFrame && i.maximumWindowFrames>=2,"candidate_window_invalid_declared_envelope");
+        if(IsDeclaredCandidateWindowEnvelope(p))Require(HasOnlyDeclaredCandidateWindowBounds(i),
+            "candidate_window_declared_envelope_has_prediction_guards");
+        if(IsDeclaredCandidateWindowEnvelope(p))Require(i.hardLastFrame-i.hardFirstFrame<i.maximumWindowFrames,
+            "candidate_window_declared_envelope_exceeds_width");
         inputs.append(QJsonObject{
         {"delay_frames_per_segment",Count(i.delayFramesPerSegment)},
         {"base_left_guard_frames",Count(i.baseLeftGuardFrames)},{"base_right_guard_frames",Count(i.baseRightGuardFrames)},
