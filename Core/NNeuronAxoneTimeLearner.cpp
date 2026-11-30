@@ -34,6 +34,11 @@ bool Inside(const UContainer* node,const UContainer* root){
 void Collect(UContainer* node,std::vector<UEPtr<UContainer>>& nodes){
     nodes.emplace_back(node);for(int i=0;i<node->GetNumComponents();++i)Collect(node->GetComponentByIndex(i).Get(),nodes);
 }
+bool HasOpenAttachment(UContainer* node){
+    if(auto tree=dynamic_cast<NAxoneTreeChain*>(node))if(tree->IsAttachmentInProgress())return true;
+    for(int i=0;i<node->GetNumComponents();++i)if(HasOpenAttachment(node->GetComponentByIndex(i).Get()))return true;
+    return false;
+}
 void Rates(UEPtr<UContainer> node,unsigned frequency){
     Need(node && node->IsInit() && node->IsReady() && node->GetTimeStep()==frequency,"invalid_physical_lifecycle_or_clock");
     for(int i=0;i<node->GetNumComponents();++i)Rates(node->GetComponentByIndex(i),frequency);
@@ -111,6 +116,7 @@ struct NNeuronAxoneTimeLearner::Impl {
         leased.clear();
     }
     void Acquire(){
+        Need(network && !HasOpenAttachment(network.Get()),"network_tree_attachment_not_closed");
         std::lock_guard<std::mutex> guard(leaseMutex);
         for(auto it=delayLeases.begin();it!=delayLeases.end();)if(!it->second.IsCurrent())it=delayLeases.erase(it);else ++it;
         for(const auto& path:paths){const auto at=delayLeases.find(path.delay.Get());
@@ -207,6 +213,7 @@ struct NNeuronAxoneTimeLearner::Impl {
              std::isfinite(owner->AlignmentTolerance.GetData()) && owner->AlignmentTolerance.GetData()>=0.,"invalid_delay_limits");
         network=dynamic_pointer_cast<UNet>(owner->GetOwner());
         Need(network && owner->GetEnvironment() && owner->GetEnvironment()->GetModel()==network,"top_level_network_owner_required");
+        Need(!HasOpenAttachment(network.Get()),"network_tree_attachment_not_closed");
         frequency=owner->GetTimeStep();Need(frequency>0 && 1000000u%frequency==0,"unsupported_global_clock_grid");
         Need(owner->MaximumInternodeDelay.GetData()*frequency<=std::numeric_limits<int>::max(),"delay_buffer_limit");
         Need(std::floor(owner->MaximumInternodeDelay.GetData()*frequency)>=1,"delay_limit_below_one_tick");
@@ -214,6 +221,7 @@ struct NNeuronAxoneTimeLearner::Impl {
         tree=network->GetComponentL<NAxoneTreeChain>(owner->TreePath.GetData(),true);
         receiver=network->GetComponentL<NPulseNeuron>(owner->ReceiverPath.GetData(),true);
         Need(source && tree && receiver && !Inside(source.Get(),tree.Get()) && !Inside(receiver.Get(),tree.Get()),"missing_or_aliased_network_binding");
+        Need(!tree->IsAttachmentInProgress() && !tree->HasAttachmentFailure(),"tree_attachment_not_closed");
         sourceDriver=source.Get();
         while(sourceDriver && sourceDriver->GetOwner()!=network)sourceDriver=sourceDriver->GetOwner();
         Need(bool(sourceDriver),"missing_source_scheduler_root");
@@ -301,6 +309,15 @@ NNeuronAxoneTimeLearner::NNeuronAxoneTimeLearner():
  ActualPresentations("ActualPresentations",this),CompletedObservations("CompletedObservations",this),
  TerminalAlignmentVerified("TerminalAlignmentVerified",this),implementation(std::make_unique<Impl>(this)){}
 NNeuronAxoneTimeLearner::~NNeuronAxoneTimeLearner()=default;
+bool NNeuronAxoneTimeLearner::HasActiveTerminalDelayLeases(const UContainer& scope){
+    std::lock_guard<std::mutex> guard(leaseMutex);
+    for(auto it=delayLeases.begin();it!=delayLeases.end();){
+        if(!it->second.IsCurrent()){it=delayLeases.erase(it);continue;}
+        if(Inside(it->first,&scope))return true;
+        ++it;
+    }
+    return false;
+}
 NNeuronAxoneTimeLearner* NNeuronAxoneTimeLearner::New(void){return new NNeuronAxoneTimeLearner;}
 bool NNeuronAxoneTimeLearner::CheckComponentType(RDK::UEPtr<RDK::UContainer>)const{return false;}
 void NNeuronAxoneTimeLearner::PublishState(){

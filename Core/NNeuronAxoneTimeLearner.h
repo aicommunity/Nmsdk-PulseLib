@@ -9,6 +9,7 @@
 #include "TimeLearner/AxoneLocalTraining.h"
 
 namespace NMSDK {
+class NAxoneTreeChain;
 
 struct AxoneLearnerSample {
     unsigned tick=0;
@@ -37,6 +38,8 @@ public:
     NNeuronAxoneTimeLearner* New(void) override;
     bool CheckComponentType(RDK::UEPtr<RDK::UContainer> component) const override;
     void Free(void) override;
+    // Queries the SAME terminal delay registry; no separate parameter authority.
+    static bool HasActiveTerminalDelayLeases(const RDK::UContainer& scope);
 
     void BeginSession(const std::string& runId);
     void BeginPresentation(const std::vector<unsigned>& expectedSourceTicks,unsigned endTick,bool jointVerification=false);

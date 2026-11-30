@@ -184,11 +184,19 @@ bool NAxoneTreeChain::Build(void)
     // graph is deliberately becoming incomplete; rebuilding it would recreate
     // links/children whose owners, environment or logger have been detached.
     if(releasing) return true;
+    Need((!attaching && !attachmentFailed) || attachmentMutation, "attachment boundary does not allow Build");
     return NAxoneCommon::Build();
+}
+
+bool NAxoneTreeChain::Reset(void)
+{
+    Need(releasing || ((!attaching && !attachmentFailed) || attachmentMutation), "attachment boundary does not allow Reset");
+    return NAxoneCommon::Reset();
 }
 
 void NAxoneTreeChain::Free(void)
 {
+    Need(!attaching, "cannot Free an attachment in progress");
     if(releasing) throw std::runtime_error("NAxoneTreeChain: recursive Free");
     AdvanceIdentityObservation();
     releasing = true;
@@ -212,6 +220,7 @@ bool NAxoneTreeChain::CheckComponentType(UEPtr<UContainer> component) const
 
 bool NAxoneTreeChain::SetTopology(const std::string& value)
 {
+    Need(!attaching && !attachmentFailed, "attachment boundary does not allow topology assignment");
     const auto proposed = ParseTopology(value);
     if(IsInit() && !Topology.GetData().empty())
         ValidateExtension(ParseTopology(Topology.GetData()), proposed);
@@ -221,6 +230,8 @@ bool NAxoneTreeChain::SetTopology(const std::string& value)
 
 bool NAxoneTreeChain::ADefault(void)
 {
+    Need(!attaching, "cannot Default an attachment in progress");
+    attachmentFailed = false;
     // Explicit factory reset may discard an old graph; Build/Reset may not.
     UnInit();
     while(GetNumComponents() > 0) DelComponent(GetComponentByIndex(0)->GetName());
@@ -323,6 +334,7 @@ bool NAxoneTreeChain::AReset(void)
 
 void NAxoneTreeChain::Init(void)
 {
+    Need((!attaching && !attachmentFailed) || attachmentMutation, "attachment boundary does not allow Init");
     if(!GetActivity()) return;
     // Build before UContainer::Init visits children: the configured graph
     // may differ from the storage image and new sections need native Init.
@@ -333,6 +345,7 @@ void NAxoneTreeChain::Init(void)
 
 bool NAxoneTreeChain::Calculate(void)
 {
+    Need(!attaching && !attachmentFailed, "cannot calculate an incomplete attachment");
     if(!IsInit()) return NAxoneCommon::Calculate();
     if(!IsReady()) {
         const auto marker = OperationFailureSequence();

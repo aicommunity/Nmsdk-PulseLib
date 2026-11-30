@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace NMSDK {
+namespace TimeLearner { class AxoneTreeAttachment; }
 
 struct AxoneTreeSection {
     std::string id, parent, carrier;
@@ -33,6 +34,7 @@ public:
     virtual bool CheckComponentType(UEPtr<UContainer> component) const override;
     virtual void Init(void) override;
     virtual bool Build(void) override;
+    virtual bool Reset(void) override;
     virtual void Free(void) override;
     virtual bool Calculate(void) override;
 
@@ -43,6 +45,8 @@ public:
                                   const AxoneTreeTopology& proposed);
     UEPtr<NAxoneCommon> GetPortComponent(const std::string& port) const;
     std::string ResolvePortPath(const std::string& port) const;
+    bool IsAttachmentInProgress() const { return attaching; }
+    bool HasAttachmentFailure() const { return attachmentFailed; }
 
 protected:
     bool SetTopology(const std::string& value);
@@ -56,6 +60,8 @@ private:
     AxoneTreeTopology active;
     bool building = false;
     bool releasing = false;
+    bool attaching = false, attachmentMutation = false, attachmentFailed = false;
+    friend class TimeLearner::AxoneTreeAttachment;
 };
 
 } // namespace NMSDK
