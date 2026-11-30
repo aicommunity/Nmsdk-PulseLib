@@ -1,0 +1,32 @@
+#pragma once
+#include "AxoneNativeProbe.h"
+#include "ModelArchive.h"
+
+namespace NMSDK::TimeLearner {
+struct AxoneArborReceiverBinding {
+    std::string id;
+    RDK::UEPtr<NPulseNeuron> receiver;
+    std::vector<AxoneNativePath> paths;
+};
+struct AxoneArborBindings {
+    RDK::UEPtr<RDK::UNet> network;
+    RDK::UEPtr<NDatasetMatrix> dataset;
+    RDK::UEPtr<NAxoneTreeChain> tree;
+    // Must enumerate every actual receiver, in native scheduler order.
+    std::vector<AxoneArborReceiverBinding> receivers;
+};
+}
+namespace NmsdkTools {
+// Whole passive root: one ordinary dataset, one axon tree and 1..16 receivers.
+// Export follows an explicit caller Reset; it does not reset or calculate the
+// live source. Native rest normalization and image closure match the existing
+// single-receiver archive. No controller, classifier/training attestation or
+// mid-packet dynamics are transferred. Arbitrary omitted roots are rejected.
+RDK_LIB_TYPE QJsonObject ExportAxoneArborArchive(
+    const NMSDK::TimeLearner::AxoneArborBindings&,const QJsonObject& lineage={});
+// Load into a fresh, empty current root at the archived clock. A late failure
+// can leave a partial NEW owner; discard it. Never call this on a live root as
+// rollback. Physical parameter rollback and dynamic restoration are separate.
+RDK_LIB_TYPE NMSDK::TimeLearner::AxoneArborBindings ImportAxoneArborArchive(
+    const QJsonObject&,RDK::UNet& emptyOwner);
+}
