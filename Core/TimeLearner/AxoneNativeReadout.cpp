@@ -44,6 +44,7 @@ struct AxoneNativeReadout::Impl {
     UModuleLifecycleObservation networkLife;
     NmsdkTools::ModelBoundarySources treePorts,receiverPorts;
     NmsdkTools::ModelRevisionObserver treeObserver,receiverObserver;
+    NmsdkTools::OneShotPulseSourceGuard sourceGuard;
     QJsonObject identity,treeIdentity,receiverIdentity,stimulus,sourceModel;
     std::vector<NameT> order;
     std::vector<double> inputs,neuronOutputs;
@@ -66,7 +67,7 @@ struct AxoneNativeReadout::Impl {
             source->PulseLength.GetData()==stimulus["pulse_width_s"].toDouble() && source->Delay.GetData()==0. &&
             !source->UseTransitSignal.GetData() && !source->UsePatternOutput.GetData(),"axone_readout_generator_controls_changed");
         const double expected=!data->ResetDelay.GetData() && data->GetOneShotEndTime(0)>0.?1./source->PulseLength.GetData():0.;
-        Need(source->Frequency.GetData()==expected && SourceModel(source)==sourceModel,"axone_readout_native_source_control_changed");
+        Need(source->Frequency.GetData()==expected && sourceGuard.Unchanged(source.Get()),"axone_readout_native_source_control_changed");
     }
     void Check(bool full=false){
         const auto network=physical.network;
@@ -86,6 +87,7 @@ struct AxoneNativeReadout::Impl {
             receiverObserver.Read(physical.receiver,receiverPorts,full).toStdString()==request.expectedReceiverSha256,
             "axone_readout_frozen_physics_changed");
         Pattern();
+        if(full)Need(SourceModel(source)==sourceModel,"axone_readout_native_source_control_changed");
     }
 };
 AxoneNativeReadout::AxoneNativeReadout()=default;
@@ -94,7 +96,9 @@ bool AxoneNativeReadout::Running()const{return implementation && implementation-
 void AxoneNativeReadout::Begin(const AxoneNativeProbeBindings& physical,AxoneNativeReadoutRequest request){
     Need(!Running(),"axone_readout_already_running");const auto key=std::make_pair(request.runId,request.trialId);
     Need(!request.runId.empty() && !request.trialId.empty() && !seenTrials.count(key),"axone_readout_invalid_or_reused_trial");
-    Need(!request.sourceIsi.empty() && request.sourceIsi.size()<=4096 && request.endTick>0 && request.endTick<=200000 &&
+    Need(!request.sourceIsi.empty() && request.sourceIsi.size()<=4096 && request.endTick>0 &&
+        request.maximumSamples>1 && request.maximumSamples<=AxoneNativeReadoutRequest::HardMaximumSamples &&
+        request.endTick<request.maximumSamples &&
         std::isfinite(request.outputEventThreshold) && request.outputEventThreshold>0.,"axone_readout_invalid_request");
     double duration=0.;for(double gap:request.sourceIsi){duration+=gap;Need(std::isfinite(gap) && gap>=0. && std::isfinite(duration),"axone_readout_invalid_isi");}
     Need(physical.network && physical.dataset && physical.tree && physical.receiver && physical.paths.size()>=2 && physical.paths.size()<=16,
@@ -134,11 +138,12 @@ void AxoneNativeReadout::Begin(const AxoneNativeProbeBindings& physical,AxoneNat
     Need(s.treeIdentity["valid"].toBool() && s.receiverIdentity["valid"].toBool() &&
         s.treeIdentity["sha256"].toString().toStdString()==s.request.expectedTreeSha256 &&
         s.receiverIdentity["sha256"].toString().toStdString()==s.request.expectedReceiverSha256,"axone_readout_frozen_model_mismatch");
-    s.identity=InspectAxoneNativeModel(physical);s.sourceModel=SourceModel(s.source);QJsonArray isi;
+    s.identity=InspectAxoneNativeModel(physical);s.sourceModel=SourceModel(s.source);s.sourceGuard.Capture(s.source.Get());QJsonArray isi;
     for(double gap:s.request.sourceIsi)isi.append(gap);
     s.stimulus={{"source_isi_s",isi},{"source_event_count",int(isi.size())},{"path_count",int(physical.paths.size())},
         {"pulse_width_s",s.source->PulseLength.GetData()},{"amplitude",1.},{"frequency_hz",int(s.frequency)},
-        {"output_event_threshold",s.request.outputEventThreshold},{"end_tick",int(s.request.endTick)}};
+        {"output_event_threshold",s.request.outputEventThreshold},{"end_tick",int(s.request.endTick)},
+        {"maximum_samples",int(s.request.maximumSamples)}};
     s.networkLife=network->ObserveLifecycle();s.operationSequence=network->OperationFailureSequence();
     for(auto root:{UEPtr<UContainer>(physical.dataset.Get()),UEPtr<UContainer>(physical.tree.Get()),UEPtr<UContainer>(physical.receiver.Get())})Watch(root,s.frequency,s.watched);
     for(const auto& node:s.watched)s.lifetimes.push_back(node->ObserveLifecycle());s.Check(true);
