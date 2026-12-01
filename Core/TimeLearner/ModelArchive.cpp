@@ -1393,6 +1393,17 @@ void CheckAxoneArborArchive(const QJsonObject& archive){
 
 QJsonObject InspectAxoneArborBindings(const NMSDK::TimeLearner::AxoneArborBindings& b){return ArborBindingsDescription(b);}
 
+NMSDK::TimeLearner::AxoneArborBindings BindSingleReceiverAxoneArbor(
+    const NMSDK::TimeLearner::AxoneNativeProbeBindings& single,const std::string& receiverId)
+{
+    // Validate the complete root with the joint contract. Unlike the legacy
+    // single-archive checker it also preserves an explicit primary tree Output
+    // boundary; it must never repair that connection into a section alias.
+    ArborBindings result;result.network=single.network.Get();result.dataset=single.dataset.Get();result.tree=single.tree.Get();
+    result.receivers.push_back({receiverId,single.receiver,single.paths});
+    ArborBindingsDescription(result);return result;
+}
+
 QJsonObject ExportAxoneArborArchive(const NMSDK::TimeLearner::AxoneArborBindings& b,const QJsonObject& lineage)
 try{
     CheckAxoneLineage(lineage);const auto bindings=ArborBindingsDescription(b);UEPtr<UContainer> root=b.network.Get();

@@ -25,6 +25,12 @@ struct AxoneArborBindings {
 };
 }
 namespace NmsdkTools {
+// Read-only promotion of an existing passive single-recipient network. Keeps
+// every object, connection, parameter and clock; requires an explicit caller
+// Reset and rejects an omitted receiver or controller. The identifier names
+// this receiver in joint observations, not a training/classifier certificate.
+RDK_LIB_TYPE NMSDK::TimeLearner::AxoneArborBindings BindSingleReceiverAxoneArbor(
+    const NMSDK::TimeLearner::AxoneNativeProbeBindings&,const std::string& receiverId);
 // Read-only closed binding/source/scheduler validation at an explicit Reset.
 // No archive, image registration, model reset or calculation is performed.
 RDK_LIB_TYPE QJsonObject InspectAxoneArborBindings(
