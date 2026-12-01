@@ -42,6 +42,12 @@ struct AxoneLocalTraining::Impl {
     std::vector<UEPtr<UContainer>> watched;
     std::vector<UModuleLifecycleObservation> lifetimes;
     QJsonObject expectedAux;
+    std::vector<QString> expectedRouteRevisions;
+    QString expectedTeacherRevision;
+    mutable std::vector<std::unique_ptr<NmsdkTools::ModelRevisionObserver>> routeObservers;
+    mutable NmsdkTools::ModelRevisionObserver teacherObserver;
+    mutable QString teacherRawRevision,teacherNormalizedRevision;
+    mutable std::size_t fullAuxiliaryReads=0,teacherNormalizations=0;
     QJsonArray eventJournal,trialJournal,editJournal;
     std::vector<ReferenceEvidence> initialEvidence;
     std::optional<CapturedReferences> references;
@@ -56,7 +62,15 @@ struct AxoneLocalTraining::Impl {
         std::vector<unsigned> result;for(const auto& delay:delays){const double ticks=std::floor(delay->DelayTime.GetData()*Frequency());
             Need(ticks>=1 && ticks<=config.maximumDelayTicks,"axone_local_physical_delay_outside_domain");result.push_back(unsigned(ticks));}return result;
     }
+    QJsonObject NormalizeTeacher(const QJsonObject& identity)const{
+        Need(identity["valid"].toBool(),"axone_local_invalid_teacher_identity");
+        auto model=identity["model"].toObject();auto nodes=model["nodes"].toArray();bool found=false;
+        for(int i=0;i<nodes.size();++i){auto node=nodes[i].toObject();if(node["path"]!=QJsonValue("$.Generator1"))continue;
+            auto parameters=node["parameters"].toObject();parameters.remove("Frequency");parameters.remove("Delay");node["parameters"]=parameters;nodes[i]=node;found=true;}
+        Need(found,"axone_local_teacher_generator_identity_missing");model["nodes"]=nodes;++teacherNormalizations;return model;
+    }
     QJsonObject Auxiliary()const{
+        ++fullAuxiliaryReads;
         QJsonArray routes;
         for(const auto& route:feedback.routes){
             const NmsdkTools::ModelBoundarySources boundary{{feedbackOrigin,"feedback_origin"}};
@@ -64,14 +78,29 @@ struct AxoneLocalTraining::Impl {
             routes.append(identity);
         }
         QJsonObject result{{"mode",config.feedbackMode==AxoneLocalFeedbackMode::PhysicalTeacher?"physical_teacher":"receiver_activity"},{"routes",routes}};
-        if(teacher){
-            auto identity=NmsdkTools::IdentifyModel(feedback.teacherDataset.Get());Need(identity["valid"].toBool(),"axone_local_invalid_teacher_identity");
-            auto model=identity["model"].toObject();auto nodes=model["nodes"].toArray();bool found=false;
-            for(int i=0;i<nodes.size();++i){auto node=nodes[i].toObject();if(node["path"]!=QJsonValue("$.Generator1"))continue;
-                auto parameters=node["parameters"].toObject();parameters.remove("Frequency");parameters.remove("Delay");node["parameters"]=parameters;nodes[i]=node;found=true;}
-            Need(found,"axone_local_teacher_generator_identity_missing");model["nodes"]=nodes;result["teacher_normalized_model"]=model;
-        }
+        if(teacher)result["teacher_normalized_model"]=NormalizeTeacher(NmsdkTools::IdentifyModel(feedback.teacherDataset.Get()));
         return result;
+    }
+    void AuxiliaryIdentityCheck(bool full)const{
+        if(!config.feedbackRevisionObservers){Need(Auxiliary()==expectedAux,"axone_local_feedback_context_changed");return;}
+        Need(routeObservers.size()==feedback.routes.size() && expectedRouteRevisions.size()==feedback.routes.size(),
+            "axone_local_feedback_observer_shape");
+        const NmsdkTools::ModelBoundarySources boundary{{feedbackOrigin,"feedback_origin"}};
+        for(std::size_t i=0;i<feedback.routes.size();++i)
+            Need(routeObservers[i]->Read(feedback.routes[i].Get(),boundary,full)==expectedRouteRevisions[i],"axone_local_feedback_context_changed");
+        if(teacher){
+            const auto raw=teacherObserver.Read(feedback.teacherDataset.Get(),{},full);
+            // Only the ordinary one-shot Frequency/Delay values are normalized.
+            // TeacherControls checks their real values on EVERY sample. The
+            // observer still checks every other actual value and binding; a
+            // change forces the full read before this digest can be accepted.
+            if(full || raw!=teacherRawRevision){
+                const auto identity=NmsdkTools::IdentifyModel(feedback.teacherDataset.Get());
+                Need(identity["sha256"].toString()==raw,"axone_local_teacher_observer_disagrees_with_full_identity");
+                teacherNormalizedRevision=NmsdkTools::CanonicalModelDataSha256(NormalizeTeacher(identity));teacherRawRevision=raw;
+            }
+            Need(teacherNormalizedRevision==expectedTeacherRevision,"axone_local_feedback_context_changed");
+        }
     }
     void TeacherControls()const{
         if(!teacher)return;
@@ -86,21 +115,21 @@ struct AxoneLocalTraining::Impl {
         const double expected=!data->ResetDelay.GetData() && data->GetOneShotEndTime(0)>0.?1./teacher->PulseLength.GetData():0.;
         Need(teacher->Frequency.GetData()==expected,"axone_local_teacher_one_shot_control_changed");
     }
-    void AuxCheck(bool currentLifetimes)const{
+    void AuxCheck(bool currentLifetimes,bool full=false)const{
         if(currentLifetimes){
             for(std::size_t i=0;i<watched.size();++i){Need(lifetimes[i].IsAlive() && (watched[i]==teacher || lifetimes[i].IsCurrent()),
                     "axone_local_feedback_lifecycle_changed");
                 Need(watched[i]->IsReady() && watched[i]->IsInit() && watched[i]->GetTimeStep()==Frequency(),"axone_local_feedback_readiness_changed");
                 RequireNativeCalculationScheduleNode(*watched[i]);}
         }
-        TeacherControls();Need(Auxiliary()==expectedAux,"axone_local_feedback_context_changed");
+        TeacherControls();AuxiliaryIdentityCheck(full);
         for(const auto& route:feedback.routes){const auto sources=route->Input.GetDataSources();
             Need(route->GetOwner()==physical.network && sources.size()==1 && sources[0]==feedbackOrigin && !route->Input.UsesExternalDataSource(),
                 "axone_local_feedback_route_rebound");}
         if(teacher)Need(feedback.teacherDataset->GetOwner()==physical.network &&
             feedback.teacherDataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true)==teacher,"axone_local_teacher_replaced");
     }
-    void Check()const{
+    void Check(bool full=false)const{
         authority.checkCurrent();Need(Revision()==revision,"axone_local_model_changed_outside_transaction");
         const auto data=physical.dataset;
         Need(data->NumFeatures.GetData()==1 && data->NumSamples.GetData()==1 && data->Iteration.GetData()==0 &&
@@ -114,7 +143,7 @@ struct AxoneLocalTraining::Impl {
             "axone_local_source_one_shot_controls_changed");
         const double expected=!data->ResetDelay.GetData() && data->GetOneShotEndTime(0)>0.?1./source->PulseLength.GetData():0.;
         Need(source->Frequency.GetData()==expected,"axone_local_source_one_shot_frequency_changed");
-        AuxCheck(false);
+        AuxCheck(false,full);
     }
     void End(const std::string& next,const std::string& why){state=next;reason=why;terminal=true;pending.reset();}
     void StartFinal(){
@@ -220,7 +249,12 @@ AxoneLocalTraining::AxoneLocalTraining(std::string runId,const AxoneNativeProbeB
     Need(order.size()==extra.size()+1,"axone_local_undeclared_network_root");
     const auto ticks=s.CurrentTicks();for(unsigned value:ticks)s.latentTicks.push_back(value);
     for(const auto& node:s.watched)s.lifetimes.push_back(node->ObserveLifecycle());
-    s.expectedAux=s.Auxiliary();s.revision=s.Revision();s.Check();
+    s.expectedAux=s.Auxiliary();
+    for(const auto& value:s.expectedAux["routes"].toArray()){
+        s.expectedRouteRevisions.push_back(value.toObject()["sha256"].toString());
+        s.routeObservers.push_back(std::make_unique<NmsdkTools::ModelRevisionObserver>());}
+    if(s.teacher)s.expectedTeacherRevision=NmsdkTools::CanonicalModelDataSha256(s.expectedAux["teacher_normalized_model"]);
+    s.revision=s.Revision();s.Check(true);
 }
 AxoneLocalTraining::~AxoneLocalTraining()=default;
 std::optional<AxoneLocalPresentation> AxoneLocalTraining::Next(){
@@ -228,7 +262,7 @@ std::optional<AxoneLocalPresentation> AxoneLocalTraining::Next(){
     const auto publicRequest=[](const AxoneLocalPresentation& value){auto copy=value;copy.request.onSample={};return copy;};
     if(s.terminal)return {};if(s.pending)return publicRequest(*s.pending);
     try{
-        s.Check();Need(s.requested<s.config.maximumPresentations,"axone_local_presentation_budget_overrun");
+        s.Check(true);Need(s.requested<s.config.maximumPresentations,"axone_local_presentation_budget_overrun");
         AxoneLocalPresentation p;p.purpose=s.state;p.inputIndex=s.state=="CapturingReferences"?s.referenceIndex:s.state=="FinalVerification"?s.finalIndex:0;
         if(s.state=="FinalVerification" && s.final && s.final->Status()==VerificationStatus::Collecting){const auto request=s.final->NextRequest();Need(request.has_value(),"axone_local_missing_final_request");
             p.inputIndex=request->inputIndex;p.request.runId=request->runId;p.request.trialId=request->trialId;
@@ -241,7 +275,7 @@ std::optional<AxoneLocalPresentation> AxoneLocalTraining::Next(){
 void AxoneLocalTraining::Begin(){
     auto& s=*implementation;Need(s.pending && !s.terminal && !s.probe.Running(),"axone_local_pending_request_required");
     try{
-        s.Check();
+        s.Check(true);
         for(std::size_t i=0;i<s.watched.size();++i)Need(s.lifetimes[i].IsAlive() &&
             (s.watched[i]==s.teacher || !s.lifetimes[i].IsCurrent()),"axone_local_coordinator_must_reset_feedback_nodes");
         if(s.teacher)Need(s.feedback.teacherDataset->ResetDelay.GetData() && s.teacher->Frequency.GetData()==0.,"axone_local_fresh_teacher_reset_required");
@@ -260,7 +294,7 @@ AxoneNativeProbeResult AxoneLocalTraining::Finish(){
     auto& s=*implementation;Need(s.pending && s.probe.Running(),"axone_local_running_window_required");
     auto result=s.probe.Finish();const auto p=*s.pending;s.pending.reset();
     try{
-        s.Check();s.AuxCheck(true);Need(result.captureComplete && result.packetPreserved,"axone_local_complete_physical_packet_required");s.FeedbackCoverage();++s.rawCompleted;
+        s.Check(true);s.AuxCheck(true,true);Need(result.captureComplete && result.packetPreserved,"axone_local_complete_physical_packet_required");s.FeedbackCoverage();++s.rawCompleted;
         const bool valid=result.evidence.observation.valid;
         if(valid)++s.completed;
         else for(const auto& why:result.evidence.observation.reasons)
@@ -317,6 +351,14 @@ QJsonObject AxoneLocalTraining::Report()const{
         {"normalization","frozen_receiving_banks"},{"rule_input_policy","actual_terminal_and_delivered_feedback_edges_only"},
         {"trace_reset_policy","fresh_traces_per_reset_presentation_fractional_delay_retained"},
         {"classification_evaluated",false},{"portable_training_proof",false},{"verification_protocol",EncodeVerificationProtocol(s.config.protocol)}};
+    std::size_t routeFull=0,routeHits=0;for(const auto& observer:s.routeObservers){routeFull+=observer->FullReads();routeHits+=observer->CacheHits();}
+    result["feedback_identity_checks"]=QJsonObject{{"mode",s.config.feedbackRevisionObservers?"revision_observers":"full_reference"},
+        {"every_sample_checked",true},{"forced_full_boundary_checks",true},
+        {"route_full_reads",QString::number(qulonglong(routeFull))},{"route_cache_hits",QString::number(qulonglong(routeHits))},
+        {"teacher_full_reads",QString::number(qulonglong(s.teacherObserver.FullReads()))},
+        {"teacher_cache_hits",QString::number(qulonglong(s.teacherObserver.CacheHits()))},
+        {"full_auxiliary_reads",QString::number(qulonglong(s.fullAuxiliaryReads))},
+        {"teacher_normalizations",QString::number(qulonglong(s.teacherNormalizations))}};
     if(s.certificate)result["final_certificate"]=EncodeTrainingCertificate(*s.certificate);return result;
 }
 }
