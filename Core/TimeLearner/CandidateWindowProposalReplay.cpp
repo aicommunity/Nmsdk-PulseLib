@@ -95,7 +95,8 @@ QJsonObject CandidateWindowRecipeContent(const CandidateWindowProposalRecord& r)
 QJsonObject CandidateWindowInstanceContent(const CandidateWindowProposalRecord& r){return {{"kind","candidate_window_instance_v1"},
     {"window_recipe_id",Text(r.windowRecipeId)},{"attempt_id",Text(r.attemptId)},{"run_id",Text(r.runId)},
     {"trial_id",Text(r.trialId)},{"group_id",Text(r.groupId)},{"purpose",Purpose(r.purpose)}};}
-QJsonObject EncodeCandidateWindowProposalData(const CandidateWindowProposalRecord& r){Require(r.schemaVersion==1 && r.policyId=="reference-anchored-candidate-window-v1");NonemptyBindings(r);
+QJsonObject EncodeCandidateWindowProposalData(const CandidateWindowProposalRecord& r){Require(r.schemaVersion==1 &&
+    (r.policyId=="reference-anchored-candidate-window-v1" || r.policyId=="declared-native-envelope-window-v2"));NonemptyBindings(r);
     const auto n=r.reference.initialParameters.size();Require(n>=2 && r.inputIndex<n && r.reference.inputIndex==r.inputIndex &&
         r.candidate.parameters.size()==n && r.reference.grid==r.candidate.grid && r.reference.grid.sourceOrigin==r.sourceOrigin &&
         r.reference.referenceFrameCount>=3 && r.reference.firstFrame>0 && r.reference.firstFrame<=r.reference.lastFrame &&
@@ -267,7 +268,11 @@ CandidateWindowProposalRecord CandidateWindowProposalReplayFactory::Compute(cons
     actual.candidateModelRevision=verified.modelRevision;actual.reference=seed.arithmetic;actual.candidate=verified.facts;
     actual.candidate.declaredMaximumSamples=declaredMaximumSamples;
     actual.computation=CalculateCandidateWindowArithmetic(p.candidateWindowMeasurement->candidateWindowPolicy,actual.reference,actual.candidate);
-    Require(actual.computation.status==CandidateWindowComputationStatus::Computed,"candidate_window_proposal_arithmetic_rejected");
+    if(actual.computation.status!=CandidateWindowComputationStatus::Computed) {
+        std::string reason=std::string("candidate_window_proposal_arithmetic_rejected:")+CandidateWindowComputationStatusName(actual.computation.status);
+        for(const auto& detail:actual.computation.reasons)reason+=":"+detail;
+        throw std::invalid_argument(reason);
+    }
     actual.windowRecipeId=Hash(CandidateWindowRecipeContent(actual));actual.measurementInstanceId=Hash(CandidateWindowInstanceContent(actual));
     return actual;
 }
