@@ -54,7 +54,9 @@ void AxoneRecognitionCapture::Begin(const AxoneNativeProbeBindings& physical,Nat
         (request.label=="target" || request.label=="foil") && !seenTrials.count({request.runId,request.trialId}),
         "axone_recognition_invalid_or_reused_identity");
     const unsigned frequency=physical.network->GetTimeStep();const double ticks=request.duration*frequency;
-    Need(frequency>0 && 1000000u%frequency==0 && std::isfinite(ticks) && ticks>=1 && ticks<=200000 &&
+    Need(frequency>0 && 1000000u%frequency==0 && std::isfinite(ticks) && ticks>=1 &&
+        request.maximumSamples>1 && request.maximumSamples<=AxoneNativeReadoutRequest::HardMaximumSamples &&
+        ticks<request.maximumSamples &&
         std::abs(ticks-std::round(ticks))<=1e-9 && request.maximumSamples>=std::size_t(std::round(ticks))+1,
         "axone_recognition_window_or_clock");
     Need(request.pattern.GetCols()==1 && request.pattern.GetRows()>0 &&
@@ -71,6 +73,7 @@ void AxoneRecognitionCapture::Begin(const AxoneNativeProbeBindings& physical,Nat
     s.observation.thresholdPotentialClass=s.zone->GetCompClassName();
     const auto identity=InspectAxoneNativeModel(physical);s.observation.modelBefore=NmsdkTools::CanonicalModelDataSha256(identity).toStdString();
     AxoneNativeReadoutRequest native;native.runId=s.observation.request.runId;native.trialId=s.observation.request.trialId;
+    native.maximumSamples=unsigned(s.observation.request.maximumSamples);
     native.endTick=unsigned(std::round(ticks));native.expectedTreeSha256=identity["tree_sha256"].toString().toStdString();
     native.expectedReceiverSha256=identity["receiver_sha256"].toString().toStdString();
     for(int i=0;i<s.observation.request.pattern.GetRows();++i)native.sourceIsi.push_back(s.observation.request.pattern(i,0));

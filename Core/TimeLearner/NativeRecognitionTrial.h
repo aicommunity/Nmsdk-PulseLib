@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeProbe.h"
 #include "../NPulseLTZoneCommon.h"
+#include "ModelIdentity.h"
 #include <QJsonObject>
 
 namespace NMSDK::TimeLearner {
@@ -67,7 +68,7 @@ private:
     std::set<std::pair<std::string,std::string>> seen;
     std::function<std::string(bool)> revision;
     std::optional<double> lastStimulus,lastSpike,lastSample;
-    std::map<std::string,std::string> sourceParameters;
+    NmsdkTools::OneShotPulseSourceGuard sourceGuard;
     bool queued=false,running=false,saved=false;
     double oldDelay=0.;bool oldAdvance=false;
     void Check(const NativeProbeBindings& bindings) const;
