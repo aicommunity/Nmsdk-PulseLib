@@ -453,9 +453,18 @@ struct ModelRevisionObserver::Impl {
         for(const auto& n:nodes)
         {
             auto c=n.component;
-            std::vector<std::string> names;c->GetComponentsList(names);
-            if(names!=n.childNames)return false;
-            for(std::size_t i=0;i<names.size();++i)if(c->GetComponent(names[i],true).Get()!=n.children[i])return false;
+            const auto count=c->GetNumComponents();
+            if(count<0 || std::size_t(count)!=n.childNames.size())return false;
+            // Indexed access is the same vector order as GetComponentsList,
+            // without allocating/copying a temporary vector of child names.
+            // Keep the named lookup too: index/order alone cannot validate its map.
+            for(int i=0;i<count;++i)
+            {
+                const auto child=c->GetComponentByIndex(i);
+                if(!child || child.Get()!=n.children[std::size_t(i)] ||
+                    child->GetName()!=n.childNames[std::size_t(i)] ||
+                    c->GetComponent(n.childNames[std::size_t(i)],true).Get()!=child.Get())return false;
+            }
             if(!c->IsReady() || !c->IsInit() || c->GetTimeStep()!=n.frequency ||
                 c->GetCompClassName()!=n.className || c->GetPropertiesOrder()!=n.order)return false;
             const auto& actual=c->GetPropertiesList();if(actual.size()!=n.registered.size())return false;
