@@ -124,9 +124,13 @@ AxoneRecognitionCaptureResult AxoneThresholdCalibration::Finish(){
     auto& s=*implementation;Need(s.pending && s.capture.Running(),"axone_calibration_running_window_required");auto result=s.capture.Finish();
     try{s.Check();Need(result.observation.complete && result.observation.valid,"axone_calibration_incomplete_native_observation");
         ValidateNativeRecognitionObservation(s.pending->request,result.observation);++s.completed;s.previousEnd=result.observation.end;
-        s.journal.append(QJsonObject{{"purpose",Text(s.state)},{"threshold",s.expectedThreshold},{"observation",NativeRecognitionTrialJson(result.observation)},
+        QJsonObject entry{{"purpose",Text(s.state)},{"threshold",s.expectedThreshold},
             {"physical_identity",result.physical.identity},{"tree_model_identity",result.physical.treeModelIdentity},
-            {"receiver_model_identity",result.physical.receiverModelIdentity}});
+            {"receiver_model_identity",result.physical.receiverModelIdentity}};
+        const auto observation=NativeRecognitionTrialJson(result.observation);
+        if(s.config.retainFullJournal)entry["observation"]=observation;
+        else entry["observation_sha256"]=NmsdkTools::CanonicalModelDataSha256(observation);
+        s.journal.append(entry);
         s.phaseRequests.push_back(s.pending->request);s.phaseObservations.push_back(result.observation);s.pending.reset();
         if(++s.index==s.config.trials.size())s.ClosePhase();
     }catch(const std::exception& error){s.End("InvalidObservation",error.what());}

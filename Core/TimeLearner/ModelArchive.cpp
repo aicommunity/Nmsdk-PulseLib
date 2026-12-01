@@ -1,6 +1,7 @@
 #include "ModelArchive.h"
 #include "AxoneNetworkArchive.h"
 #include "AxoneArborArchive.h"
+#include "AxoneArchiveLineage.h"
 #include "NativeCalculationPolicy.h"
 #include "NativeOperationChecks.h"
 #include "../../../../Rdk/Core/Engine/UClassImageRegistry.h"
@@ -1115,20 +1116,8 @@ catch(const UException& error) { Fail("native_archive_import_failed",QString::fr
 
 namespace {
 using AxoneBindings=NMSDK::TimeLearner::AxoneNativeProbeBindings;
-bool Hex(const QString& text,int length){
-    if(text.size()!=length)return false;
-    for(const auto ch:text)if(!((ch>='0' && ch<='9') || (ch>='a' && ch<='f')))return false;
-    return true;
-}
 void CheckAxoneLineage(const QJsonObject& lineage){
-    const std::set<QString> allowed{"run_id","source_commit","training_report_sha256","source_archive_manifest_sha256"};
-    for(auto it=lineage.begin();it!=lineage.end();++it){
-        if(!allowed.count(it.key()) || !it.value().isString())Fail("invalid_axone_lineage",it.key());
-        const auto text=it.value().toString();
-        if(it.key()=="run_id"){
-            if(text.isEmpty() || text.size()>256)Fail("invalid_axone_lineage",it.key());
-        }else if(!Hex(text,it.key()=="source_commit"?40:64))Fail("invalid_axone_lineage",it.key());
-    }
+    if(const auto invalid=InvalidAxoneArchiveLineageField(lineage))Fail("invalid_axone_lineage",*invalid);
 }
 void AxoneRate(UEPtr<UContainer> node,unsigned frequency){
     if(!node || !node->IsInit() || !node->IsReady() || node->GetTimeStep()!=frequency)
