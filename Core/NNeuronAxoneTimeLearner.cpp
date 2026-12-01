@@ -7,6 +7,7 @@
 #include "NPulseSynapseCommon.h"
 #include "NPulseLTZoneCommon.h"
 #include "TimeLearner/AxoneConductionObservation.h"
+#include "TimeLearner/AxoneDelayAuthority.h"
 #include "TimeLearner/ModelIdentity.h"
 #include "TimeLearner/StrictNativeJson.h"
 #include <QJsonArray>
@@ -14,7 +15,6 @@
 #include <cmath>
 #include <limits>
 #include <map>
-#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -57,9 +57,6 @@ QJsonObject DelayInvariant(const QJsonObject& identity,const std::set<QString>& 
     }
     Need(seen==editable,"missing_owned_delay_identity_node");model["nodes"]=nodes;return model;
 }
-struct LeaseSlot{NNeuronAxoneTimeLearner* owner=nullptr;UModuleLifecycleObservation lifetime;};
-std::mutex leaseMutex;
-std::map<const NAxoneDelay*,LeaseSlot> delayLeases;
 }
 
 struct NNeuronAxoneTimeLearner::Impl {
@@ -78,10 +75,13 @@ struct NNeuronAxoneTimeLearner::Impl {
     UEPtr<NPulseNeuron> receiver;
     UEPtr<NPulseLTZoneCommon> zone;
     std::vector<Path> paths;
-    std::vector<const NAxoneDelay*> leased;
+    AxoneDelayAuthority delayAuthority;
     NmsdkTools::ModelBoundarySources treePorts,receiverPorts;
     NmsdkTools::ModelRevisionObserver treeObserver,receiverObserver;
     UModuleLifecycleObservation sourceLife,sourceDriverLife,treeLife,receiverLife;
+    UModuleIdentityObservation ownerIdentity,networkIdentity,receiverIdentity;
+    std::vector<UModuleIdentityObservation> physicalIdentities,receiverIdentities;
+    bool receiverEditInProgress=false;
     std::vector<NameT> order;
     std::string phase="Idle",reason,runId,expectedTree,expectedReceiver;
     QJsonObject configuration,last,sourceProfile;
@@ -96,20 +96,26 @@ struct NNeuronAxoneTimeLearner::Impl {
     std::unique_ptr<AxoneManagedTraining> managed;
     std::unique_ptr<AxoneLocalTraining> local;
 
-    explicit Impl(NNeuronAxoneTimeLearner* value):owner(value){}
+    explicit Impl(NNeuronAxoneTimeLearner* value):owner(value),delayAuthority(value){}
     ~Impl(){Release();}
     void Release(){
-        std::lock_guard<std::mutex> guard(leaseMutex);
-        for(auto delay:leased){auto at=delayLeases.find(delay);if(at!=delayLeases.end() && at->second.owner==owner)delayLeases.erase(at);}
-        leased.clear();
+        delayAuthority.Release();
     }
     void Acquire(){
-        std::lock_guard<std::mutex> guard(leaseMutex);
-        for(auto it=delayLeases.begin();it!=delayLeases.end();)if(!it->second.lifetime.IsAlive())it=delayLeases.erase(it);else ++it;
-        for(const auto& path:paths){const auto at=delayLeases.find(path.delay.Get());
-            Need(at==delayLeases.end() || at->second.owner==owner,"another_controller_owns_terminal_delay");}
-        for(const auto& path:paths){delayLeases[path.delay.Get()]={owner,owner->ObserveLifecycle()};leased.push_back(path.delay.Get());}
+        std::vector<UEPtr<NAxoneDelay>> delays;for(const auto& path:paths)delays.push_back(path.delay);
+        Need(delayAuthority.TryAcquire(delays),"another_controller_owns_terminal_delay");
     }
+    static void ObserveIdentities(UContainer* root,std::vector<UModuleIdentityObservation>& result){
+        result.push_back(root->ObserveIdentity());
+        for(int i=0;i<root->GetNumComponents();++i)ObserveIdentities(root->GetComponentByIndex(i).Get(),result);
+    }
+    void CheckIdentities(bool ownReceiverEdit=false)const{
+        Need(ownerIdentity.IsCurrent() && networkIdentity.IsCurrent() && receiverIdentity.IsCurrent(),"controller_or_network_binding_identity_changed");
+        for(const auto& identity:physicalIdentities)Need(identity.IsCurrent(),"physical_binding_identity_changed");
+        if(!(ownReceiverEdit && receiverEditInProgress))
+            for(const auto& identity:receiverIdentities)Need(identity.IsCurrent(),"receiving_binding_identity_changed");
+    }
+    void RefreshReceiverIdentities(){receiverIdentities.clear();ObserveIdentities(receiver.Get(),receiverIdentities);}
     QJsonObject Configuration()const{
         return {{"version",owner->ControllerVersion.GetData()},{"source",QString::fromStdString(owner->SourcePath.GetData())},
             {"tree",QString::fromStdString(owner->TreePath.GetData())},{"receiver",QString::fromStdString(owner->ReceiverPath.GetData())},
@@ -240,6 +246,9 @@ struct NNeuronAxoneTimeLearner::Impl {
         expectedReceiver=receiverObserver.Read(receiver,receiverPorts,true).toStdString();
         sourceLife=source->ObserveLifecycle();sourceDriverLife=sourceDriver->ObserveLifecycle();
         treeLife=tree->ObserveLifecycle();receiverLife=receiver->ObserveLifecycle();
+        ownerIdentity=owner->ObserveIdentity();networkIdentity=network->ObserveIdentity();receiverIdentity=receiver->ObserveIdentity();
+        physicalIdentities.clear();ObserveIdentities(sourceDriver.Get(),physicalIdentities);ObserveIdentities(tree.Get(),physicalIdentities);
+        RefreshReceiverIdentities();
         configuration=Configuration();sourceProfile=SourceProfile();
     }
     void RefreshSynapses(){
@@ -252,6 +261,8 @@ struct NNeuronAxoneTimeLearner::Impl {
         }
     }
     void Revision(bool full=false,bool ownReceiverEdit=false){
+        // Check non-owning tokens before dereferencing cached physical pointers.
+        CheckIdentities(ownReceiverEdit);
         Need(Configuration()==configuration,"controller_configuration_changed");CheckOrder();
         Need(sourceLife.IsAlive() && sourceDriverLife.IsAlive() && treeLife.IsAlive() && receiverLife.IsAlive(),"released_physical_binding");
         Need(sourceDriver->GetOwner()==network && Inside(source.Get(),sourceDriver.Get()),"source_driver_binding_changed");
@@ -296,6 +307,7 @@ void NNeuronAxoneTimeLearner::PublishState(){
     CompletedObservations=int(implementation->completed);TerminalAlignmentVerified=implementation->verified;
 }
 void NNeuronAxoneTimeLearner::Free(void){
+    AdvanceIdentityObservation();
     // A storage-pooled controller must not retain a client's callback,
     // verification flag, observations or references into its former network.
     // Impl destruction releases only the parameter leases, never the physics.
@@ -501,9 +513,7 @@ void NNeuronAxoneTimeLearner::BeginManagedTraining(const std::string& runId,Axon
         for(const auto& p:physical.paths)context.banks.push_back({p.membranePath,p.id,&s.tree->GetPortComponent(p.port)->Output});
         context.checkLease=[&s]{
             s.Revision(true,true);s.RefreshSynapses();s.CheckExposure();
-            std::lock_guard<std::mutex> guard(leaseMutex);
-            for(const auto& p:s.paths){const auto at=delayLeases.find(p.delay.Get());
-                Need(at!=delayLeases.end() && at->second.owner==s.owner && at->second.lifetime.IsAlive(),"managed_terminal_lease_lost");}
+            Need(s.delayAuthority.IsCurrent(),"managed_terminal_lease_lost");
         };
         AxoneManagedAuthority authority;
         authority.checkCurrent=[&s]{s.Revision(true);s.CheckExposure();};
@@ -514,10 +524,11 @@ void NNeuronAxoneTimeLearner::BeginManagedTraining(const std::string& runId,Axon
         };
         authority.editBanks=[&s,context](const std::vector<AxoneBankParameters>& candidate){
             s.Revision(true);s.CheckExposure();
+            struct EditScope{bool& flag;explicit EditScope(bool& value):flag(value){flag=true;}~EditScope(){flag=false;}} edit(s.receiverEditInProgress);
             auto result=ApplyAxoneReceivingBanks(context,candidate,s.expectedReceiver);
-            if(result.status==AxoneReceiverEditStatus::Applied){s.RefreshSynapses();s.CheckExposure();
+            if(result.status==AxoneReceiverEditStatus::Applied){s.RefreshSynapses();s.RefreshReceiverIdentities();s.CheckExposure();
                 s.expectedReceiver=s.receiverObserver.Read(s.receiver,s.receiverPorts,true).toStdString();}
-            else if(result.rollbackVerified){s.RefreshSynapses();s.Revision(true);s.CheckExposure();}
+            else if(result.rollbackVerified){s.RefreshSynapses();s.RefreshReceiverIdentities();s.Revision(true);s.CheckExposure();}
             return result;
         };
         s.managed=std::make_unique<AxoneManagedTraining>(runId,std::move(physical),std::move(delays),std::move(configuration),std::move(authority));
@@ -562,9 +573,7 @@ void NNeuronAxoneTimeLearner::BeginLocalTraining(const std::string& runId,const 
         AxoneLocalAuthority authority;
         authority.checkCurrent=[&s]{
             s.Revision(true);s.CheckExposure();if(!s.active)return;
-            std::lock_guard<std::mutex> guard(leaseMutex);
-            for(const auto& p:s.paths){const auto at=delayLeases.find(p.delay.Get());
-                Need(at!=delayLeases.end() && at->second.owner==s.owner && at->second.lifetime.IsAlive(),"local_terminal_lease_lost");}
+            Need(s.delayAuthority.IsCurrent(),"local_terminal_lease_lost");
         };
         authority.editDelays=[this,&s](const std::vector<unsigned>& candidate){
             Need(candidate.size()==s.paths.size() && candidate.back()==unsigned(std::floor(s.paths.back().delay->DelayTime.GetData()*s.frequency)),

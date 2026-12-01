@@ -25,6 +25,10 @@ struct AxoneLocalTrainingConfig {
     double teacherFirstIsi=.03,feedbackEventThreshold=.5;
     unsigned endTick=0,maximumPresentations=128,learningPresentations=16,maximumDelayTicks=0;
     bool plasticityEnabled=true;
+    // Both modes check every sample. The reference mode rebuilds all semantic
+    // identities; the observer mode reads the same actual typed values and
+    // bindings through ModelRevisionObserver and refreshes on any change.
+    bool feedbackRevisionObservers=true;
     VerificationTolerances tolerances;
     std::function<void(const AxoneLocalSample&)> onSample;
 };

@@ -190,6 +190,8 @@ bool NAxoneTreeChain::Build(void)
 void NAxoneTreeChain::Free(void)
 {
     if(releasing) throw std::runtime_error("NAxoneTreeChain: recursive Free");
+    AdvanceIdentityObservation();
+    attachmentEditing=false;restoringAttachment=false;
     releasing = true;
     struct Guard { bool* value; ~Guard() { if(value) *value = false; } } guard{&releasing};
     // Disconnect the complete graph before any source section is returned to
@@ -212,10 +214,30 @@ bool NAxoneTreeChain::CheckComponentType(UEPtr<UContainer> component) const
 bool NAxoneTreeChain::SetTopology(const std::string& value)
 {
     const auto proposed = ParseTopology(value);
-    if(IsInit() && !Topology.GetData().empty())
+    if(IsInit() && !Topology.GetData().empty() && !restoringAttachment)
         ValidateExtension(ParseTopology(Topology.GetData()), proposed);
     Ready = false;
     return true;
+}
+
+void NAxoneTreeChain::RollbackAttachmentTopology(const std::string& expected,const std::string& previous)
+{
+    Need(attachmentEditing && !building && !releasing && Topology.GetData()==expected,"invalid attachment rollback boundary");
+    const auto before=ParseTopology(previous),after=ParseTopology(expected);ValidateExtension(before,after);
+    const auto old=ById(before),now=ById(after);
+    for(const auto& section:before.sections)Need(now.at(section.id).segments==section.segments,"rollback may not shorten existing sections");
+    {
+        releasing=true;restoringAttachment=true;
+        struct Guard { bool& first;bool& second;~Guard(){first=false;second=false;} } guard{releasing,restoringAttachment};
+        active=before;
+        for(const auto& port:after.ports)if(before.ports.count(port.first)==0)DelPropertyAlias(port.first);
+        for(auto it=after.sections.rbegin();it!=after.sections.rend();++it)if(!old.count(it->id)){
+            const auto component=GetComponent(it->id,true);if(component)DelComponent(it->id);
+        }
+        Topology=previous;
+    }
+    const auto marker=OperationFailureSequence();Need(Build() && IsReady() && !HasOperationFailureSince(marker),"attachment rollback build failed");
+    if(!IsInit())Init();Need(IsInit() && IsReady() && !HasOperationFailureSince(marker),"attachment rollback initialization failed");
 }
 
 bool NAxoneTreeChain::ADefault(void)
