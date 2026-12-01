@@ -1,4 +1,54 @@
-# Native terminal measured-state selection — implementation boundary
+# Native terminal measured-state selection
+
+## Current contract (source reviewed 2026-12-01)
+
+This section describes PulseLib
+`0d001c5cd3d658bd96c6d49efc3bcda8d4fcfdb8`. The development notes below retain
+their original evidence snapshots; earlier statements about unavailable cold
+configuration or Python readers are historical, not current restrictions.
+
+The operation is explicitly selected by `NativeTrainingPlan::terminalSelection`.
+Configured training supports `terminal_selection`: configuration schema9 wraps
+`terminal_base_schema_version` and rejects recursive terminal declarations.
+This is not a new scalar learner property or a legacy default.
+
+`NativeTrainingService::Finish` enters `Finalizing` only for `BudgetExhausted`,
+with an explicit policy, a retained measured boundary, the search controller
+and no certificate. Finalization runs at the next ordinary before-children
+boundary. Its short authority, native import/readback, finite wall allowance
+and reserved commit/rollback edits do not replenish search or probe budgets.
+Successful restore preserves the stopped outcome and creates no fresh all-input
+certificate or calibration authority. `already_current` means that the selected
+graph already matches the actual graph; it does not mean convergence.
+
+`InvalidObservation`, `ExternalStop` and explicit Reset do not enter this
+budget-only path. A diagnostic stop may retain the actual edited graph whose
+last attempted measurement was invalid. Summary9 can have `terminal_event =
+null` and an empty journal. Consumers must read the actual exported graph and
+outcome; they must not replace it with an initial template or call it a best
+measured model. Summary `closed_boundary` and execution `completed_boundary`
+have different meanings; a closed physical boundary does not prove convergence.
+
+Package schema8 and summary9 separate the actual physical model from historical
+search evidence. Python supports auditing/projection, explicit native recognition
+conversion/import and frozen physical evaluation of these states. Evaluation
+remains diagnostic when training did not converge; it does not resume a mid-probe
+controller or transfer a certificate to a changed model.
+
+Source trace: `NativeTrainingService.cpp::Finish`,
+`NativeTrainingServiceTerminal.cpp::FinalizeMeasuredBoundary`, and
+`ConfiguredNativeTraining.cpp` schema9 codec. The Branch/Rs C=1/C=0.25 nF pair
+demonstrates actual stopped DATA, native roundtrips and complete baseline,
+confirmation and Test observations, with poor selectivity and the original
+budget outcomes retained. See the
+[dated root report](https://github.com/aicommunity/Nmsdk/blob/3d35eaf2212f644b7b66346daedefcf490646a67/Docs/StructTrain/TimeLearner/BranchRsCapacityPairAndMetadataRecovery-20261201.ru.md)
+and its external primary references. This does not accept every lifecycle,
+topology, C-state or PostTune combination in the full plan.
+
+## Historical development notes (through the first portable A2 follow-up)
+
+The following implementation/test/pending statements describe those earlier
+commits. They are retained for traceability, not as the current support matrix.
 
 This is an explicit `NativeTrainingPlan::terminalSelection` capability, currently
 for native validation. Existing cold JSON configurations do not enable it.
