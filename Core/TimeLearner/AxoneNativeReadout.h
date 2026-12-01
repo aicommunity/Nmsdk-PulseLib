@@ -11,6 +11,10 @@ struct AxoneNativeReadoutRequest {
     std::string expectedTreeSha256,expectedReceiverSha256;
     std::vector<double> sourceIsi;
     unsigned endTick=0;
+    // Default retains the original ten-second bound at 20 kHz. Longer passive
+    // streams require an explicit budget, including the sample at tick zero.
+    unsigned maximumSamples=200001;
+    static constexpr unsigned HardMaximumSamples=1000001;
     double outputEventThreshold=.5;
     std::function<void(const AxoneNativeSample&)> onSample;
 };
