@@ -36,6 +36,7 @@ See file license.txt for more information
 #include <sstream>
 #include "NNeuronTimeLearnerBranch.h"
 #include "TimeLearner/NativeLearnedState.h"
+#include "TimeLearner/NativePhysicalModelData.h"
 #include "TimeLearner/ConfiguredNativeTraining.h"
 #include "NNeuronTimeLearnerAmpReference.h"
 #include "NNeuronTimeLearnerScopedDefaults.h"
@@ -5078,6 +5079,13 @@ QJsonObject NNeuronTimeLearnerBranch::ExportNativeLearnedStateWithCapacitance(co
  ValidateNativeModelDeclaration();
  const auto resolved=TimeLearner::ResolveOwnedNativeCapacitance(NativeProbeModelBindings(),NativeModelDeclaration,NativeLearnedCapacitanceState,capacitance);
  capacitance=resolved?&*resolved:nullptr;
+ if(NativeConfiguredSinks.onPhysicalModelSnapshot) {
+  if(!NativeConfiguredPlan)throw std::logic_error("physical_snapshot_requires_configured_owner");
+  auto configuration=*NativeConfiguredPlan;configuration.model=*NativeModelDeclaration;
+  const auto snapshot=TimeLearner::CaptureNativePhysicalModelDataAtBoundary(*this,configuration,NativeTrainingControl,
+   ReadNativeParameters(),ControllerVersion.GetData(),CalculateMode.GetData(),StructureBuildMode.GetData(),implementationId,capacitance);
+  NativeConfiguredSinks.onPhysicalModelSnapshot(snapshot);
+ }
  if(trainingSummary) {
   auto exported=TimeLearner::ExportNativeLearnedBoundary(*this,*NativeModelDeclaration,NativeTrainingControl,ReadNativeParameters(),
    ControllerVersion.GetData(),CalculateMode.GetData(),StructureBuildMode.GetData(),implementationId,capacitance,onStateReady);

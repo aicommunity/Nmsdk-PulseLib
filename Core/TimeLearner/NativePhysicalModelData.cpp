@@ -3,6 +3,7 @@
 #include "NativeThresholdCandidate.h"
 #include "../NPulseLTZoneCommon.h"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -55,6 +56,53 @@ bool SameNativeTransition(QJsonObject actual,QJsonObject expected)
 }
 bool SoloKind(const QString& kind)
 {return kind=="timelearner_completed_state" || kind=="timelearner_stopped_state";}
+constexpr const char* SnapshotKind="timelearner_closed_physical_snapshot";
+bool PhysicalSoloKind(const QString& kind)
+{return SoloKind(kind) || kind==QLatin1String(SnapshotKind);}
+void ValidateSnapshot(const QJsonObject& document)
+{
+    const auto record=Object(document["capture_record"]),boundary=Object(document["source_boundary"]);
+    Keys(record,{"kind","schema_version","state_kind","dynamic_checkpoint","certificate","implementation_id",
+        "model_revision","model_epoch","session_attempt","training_outcome","training_reason","run_id","observed_probes",
+        "configuration_sha256","protocol_sha256","parameters_sha256","controls_sha256","neuron_sha256","dataset_sha256",
+        "capacitance_state_sha256","reference_complete","capture_revision","capture_epoch","references","sha256"});
+    Require(record["kind"]==QJsonValue(SnapshotKind) && record["schema_version"]==QJsonValue(1) &&
+        record["state_kind"]==QJsonValue("diagnostic") && record["dynamic_checkpoint"]==QJsonValue(false) &&
+        record["certificate"].isNull() && Signed(record)==record && boundary["sha256"]==record["sha256"] &&
+        record["model_revision"]==document["model_revision"] && record["implementation_id"]==document["implementation_id"],
+        "physical_snapshot_capture_record_scope");
+    for(const auto name:{"model_epoch","observed_probes","capture_epoch"})Integer(record[name],0,std::numeric_limits<int>::max());
+    Integer(record["session_attempt"],1,std::numeric_limits<int>::max());Text(record["training_outcome"]);Text(record["run_id"]);
+    Require(record["training_reason"].isString() && record["capture_revision"].isString() && record["reference_complete"].isBool(),
+        "physical_snapshot_capture_record_types");
+    for(const auto name:{"configuration","protocol","parameters","controls","dataset"})
+        Require(record[QString::fromLatin1(name)+"_sha256"]==QJsonValue(NmsdkTools::CanonicalModelDataSha256(document[name])),
+            "physical_snapshot_capture_record_binding");
+    Require(record["neuron_sha256"]==Object(document["neuron"])["sha256"] &&
+        record["run_id"]==Object(document["configuration"])["run_id"],"physical_snapshot_capture_record_binding");
+    const auto state=document["capacitance_state"];
+    Require(state.isNull() || state.isObject(),"physical_snapshot_capacitance_type");
+    Require(record["capacitance_state_sha256"]==(state.isNull()?QJsonValue(QJsonValue::Null):Object(state)["sha256"]),
+        "physical_snapshot_capacitance_binding");
+    const auto references=record["references"],inputs=Object(document["protocol"])["inputs"];
+    Require(references.isArray() && inputs.isArray() && references.toArray().size()==
+        (record["reference_complete"].toBool()?inputs.toArray().size():0),"physical_snapshot_reference_dimension");
+    QJsonArray amplitudes;int index=0;
+    for(const auto& item:references.toArray()) {
+        const auto r=Object(item);Keys(r,{"id","run_id","trial_id","effective_model_revision","raw_potential","measurement_group_id","semantic_proof_id"});
+        Require(r["id"]==Object(inputs.toArray().at(index++))["id"] && Sha(r["effective_model_revision"]) &&
+            r["raw_potential"].isDouble() && std::isfinite(r["raw_potential"].toDouble()) && r["raw_potential"].toDouble()>0. &&
+            r["measurement_group_id"].isString() && r["semantic_proof_id"].isString(),"physical_snapshot_reference_fields");
+        Text(r["run_id"]);Text(r["trial_id"]);amplitudes.append(r["raw_potential"]);
+    }
+    const auto metadata=Object(Object(document["neuron"])["metadata"]),training=Object(metadata["training"]);
+    Require(metadata["physical_snapshot_schema_version"]==QJsonValue(1) &&
+        training["status"]==QJsonValue("physical_snapshot_unverified") && training["certificate"].isNull() &&
+        training["reason"]==QJsonValue("physical_snapshot_not_training_proof") &&
+        training["capture_revision"]==record["capture_revision"] && training["capture_epoch"]==record["capture_epoch"] &&
+        training["reference_complete"]==record["reference_complete"] && training["captured_per_input"]==QJsonValue(amplitudes),
+        "physical_snapshot_metadata_authority");
+}
 bool DiagnosticKind(const QString& kind)
 {return kind=="timelearner_diagnostic_recognition_state" || kind=="timelearner_diagnostic_threshold_candidate";}
 QJsonObject SourceSolo(const QJsonObject& source,unsigned depth=0)
@@ -177,6 +225,113 @@ QJsonObject ExportNativePhysicalModelData(const QJsonObject& source,UEPtr<UStora
     return Capture(source,solo,*prepared,prepared->sourceSoloRevision,prepared->conversionRecord);
 }
 
+QJsonObject CaptureNativePhysicalModelDataAtBoundary(UNet& owner,const ConfiguredNativeTraining& configuration,
+    const NativeTrainingService& service,const std::vector<InputParameters>& parameters,
+    int version,int calculateMode,int structureMode,const std::string& implementation,
+    const NativeCapacitanceCorrection* capacitance)
+{
+    Require(service.State()==NativeTrainingState::Finished && service.SessionAttempt()>0,
+        "physical_snapshot_requires_closed_training_boundary");
+    Require(!implementation.empty() && (version==1 || version==2) && (calculateMode==0 || calculateMode==1) &&
+        (structureMode==0 || structureMode==1),"physical_snapshot_component_options");
+    const auto encodedConfiguration=EncodeConfiguredNativeTraining(configuration);
+    // Validate the declaration independently of history and preserve every
+    // cold configuration envelope, including composite/terminal policies.
+    DecodeConfiguredNativeTraining(encodedConfiguration);
+    const auto& declaration=configuration.model;
+    auto neuron=owner.GetComponentL<NPulseNeuron>("Neuron",true);
+    auto dataset=owner.GetComponentL<NDatasetMatrix>("DatasetMatrix",true);
+    Require(neuron && dataset,"physical_snapshot_missing_graph");
+    auto generator=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+    Require(bool(generator),"physical_snapshot_missing_generator");
+    const NmsdkTools::ModelBoundarySources ports{{&generator->Output,"burst"}};
+    const auto identity=NmsdkTools::IdentifyModel(neuron,ports);
+    Require(identity["valid"]==QJsonValue(true),"physical_snapshot_invalid_graph");
+    const auto revision=Text(identity["sha256"]);
+    PreparedNativePhysicalModelData actual;actual.storage=owner.GetStorage();
+    actual.neuron=neuron;actual.dataset=dataset;actual.configuration=configuration;
+    actual.parameters=parameters;actual.modelRevision=revision;CheckPhysical(actual);
+    const auto& protocol=service.References()?service.References()->Protocol():service.Plan().protocol;
+    const auto encodedProtocol=EncodeVerificationProtocol(protocol);
+    QJsonArray target;for(double isi:declaration.initialIsi)target.append(isi);
+    Require(protocol.inputs.size()==parameters.size() && protocol.patternHash==
+        NmsdkTools::CanonicalModelDataSha256(target).toStdString() &&
+        protocol.routing==(declaration.branch?ProbeRouting::BranchSoloBurst:ProbeRouting::ClassicBurst) &&
+        protocol.revision==configuration.protocolRevision && protocol.sampleId==configuration.sampleId &&
+        protocol.stimulusProfile==std::optional<StimulusProfile>(configuration.stimulusProfile) &&
+        protocol.minimumAmplitude==configuration.minimumAmplitude && protocol.maximumSampleGap==configuration.maximumSampleGap,
+        "physical_snapshot_protocol_scope");
+    const auto datasetSnapshot=NmsdkTools::ExportDatasetSnapshot(dataset);
+    std::vector<std::string> additional;
+    for(const auto& cls:datasetSnapshot["required_class_names"].toArray())additional.push_back(Text(cls));
+    QJsonValue capacitanceState(QJsonValue::Null);
+    if(capacitance) {
+        const auto state=EncodeNativeCapacitanceState(*capacitance,revision);
+        NativeProbeBindings bindings;bindings.neuron=neuron;bindings.dataset=dataset;
+        ValidateAppliedNativeCapacitanceState(bindings,declaration,state);capacitanceState=state;
+        for(const auto& definition:capacitance->baseline["storage_images"].toArray())
+            additional.push_back(Text(definition.toObject()["name"]));
+    }
+    auto zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
+    Require(zone && std::isfinite(zone->Threshold.GetData()),"physical_snapshot_invalid_threshold");
+    QString ltPath;
+    for(const auto& cache:identity["model"].toObject()["caches"].toArray())
+        if(!cache.toObject()["cached_ltzone"].toString().isEmpty())
+        {ltPath=cache.toObject()["cached_ltzone"].toString();break;}
+    Require(!ltPath.isEmpty(),"physical_snapshot_missing_threshold_path");
+    QJsonArray references,amplitudes;
+    if(service.References())for(const auto& r:service.References()->Inputs()) {
+        Require(std::isfinite(r.rawPotential) && r.rawPotential>0.,"physical_snapshot_invalid_reference");
+        references.append(QJsonObject{{"id",QString::fromStdString(r.id)},{"run_id",QString::fromStdString(r.runId)},
+            {"trial_id",QString::fromStdString(r.trialId)},{"effective_model_revision",QString::fromStdString(r.effectiveModelRevision)},
+            {"raw_potential",r.rawPotential},{"measurement_group_id",QString::fromStdString(r.measurementGroupId)},
+            {"semantic_proof_id",QString::fromStdString(r.semanticProofId)}});
+        amplitudes.append(r.rawPotential);
+    }
+    Require(!service.References() || references.size()==int(parameters.size()),"physical_snapshot_reference_dimension");
+    const QJsonObject metadata{{"implementation_id",QString::fromStdString(implementation)},{"state_kind","diagnostic"},
+        {"physical_snapshot_schema_version",1},
+        {"training",QJsonObject{{"status","physical_snapshot_unverified"},{"certificate",QJsonValue(QJsonValue::Null)},
+            {"target_id",QString::fromStdString(protocol.sampleId)},{"trainer",declaration.branch?"Branch":"Classic"},
+            {"normalization",declaration.normalization==Normalization::SynapseCount?"N0":"N1"},
+            {"target_pattern",target},{"captured_per_input",amplitudes},{"reference_complete",bool(service.References())},
+            {"reason","physical_snapshot_not_training_proof"},{"capture_revision",QString::fromStdString(service.CaptureRevision())},
+            {"capture_epoch",double(service.CaptureEpoch())}}},
+        {"calibration",QJsonObject{{"status","fixed"},{"protocol","fixed-closed-physical-snapshot"},
+            {"ltzone_path",ltPath},{"threshold",zone->Threshold.GetData()}}},
+        {"conversion",QJsonObject{{"mode","none"}}}};
+    const auto archive=NmsdkTools::ExportModelArchive(neuron,metadata,ports,additional);
+    const auto controls=QJsonObject{{"controller_version",version},{"calculate_mode",calculateMode},{"structure_build_mode",structureMode}};
+    const auto encodedParameters=Parameters(parameters);
+    const auto capture=Signed({{"kind",SnapshotKind},{"schema_version",1},{"state_kind","diagnostic"},
+        {"dynamic_checkpoint",false},{"certificate",QJsonValue(QJsonValue::Null)},
+        {"implementation_id",QString::fromStdString(implementation)},{"model_revision",QString::fromStdString(revision)},
+        {"model_epoch",double(service.ModelEpoch())},{"session_attempt",double(service.SessionAttempt())},
+        {"training_outcome",TrainingStatusName(service.Outcome())},{"training_reason",QString::fromStdString(service.Reason())},
+        {"run_id",QString::fromStdString(service.Plan().search.runId)},{"observed_probes",double(service.ObservedPackets().size())},
+        {"configuration_sha256",NmsdkTools::CanonicalModelDataSha256(encodedConfiguration)},
+        {"protocol_sha256",NmsdkTools::CanonicalModelDataSha256(encodedProtocol)},
+        {"parameters_sha256",NmsdkTools::CanonicalModelDataSha256(encodedParameters)},
+        {"controls_sha256",NmsdkTools::CanonicalModelDataSha256(controls)},
+        {"neuron_sha256",archive["sha256"]},{"dataset_sha256",NmsdkTools::CanonicalModelDataSha256(datasetSnapshot)},
+        {"capacitance_state_sha256",capacitanceState.isNull()?QJsonValue(QJsonValue::Null):capacitanceState.toObject()["sha256"]},
+        {"reference_complete",bool(service.References())},{"capture_revision",QString::fromStdString(service.CaptureRevision())},
+        {"capture_epoch",double(service.CaptureEpoch())},{"references",references}});
+    const QJsonObject boundary{{"kind",SnapshotKind},{"schema_version",1},{"state_kind","diagnostic"},
+        {"sha256",capture["sha256"]},{"model_revision",QString::fromStdString(revision)}};
+    Require(NmsdkTools::IdentifyModel(neuron,ports)==identity && NmsdkTools::ExportDatasetSnapshot(dataset)==datasetSnapshot,
+        "physical_snapshot_live_graph_changed");
+    const auto document=Signed({{"kind","timelearner_physical_model_data"},{"schema_version",4},{"data_only",true},
+        {"dynamic_checkpoint",false},{"certificate",QJsonValue(QJsonValue::Null)},
+        {"implementation_id",QString::fromStdString(implementation)},{"source_boundary",boundary},
+        {"configuration",encodedConfiguration},{"configuration_text",QString::fromUtf8(QJsonDocument(encodedConfiguration).toJson(QJsonDocument::Compact))},
+        {"protocol",encodedProtocol},{"controls",controls},{"parameters",encodedParameters},
+        {"model_revision",QString::fromStdString(revision)},{"source_solo_revision",QString::fromStdString(revision)},
+        {"conversion_record",QJsonValue(QJsonValue::Null)},{"dataset",datasetSnapshot},{"neuron",archive},
+        {"capture_record",capture},{"capacitance_state",capacitanceState}});
+    ValidateSnapshot(document);return document;
+}
+
 std::unique_ptr<PreparedNativePhysicalModelData> PrepareNativePhysicalModelData(const QJsonObject& document,
     UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const std::string& implementation)
 {
@@ -207,10 +362,14 @@ std::unique_ptr<PreparedNativePhysicalModelData> PrepareNativePhysicalModelData(
         Require(SameNativeTransition(converted.document,document),"physical_model_native_conversion_mismatch");
         return std::move(converted.prepared);
     }
-    Keys(document,{"kind","schema_version","data_only","dynamic_checkpoint","certificate","implementation_id",
+    const bool snapshot=document["schema_version"]==QJsonValue(4);
+    if(snapshot)Keys(document,{"kind","schema_version","data_only","dynamic_checkpoint","certificate","implementation_id",
+        "source_boundary","configuration","configuration_text","protocol","controls","parameters","model_revision",
+        "source_solo_revision","conversion_record","dataset","neuron","sha256","capture_record","capacitance_state"});
+    else Keys(document,{"kind","schema_version","data_only","dynamic_checkpoint","certificate","implementation_id",
         "source_boundary","configuration","configuration_text","protocol","controls","parameters","model_revision",
         "source_solo_revision","conversion_record","dataset","neuron","sha256"});
-    Require(document["kind"]==QJsonValue("timelearner_physical_model_data") && document["schema_version"]==QJsonValue(1) &&
+    Require(document["kind"]==QJsonValue("timelearner_physical_model_data") && (snapshot || document["schema_version"]==QJsonValue(1)) &&
         document["data_only"]==QJsonValue(true) && document["dynamic_checkpoint"]==QJsonValue(false) && document["certificate"].isNull(),
         "physical_model_data_not_a_certificate_or_checkpoint");
     Require(Sha(document["sha256"]) && Signed(document)==document,"physical_model_document_digest");
@@ -220,17 +379,18 @@ std::unique_ptr<PreparedNativePhysicalModelData> PrepareNativePhysicalModelData(
     Require(Sha(boundary["sha256"]) && Sha(boundary["model_revision"]) && boundary["model_revision"]==document["model_revision"] &&
         Sha(document["source_solo_revision"]),"physical_model_source_identity");
     const auto sourceKind=QString::fromStdString(Text(boundary["kind"]));
-    const bool solo=SoloKind(sourceKind);
-    Require(solo || sourceKind=="timelearner_recognition_state" || DiagnosticKind(sourceKind) ||
-        sourceKind=="timelearner_recognition_threshold_candidate" || sourceKind=="timelearner_calibrated_recognition_state",
+    const bool solo=PhysicalSoloKind(sourceKind);
+    Require(snapshot?sourceKind==QLatin1String(SnapshotKind):(SoloKind(sourceKind) || sourceKind=="timelearner_recognition_state" || DiagnosticKind(sourceKind) ||
+        sourceKind=="timelearner_recognition_threshold_candidate" || sourceKind=="timelearner_calibrated_recognition_state"),
         "physical_model_source_kind");
     const char* expectedState=sourceKind=="timelearner_completed_state"?"learned_solo":
-        sourceKind=="timelearner_stopped_state"?"diagnostic":DiagnosticKind(sourceKind)?"diagnostic_recognition":"recognition";
+        (sourceKind=="timelearner_stopped_state" || snapshot)?"diagnostic":DiagnosticKind(sourceKind)?"diagnostic_recognition":"recognition";
     Require(boundary["state_kind"]==QJsonValue(expectedState),"physical_model_source_state");
     // Terminal schema8 is a supported solo boundary. Its reference carries no
     // proof/checkpoint authority into DATA; recognition source schemas retain
     // their existing bound instead of admitting an unknown recognition8.
-    Require(Integer(boundary["schema_version"],1,solo?8:7)>=1,"physical_model_source_schema");
+    Require(Integer(boundary["schema_version"],1,snapshot?1:solo?8:7)>=1,"physical_model_source_schema");
+    if(snapshot)ValidateSnapshot(document);
     auto result=std::make_unique<PreparedNativePhysicalModelData>();result->storage=storage;
     result->sourceBoundary=boundary;result->configuration=DecodeConfiguredNativeTraining(Object(document["configuration"]));
     result->configurationText=Text(document["configuration_text"]);result->protocol=Object(document["protocol"]);
@@ -267,7 +427,13 @@ std::unique_ptr<PreparedNativePhysicalModelData> PrepareNativePhysicalModelData(
     result->neuron=dynamic_pointer_cast<NPulseNeuron>(NmsdkTools::ImportModelArchive(archive,storage,environment,
         QString::fromStdString(implementation),{{&generator->Output,"burst"}}));
     Require(bool(result->neuron),"physical_model_neuron_class");
-    CheckPhysical(*result);return result;
+    CheckPhysical(*result);
+    if(snapshot && !document["capacitance_state"].isNull()) {
+        result->capacitanceState=Object(document["capacitance_state"]);
+        NativeProbeBindings bindings;bindings.neuron=result->neuron;bindings.dataset=result->dataset;
+        ValidateAppliedNativeCapacitanceState(bindings,result->configuration.model,result->capacitanceState);
+    }
+    return result;
 }
 namespace {
 PhysicalConversion ThresholdPhysicalData(const QJsonObject& source,double threshold,
@@ -307,8 +473,8 @@ PhysicalConversion ConvertPhysicalData(const QJsonObject& source,const NativeRec
 {
     // A single solo DATA source is mandatory: neither already converted DATA
     // nor full history packages are silently reduced or scaled a second time.
-    Require(source["schema_version"]==QJsonValue(1) &&
-        SoloKind(Object(source["source_boundary"])["kind"].toString()),"physical_conversion_requires_solo_data1");
+    Require((source["schema_version"]==QJsonValue(1) || source["schema_version"]==QJsonValue(4)) &&
+        PhysicalSoloKind(Object(source["source_boundary"])["kind"].toString()),"physical_conversion_requires_solo_data1_or4");
     Require(specification.mode!=RecognitionConversionMode::Identity || referenceAmplitudes.empty(),
         "physical_identity_has_unused_references");
     QJsonArray amplitudes;
@@ -332,7 +498,7 @@ PhysicalConversion ConvertPhysicalData(const QJsonObject& source,const NativeRec
     model.configuration.model.allowMutedInputBaseline=false;
     model.modelRevision=Text(converted.identity["sha256"]);
     CheckPhysical(model);
-    auto document=source;document["schema_version"]=2;
+    auto document=source;document.remove("capture_record");document.remove("capacitance_state");document["schema_version"]=2;
     document["source_model_data"]=source;document["conversion_spec"]=EncodeNativeRecognitionSpec(specification);
     document["reference_amplitudes"]=amplitudes;document["conversion_record"]=converted.record;
     document["configuration"]=EncodeConfiguredNativeTraining(model.configuration);
@@ -356,7 +522,7 @@ std::unique_ptr<PreparedNativePhysicalModelData> PrepareNativeFrozenPhysicalMode
 {
     const auto boundary=Object(document["source_boundary"]);
     Require(document["schema_version"]==QJsonValue(2) || document["schema_version"]==QJsonValue(3) ||
-        !SoloKind(boundary["kind"].toString()),
+        !PhysicalSoloKind(boundary["kind"].toString()),
         "physical_model_frozen_requires_explicit_recognition_conversion");
     auto prepared=PrepareNativePhysicalModelData(document,storage,environment,implementation);
     Require(!prepared->configuration.model.allowMutedInputBaseline,

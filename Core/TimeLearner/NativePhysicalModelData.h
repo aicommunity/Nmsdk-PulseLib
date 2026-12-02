@@ -16,7 +16,7 @@ struct PreparedNativePhysicalModelData {
     ConfiguredNativeTraining configuration;
     std::string configurationText,modelRevision,sourceSoloRevision;
     std::vector<InputParameters> parameters;
-    QJsonObject sourceBoundary,protocol;
+    QJsonObject sourceBoundary,protocol,capacitanceState;
     int controllerVersion=2,calculateMode=0,structureBuildMode=1;
     ~PreparedNativePhysicalModelData();
 };
@@ -29,6 +29,16 @@ struct PreparedNativePhysicalModelData {
 QJsonObject ExportNativePhysicalModelData(const QJsonObject& source,
     RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,
     const std::string& implementationId);
+// DATA4: capture the actual closed owner BEFORE history export/replay. The
+// signed capture_record identifies this physical snapshot, never a fictitious
+// completed/stopped full package. References and C0 are DATA only; no service,
+// observations, checkpoint, calibration or training authority is restored.
+// The caller excludes an outstanding native probe. This operation does not
+// Calculate, Reset, rebuild or detach the live graph.
+QJsonObject CaptureNativePhysicalModelDataAtBoundary(RDK::UNet& owner,
+    const ConfiguredNativeTraining& configuration,const NativeTrainingService& service,
+    const std::vector<InputParameters>& parameters,int controllerVersion,int calculateMode,int structureBuildMode,
+    const std::string& implementationId,const NativeCapacitanceCorrection* capacitance=nullptr);
 // Explicit physical DATA transition, retaining its complete compact solo DATA
 // source and conversion specification in schema2. Uses the same native graph
 // conversion as full recognition packages. The source stays immutable and no

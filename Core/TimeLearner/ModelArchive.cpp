@@ -213,7 +213,11 @@ void ValidateMetadata(const QJsonObject& metadata, const QJsonObject& identity)
         const std::set<QString> statuses=diagnostic?
             std::set<QString>{"search_unresolved","budget_exhausted","external_stop","invalid_model","invalid_observation"}:
             std::set<QString>{"exact","quantized","best_effort","search_unresolved","budget_exhausted","external_stop"};
-        if(!statuses.count(status)) Fail("invalid_training_metadata", status);
+        const bool physicalSnapshot=diagnostic && status=="physical_snapshot_unverified" &&
+            metadata["physical_snapshot_schema_version"]==QJsonValue(1);
+        if(!statuses.count(status) && !physicalSnapshot) Fail("invalid_training_metadata", status);
+        if(metadata.contains("physical_snapshot_schema_version") && !physicalSnapshot)
+            Fail("invalid_training_metadata", "physical snapshot cannot claim a training certificate");
         RequiredString(training, "target_id");
         const auto trainer = RequiredString(training, "trainer"), normalization = RequiredString(training, "normalization");
         if((trainer != "Classic" && trainer != "Branch") || (normalization != "N0" && normalization != "N1"))
