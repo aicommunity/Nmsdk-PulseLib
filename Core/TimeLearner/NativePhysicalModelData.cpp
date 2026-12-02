@@ -84,7 +84,7 @@ void ValidateSnapshot(const QJsonObject& document)
     Require(state.isNull() || state.isObject(),"physical_snapshot_capacitance_type");
     Require(record["capacitance_state_sha256"]==(state.isNull()?QJsonValue(QJsonValue::Null):Object(state)["sha256"]),
         "physical_snapshot_capacitance_binding");
-    const auto references=record["references"],inputs=Object(document["protocol"])["inputs"];
+    const QJsonValue references=record.value("references"),inputs=Object(document["protocol"]).value("inputs");
     Require(references.isArray() && inputs.isArray() && references.toArray().size()==
         (record["reference_complete"].toBool()?inputs.toArray().size():0),"physical_snapshot_reference_dimension");
     QJsonArray amplitudes;int index=0;
