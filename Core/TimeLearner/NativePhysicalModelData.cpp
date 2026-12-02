@@ -63,7 +63,7 @@ void ValidateSnapshot(const QJsonObject& document)
 {
     const auto record=Object(document["capture_record"]),boundary=Object(document["source_boundary"]);
     Keys(record,{"kind","schema_version","state_kind","dynamic_checkpoint","certificate","implementation_id",
-        "model_revision","model_epoch","session_attempt","training_outcome","training_reason","run_id","observed_probes",
+        "model_revision","model_epoch","session_attempt","training_outcome","training_reason","run_id","session_run_id","observed_probes",
         "configuration_sha256","protocol_sha256","parameters_sha256","controls_sha256","neuron_sha256","dataset_sha256",
         "capacitance_state_sha256","reference_complete","capture_revision","capture_epoch","references","sha256"});
     Require(record["kind"]==QJsonValue(SnapshotKind) && record["schema_version"]==QJsonValue(1) &&
@@ -72,14 +72,14 @@ void ValidateSnapshot(const QJsonObject& document)
         record["model_revision"]==document["model_revision"] && record["implementation_id"]==document["implementation_id"],
         "physical_snapshot_capture_record_scope");
     for(const auto name:{"model_epoch","observed_probes","capture_epoch"})Integer(record[name],0,std::numeric_limits<int>::max());
-    Integer(record["session_attempt"],1,std::numeric_limits<int>::max());Text(record["training_outcome"]);Text(record["run_id"]);
+    Integer(record["session_attempt"],1,std::numeric_limits<int>::max());Text(record["training_outcome"]);Text(record["run_id"]);Text(record["session_run_id"]);
     Require(record["training_reason"].isString() && record["capture_revision"].isString() && record["reference_complete"].isBool(),
         "physical_snapshot_capture_record_types");
     for(const auto name:{"configuration","protocol","parameters","controls","dataset"})
-        Require(record[QString::fromLatin1(name)+"_sha256"]==QJsonValue(NmsdkTools::CanonicalModelDataSha256(document[name])),
-            "physical_snapshot_capture_record_binding");
-    Require(record["neuron_sha256"]==Object(document["neuron"])["sha256"] &&
-        record["run_id"]==Object(document["configuration"])["run_id"],"physical_snapshot_capture_record_binding");
+        if(record[QString::fromLatin1(name)+"_sha256"]!=QJsonValue(NmsdkTools::CanonicalModelDataSha256(document[name])))
+            throw std::invalid_argument(std::string("physical_snapshot_capture_record_binding:")+name);
+    Require(record["neuron_sha256"]==Object(document["neuron"])["sha256"],"physical_snapshot_capture_record_binding:neuron");
+    Require(record["run_id"]==Object(document["configuration"])["run_id"],"physical_snapshot_capture_record_binding:run_id");
     const auto state=document["capacitance_state"];
     Require(state.isNull() || state.isObject(),"physical_snapshot_capacitance_type");
     Require(record["capacitance_state_sha256"]==(state.isNull()?QJsonValue(QJsonValue::Null):Object(state)["sha256"]),
@@ -308,7 +308,8 @@ QJsonObject CaptureNativePhysicalModelDataAtBoundary(UNet& owner,const Configure
         {"implementation_id",QString::fromStdString(implementation)},{"model_revision",QString::fromStdString(revision)},
         {"model_epoch",double(service.ModelEpoch())},{"session_attempt",double(service.SessionAttempt())},
         {"training_outcome",TrainingStatusName(service.Outcome())},{"training_reason",QString::fromStdString(service.Reason())},
-        {"run_id",QString::fromStdString(service.Plan().search.runId)},{"observed_probes",double(service.ObservedPackets().size())},
+        {"run_id",QString::fromStdString(configuration.runId)},
+        {"session_run_id",QString::fromStdString(service.Plan().search.runId)},{"observed_probes",double(service.ObservedPackets().size())},
         {"configuration_sha256",NmsdkTools::CanonicalModelDataSha256(encodedConfiguration)},
         {"protocol_sha256",NmsdkTools::CanonicalModelDataSha256(encodedProtocol)},
         {"parameters_sha256",NmsdkTools::CanonicalModelDataSha256(encodedParameters)},
