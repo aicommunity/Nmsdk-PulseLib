@@ -231,14 +231,17 @@ static NativeModelBuildResult InspectBuiltModel(UNet* owner,const NativeModelSpe
                 Require(!bankConnected || *bankConnected==connected,"native_model_partially_connected_input_bank");bankConnected=connected;
             }
         }
-        const auto inhibitionPolicy=s.schemaVersion==3?NativeModelEditPolicy(s,r.effective):s.editPolicy;
-        for(const auto& rule:inhibitionPolicy.inhibition)
+        // This read-only check is shared by Solo and frozen Recognition.
+        // Recognition explicitly preserves source inhibition even when its
+        // conversion changes excitation Rs; do not apply a Solo edit here.
+        // Construction/editor validate the actual requested inhibitory values;
+        // import separately verifies the complete archived physical identity.
+        for(const auto& rule:s.editPolicy.inhibition)
         {
             const long long position=static_cast<long long>(attachments.at(rule.inputIndex))+rule.offset;
             Require(position<=s.editPolicy.maximumCableLength,"native_inhibition_attachment_outside_bounds");
             auto synapse=b.neuron->GetComponentL<NPulseSynapseCommon>(Path(s.branch,rule.inputIndex,int(position))+".InhSynapse1",true);
             Require(bool(synapse),"missing_native_inhibitory_attachment");const auto inputs=synapse->Input.GetDataSources();
-            if(s.schemaVersion==3)Require(synapse->Resistance.GetData()==rule.resistance,"native_model_inhibition_resistance_mismatch");
             Require((inputs.size()==1 && inputs.front()==&source->Output) ||
                 (s.allowMutedInputBaseline && inputs.empty()),"native_model_inhibition_binding_mismatch");
         }
