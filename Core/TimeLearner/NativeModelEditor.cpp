@@ -747,16 +747,19 @@ static ResistanceDomainAssessment AssessNativeInputResistanceDomainImpl(NativePr
             auto synapse=preview->GetComponentL<NPulseSynapse>(MembranePath(b.branch,i,requested[i].length)+".ExcSynapse1",true);
             Require(bool(synapse),"unsupported_domain_excitation_bank");controls[synapse.Get()].insert(i);
         }
-        if(scaleInhibitionWithInput)for(const auto& rule:spec.inhibition)
+        std::set<NPulseSynapse*> fixedInhibition;
+        for(const auto& rule:spec.inhibition)
         {
             auto synapse=preview->GetComponentL<NPulseSynapse>(MembranePath(b.branch,rule.inputIndex,
                 requested[rule.inputIndex].length+rule.offset)+".InhSynapse1",true);
-            Require(bool(synapse),"unsupported_domain_inhibition_bank");controls[synapse.Get()].insert(rule.inputIndex);
+            Require(bool(synapse),"unsupported_domain_inhibition_bank");
+            if(NativeInhibitionFollowsInput(rule,scaleInhibitionWithInput))controls[synapse.Get()].insert(rule.inputIndex);
+            else fixedInhibition.insert(synapse.Get());
         }
         for(const auto& [synapse,owners]:controls)
         {
-            result.controls.push_back({synapse->GetLongName(preview.Get()),std::vector<std::size_t>(owners.begin(),owners.end())});
-            if(owners.count(inputIndex) && owners.size()>1)result.lockedBySharedBank=true;
+            result.controls.push_back({synapse->GetLongName(preview.Get()),std::vector<std::size_t>(owners.begin(),owners.end()),fixedInhibition.count(synapse)!=0});
+            if(owners.count(inputIndex) && (owners.size()>1 || fixedInhibition.count(synapse)))result.lockedBySharedBank=true;
         }
         std::sort(result.controls.begin(),result.controls.end(),[](const auto& a,const auto& b){return a.synapsePath<b.synapsePath;});
         const auto calculate=[&] {
@@ -1173,6 +1176,16 @@ NativeCapacitanceEditResult ApplyNativeCapacitanceScale(NativeProbeExecutor& exe
 const char* NativeEditStatusName(NativeEditStatus status)
 {switch(status){case NativeEditStatus::Applied:return "applied";case NativeEditStatus::Rejected:return "rejected";case NativeEditStatus::Failed:return "failed";}return "unknown";}
 
+bool NativeInhibitionFollowsInput(const NativeInhibitoryTarget& rule,bool legacyScale)
+{
+    switch(rule.resistancePolicy)
+    {
+    case NativeInhibitionResistancePolicy::LegacyGlobal:return legacyScale;
+    case NativeInhibitionResistancePolicy::Fixed:return false;
+    case NativeInhibitionResistancePolicy::FollowInputRatio:return true;
+    }
+    throw std::invalid_argument("invalid_native_inhibition_resistance_policy");
+}
 NativeEditSpec MakeNativeEditSpec(Normalization normalization,int maximumLength,const std::vector<InputParameters>& requested,
     bool nextSegment,bool segmentEI,int delta,double alpha,double maximumResistanceRatio,double configuredMinimumResistance,
     bool preserveAllocatedCable)

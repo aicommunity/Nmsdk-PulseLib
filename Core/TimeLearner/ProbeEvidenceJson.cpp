@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <cmath>
 #include <algorithm>
+#include <algorithm>
 #include <stdexcept>
 
 namespace NMSDK::TimeLearner {
@@ -171,6 +172,7 @@ QJsonObject EncodeVerificationProtocol(const VerificationProtocol& p)
 QJsonObject EncodeResistanceDomainAssessment(const ResistanceDomainAssessment& d)
 {
     QJsonArray channels,geometry,controls;
+    const bool fixedConstraint=std::any_of(d.controls.begin(),d.controls.end(),[](const auto& c){return c.fixedResistance;});
     for(const auto& c:d.channels)channels.append(QJsonObject{{"path",Text(c.path)},
         {"variable_coefficient",Number(c.variableCoefficient)},{"fixed_conductance",Number(c.fixedConductance)},
         {"minimum_resistance",Number(c.minimumResistance)}});
@@ -179,7 +181,9 @@ QJsonObject EncodeResistanceDomainAssessment(const ResistanceDomainAssessment& d
     for(const auto& c:d.controls)
     {
         QJsonArray owners;for(auto owner:c.inputIndices)owners.append(Count(owner));
-        controls.append(QJsonObject{{"synapse_path",Text(c.synapsePath)},{"input_indices",owners}});
+        QJsonObject control{{"synapse_path",Text(c.synapsePath)},{"input_indices",owners}};
+        if(fixedConstraint)control["fixed_resistance"]=c.fixedResistance;
+        controls.append(control);
     }
     QJsonValue model(QJsonValue::Null);
     if(!d.previewModelJson.empty())
@@ -228,6 +232,7 @@ QJsonObject EncodeResistanceDomainAssessment(const ResistanceDomainAssessment& d
     }
     else if(d.effectiveCapacitance || !d.capacitanceStateJson.empty() || !d.capacitanceImagesJson.empty())
         throw std::invalid_argument("unversioned_training_domain_capacitance_witness");
+    if(fixedConstraint)result["schema_version"]=4;
     return result;
 }
 QJsonObject EncodeNativeTrainingCapacitanceWitness(const TrainingCapacitanceWitness& witness)

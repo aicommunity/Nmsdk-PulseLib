@@ -70,7 +70,17 @@ QJsonObject EncodeNativeModelSpec(const NativeModelSpec& s)
     for(const auto& p:s.inputs)inputs.append(QJsonObject{{"attachment",p.attachment},{"synapses",p.synapses},
         {"resistance",p.resistance?Numeric(*p.resistance):QJsonValue(QJsonValue::Null)}});
     for(double v:s.initialIsi)isi.append(Numeric(v));for(int v:s.allocatedCableLengths)allocation.append(v);
-    for(const auto& r:s.editPolicy.inhibition)inhibition.append(QJsonObject{{"input_index",Integer(r.inputIndex)},{"offset",r.offset},{"resistance",Numeric(r.resistance)}});
+    for(const auto& r:s.editPolicy.inhibition)
+    {
+        QJsonObject rule{{"input_index",Integer(r.inputIndex)},{"offset",r.offset},{"resistance",Numeric(r.resistance)}};
+        if(s.schemaVersion==3)
+        {
+            const bool fixed=r.resistancePolicy==NativeInhibitionResistancePolicy::Fixed;
+            rule["resistance_policy"]=fixed?"fixed":"follow_input_ratio";
+            rule["input_resistance_ratio"]=fixed?QJsonValue(QJsonValue::Null):Numeric(r.inputResistanceRatio);
+        }
+        inhibition.append(rule);
+    }
     QJsonObject result{{"schema_version",int(s.schemaVersion)},{"branch",s.branch},{"frequency_hz",double(s.frequencyHz)},
         {"neuron_class",QString::fromStdString(s.neuronClass)},{"dataset_class",QString::fromStdString(s.datasetClass)},
         {"generator_class",QString::fromStdString(s.generatorClass)},{"neuron_structure_mode",s.neuronStructureMode},
@@ -80,19 +90,20 @@ QJsonObject EncodeNativeModelSpec(const NativeModelSpec& s)
         {"configured_minimum_resistance",Numeric(s.editPolicy.configuredMinimumResistance)},{"inhibition",inhibition},
         {"scale_inhibition_with_input",s.scaleInhibitionWithInput},{"allow_muted_input_baseline",s.allowMutedInputBaseline}};
     if(s.initialThreshold)result["initial_threshold"]=Numeric(*s.initialThreshold);
+    else if(s.schemaVersion==3)result["initial_threshold"]=QJsonValue(QJsonValue::Null);
     return result;
 }
 NativeModelSpec DecodeNativeModelSpec(const QJsonObject& o)
 {
     const auto version=Int(o["schema_version"]);
-    Require(version==1 || version==2,"unsupported_native_model_spec_schema");
+    Require(version==1 || version==2 || version==3,"unsupported_native_model_spec_schema");
     std::set<QString> keys{"schema_version","branch","frequency_hz","neuron_class","dataset_class","generator_class","neuron_structure_mode",
         "normalization","inputs","initial_isi","allocated_cable_lengths","maximum_cable_length","preserve_allocated_cable",
         "maximum_resistance_ratio","configured_minimum_resistance","inhibition","scale_inhibition_with_input","allow_muted_input_baseline"};
-    if(version==2){keys.insert("initial_threshold");}
+    if(version>=2){keys.insert("initial_threshold");}
     Keys(o,keys);
     NativeModelSpec s;s.schemaVersion=unsigned(version);
-    if(version==2)s.initialThreshold=Number(o["initial_threshold"]);
+    if(version>=2 && !(version==3 && o["initial_threshold"].isNull()))s.initialThreshold=Number(o["initial_threshold"]);
     s.branch=Boolean(o["branch"]);s.frequencyHz=unsigned(Count(o["frequency_hz"],std::numeric_limits<unsigned>::max()));
     s.neuronClass=Text(o["neuron_class"]);s.datasetClass=Text(o["dataset_class"]);s.generatorClass=Text(o["generator_class"]);
     s.neuronStructureMode=Int(o["neuron_structure_mode"]);s.normalization=Norm(o["normalization"]);s.editPolicy.normalization=s.normalization;
@@ -104,7 +115,22 @@ NativeModelSpec DecodeNativeModelSpec(const QJsonObject& o)
     s.editPolicy.maximumCableLength=Int(o["maximum_cable_length"]);s.editPolicy.preserveAllocatedCable=Boolean(o["preserve_allocated_cable"]);
     s.editPolicy.maximumResistanceRatio=Number(o["maximum_resistance_ratio"]);s.editPolicy.configuredMinimumResistance=Number(o["configured_minimum_resistance"]);
     for(const auto& v:Array(o["inhibition"]))
-    {const auto r=Object(v);Keys(r,{"input_index","offset","resistance"});s.editPolicy.inhibition.push_back({Count(r["input_index"]),Int(r["offset"]),Number(r["resistance"])});}
+    {
+        const auto r=Object(v);std::set<QString> fields{"input_index","offset","resistance"};
+        if(version==3){fields.insert("resistance_policy");fields.insert("input_resistance_ratio");}
+        Keys(r,fields);
+        NativeInhibitoryTarget rule{Count(r["input_index"]),Int(r["offset"]),Number(r["resistance"])};
+        if(version==3)
+        {
+            const auto policy=Text(r["resistance_policy"]);
+            Require(policy=="fixed" || policy=="follow_input_ratio","invalid_native_inhibition_resistance_policy");
+            if(policy=="fixed")
+            {Require(r["input_resistance_ratio"].isNull(),"fixed_native_inhibition_has_input_ratio");rule.resistancePolicy=NativeInhibitionResistancePolicy::Fixed;}
+            else
+            {rule.resistancePolicy=NativeInhibitionResistancePolicy::FollowInputRatio;rule.inputResistanceRatio=Number(r["input_resistance_ratio"]);}
+        }
+        s.editPolicy.inhibition.push_back(rule);
+    }
     s.scaleInhibitionWithInput=Boolean(o["scale_inhibition_with_input"]);s.allowMutedInputBaseline=Boolean(o["allow_muted_input_baseline"]);
     ValidateNativeModelSpec(s);return s;
 }

@@ -4153,11 +4153,8 @@ void NNeuronTimeLearner::ValidateNativeModelDeclaration()
   if(NormalizationMode.GetData()!=0 && NormalizationMode.GetData()!=1)
    throw std::invalid_argument("invalid_native_normalization_mode");
   const auto parameters=ReadNativeParameters();
-  auto policy=TimeLearner::MakeNativeEditSpec(
-   NormalizationMode.GetData()==0?TimeLearner::Normalization::SynapseCount:TimeLearner::Normalization::TipResistance,
-   MaxDendriteLength.GetData(),parameters,EnableNextSegmentInhibition.GetData(),EnableSegExcInh.GetData(),
-   SegExcInhDelta.GetData(),SegExcInhAlpha.GetData(),MaxSynapseToMembraneResistanceRatio.GetData(),
-   PreferConfiguredResistanceMinFloor.GetData()?std::max(0.,ConfiguredResistanceMin.GetData()):0.,StructureBuildMode.GetData()==0);
+  auto policy=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,parameters,
+   PreferConfiguredResistanceMinFloor.GetData()?std::max(0.,ConfiguredResistanceMin.GetData()):0.);
   auto declaration=TimeLearner::DescribeNativeLearnerModel(*this,false,policy.normalization,DendriteLength.GetData(),policy);
   TimeLearner::MirrorNativeModel(*this,declaration,parameters,InputPattern.GetData());
   NativeModelDeclaration.emplace(std::move(declaration));

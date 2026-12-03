@@ -6,7 +6,17 @@
 
 namespace NMSDK::TimeLearner {
 struct NativeCapacitanceCorrection;
-struct NativeInhibitoryTarget { std::size_t inputIndex=0;int offset=1;double resistance=0.; };
+enum class NativeInhibitionResistancePolicy { LegacyGlobal, Fixed, FollowInputRatio };
+struct NativeInhibitoryTarget {
+    std::size_t inputIndex=0;
+    int offset=1;
+    double resistance=0.;
+    // Schema1/2 retain the historical model-wide scaling switch. Schema3
+    // declares each dependency; its ratio survives rebasing/import of inputs.
+    NativeInhibitionResistancePolicy resistancePolicy=NativeInhibitionResistancePolicy::LegacyGlobal;
+    double inputResistanceRatio=0.;
+};
+bool NativeInhibitionFollowsInput(const NativeInhibitoryTarget& rule,bool legacyScale);
 struct NativeEditSpec {
     Normalization normalization=Normalization::SynapseCount;
     int maximumCableLength=1;
