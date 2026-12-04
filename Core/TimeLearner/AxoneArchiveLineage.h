@@ -10,7 +10,7 @@ inline std::optional<QString> InvalidAxoneArchiveLineageField(const QJsonObject&
         const auto key=it.key();
         if ((key!="run_id" && key!="source_commit" && key!="training_report_sha256" &&
              key!="source_archive_manifest_sha256" && key!="parent_training_manifest_sha256" &&
-             key!="parent_training_analysis_sha256") || !it.value().isString()) return key;
+             key!="parent_training_analysis_sha256" && key!="source_input_fingerprint_sha256") || !it.value().isString()) return key;
         const auto value=it.value().toString();
         if (key=="run_id") {
             if (value.isEmpty() || value.size()>256) return key;
