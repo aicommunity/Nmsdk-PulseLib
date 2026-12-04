@@ -36,6 +36,7 @@ See file license.txt for more information
 #include <sstream>
 #include "NNeuronTimeLearnerBranch.h"
 #include "TimeLearner/NativeLearnedState.h"
+#include "TimeLearner/NativePhysicalModelData.h"
 #include "TimeLearner/ConfiguredNativeTraining.h"
 #include "NNeuronTimeLearnerAmpReference.h"
 #include "NNeuronTimeLearnerScopedDefaults.h"
@@ -4931,11 +4932,7 @@ void NNeuronTimeLearnerBranch::ValidateNativeModelDeclaration()
   if(NormalizationMode.GetData()!=0 && NormalizationMode.GetData()!=1)
    throw std::invalid_argument("invalid_native_normalization_mode");
   const auto parameters=ReadNativeParameters();
-  auto policy=TimeLearner::MakeNativeEditSpec(
-   NormalizationMode.GetData()==0?TimeLearner::Normalization::SynapseCount:TimeLearner::Normalization::TipResistance,
-   MaxDendriteLength.GetData(),parameters,EnableNextSegmentInhibition.GetData(),EnableSegExcInh.GetData(),
-   SegExcInhDelta.GetData(),SegExcInhAlpha.GetData(),MaxSynapseToMembraneResistanceRatio.GetData(),
-   0.,StructureBuildMode.GetData()==0);
+  auto policy=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,parameters,0.,true);
   auto declaration=TimeLearner::DescribeNativeLearnerModel(*this,true,policy.normalization,DendriteLength.GetData(),policy);
   TimeLearner::MirrorNativeModel(*this,declaration,parameters,InputPattern.GetData());
   NativeModelDeclaration.emplace(std::move(declaration));
@@ -5078,6 +5075,13 @@ QJsonObject NNeuronTimeLearnerBranch::ExportNativeLearnedStateWithCapacitance(co
  ValidateNativeModelDeclaration();
  const auto resolved=TimeLearner::ResolveOwnedNativeCapacitance(NativeProbeModelBindings(),NativeModelDeclaration,NativeLearnedCapacitanceState,capacitance);
  capacitance=resolved?&*resolved:nullptr;
+ if(NativeConfiguredSinks.onPhysicalModelSnapshot) {
+  if(!NativeConfiguredPlan)throw std::logic_error("physical_snapshot_requires_configured_owner");
+  auto configuration=*NativeConfiguredPlan;configuration.model=*NativeModelDeclaration;
+  const auto snapshot=TimeLearner::CaptureNativePhysicalModelDataAtBoundary(*this,configuration,NativeTrainingControl,
+   ReadNativeParameters(),ControllerVersion.GetData(),CalculateMode.GetData(),StructureBuildMode.GetData(),implementationId,capacitance);
+  NativeConfiguredSinks.onPhysicalModelSnapshot(snapshot);
+ }
  if(trainingSummary) {
   auto exported=TimeLearner::ExportNativeLearnedBoundary(*this,*NativeModelDeclaration,NativeTrainingControl,ReadNativeParameters(),
    ControllerVersion.GetData(),CalculateMode.GetData(),StructureBuildMode.GetData(),implementationId,capacitance,onStateReady);
@@ -5357,7 +5361,7 @@ TimeLearner::ResistanceDomainAssessment NNeuronTimeLearnerBranch::AssessNativeRe
   if(capacitance && capacitance->baseline["schema_version"]==QJsonValue(2) &&
    (!NativeModelDeclaration || capacitance->baseline["model_spec"]!=QJsonValue(TimeLearner::EncodeNativeModelSpec(*NativeModelDeclaration))))
    throw std::invalid_argument("capacitance_declaration_mismatch");
-  const auto policy=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,geometry,0.);
+  const auto policy=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,geometry,0.,true);
   if(capacitance)result=TimeLearner::AssessNativeInputResistanceDomain(NativeProbeControl,NativeProbeModelBindings(),DendriteLength.GetData(),
    geometry,policy,inputIndex,NativeModelDeclaration?NativeModelDeclaration->scaleInhibitionWithInput:true,*capacitance,recordTrainingCapacitance);
   else result=TimeLearner::AssessNativeInputResistanceDomain(NativeProbeControl,NativeProbeModelBindings(),DendriteLength.GetData(),
@@ -5432,7 +5436,7 @@ TimeLearner::NativeEditResult NNeuronTimeLearnerBranch::ApplyNativeParametersWit
   if(capacitance && capacitance->baseline["schema_version"]==QJsonValue(2) &&
    (!NativeModelDeclaration || capacitance->baseline["model_spec"]!=QJsonValue(TimeLearner::EncodeNativeModelSpec(*NativeModelDeclaration))))
    throw std::invalid_argument("capacitance_declaration_mismatch");
-  const auto spec=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,requested,0.); // Configured floor is Classic-only.
+  const auto spec=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,requested,0.,true); // Configured floor is Classic-only.
   if(capacitance)result=TimeLearner::ApplyNativeInputParameters(NativeProbeControl,NativeProbeModelBindings(),DendriteLength.GetData(),requested,spec,*capacitance);
   else result=TimeLearner::ApplyNativeInputParameters(NativeProbeControl,NativeProbeModelBindings(),DendriteLength.GetData(),requested,spec);
   if(result.status==TimeLearner::NativeEditStatus::Applied)

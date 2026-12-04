@@ -1,17 +1,44 @@
 #pragma once
 #include "NativeModelBuilder.h"
 #include "NativeTrainingBindings.h"
+#include "../NPulseSynapseCommon.h"
+#include <cmath>
 
 namespace NMSDK::TimeLearner {
 
 template<class Owner> NativeEditSpec NativeOwnerEditSpec(Owner& owner,const std::optional<NativeModelSpec>& declaration,
-    const std::vector<InputParameters>& requested,double configuredFloor)
+    const std::vector<InputParameters>& requested,double configuredFloor,bool branch=false)
 {
+    if(declaration)return NativeModelEditPolicy(*declaration,requested);
+    const auto actual=owner.ReadNativeParameters();
     auto policy=MakeNativeEditSpec(owner.NormalizationMode.GetData()==0?Normalization::SynapseCount:Normalization::TipResistance,
-        owner.MaxDendriteLength.GetData(),requested,owner.EnableNextSegmentInhibition.GetData(),owner.EnableSegExcInh.GetData(),
+        owner.MaxDendriteLength.GetData(),actual,owner.EnableNextSegmentInhibition.GetData(),owner.EnableSegExcInh.GetData(),
         owner.SegExcInhDelta.GetData(),owner.SegExcInhAlpha.GetData(),owner.MaxSynapseToMembraneResistanceRatio.GetData(),
         configuredFloor,owner.StructureBuildMode.GetData()==0);
-    if(declaration)policy=NativeModelEditPolicy(*declaration,requested);
+    if(actual.size()!=requested.size())throw std::invalid_argument("native_edit_declaration_dimension_mismatch");
+    // Capture actual effective ownership once at adoption (including legacy
+    // clipping). A fixed Branch NextSeg cannot inherit the tip-Rs dependency.
+    // When delta==1 MakeNativeEditSpec emits only the winning SegEI rule.
+    auto neuron=owner.template GetComponentL<NPulseNeuron>("Neuron",true);
+    for(auto& rule:policy.inhibition)
+    {
+        const auto i=rule.inputIndex;
+        const auto path="Dendrite"+std::to_string(branch?1:i+1)+"_"+
+            std::to_string(actual.at(i).length+rule.offset)+".InhSynapse1";
+        auto synapse=neuron?neuron->template GetComponentL<NPulseSynapseCommon>(path,true):RDK::UEPtr<NPulseSynapseCommon>{};
+        if(!synapse)throw std::invalid_argument("missing_native_inhibitory_attachment");
+        rule.resistance=synapse->Resistance.GetData();
+        const bool fixed=branch && rule.offset==1 &&
+            !(owner.EnableSegExcInh.GetData() && owner.SegExcInhDelta.GetData()==1);
+        rule.resistancePolicy=fixed?NativeInhibitionResistancePolicy::Fixed:NativeInhibitionResistancePolicy::FollowInputRatio;
+        if(!fixed)
+        {
+            rule.inputResistanceRatio=rule.resistance/actual.at(i).resistance;
+            if(!std::isfinite(rule.inputResistanceRatio) || rule.inputResistanceRatio<=0.)
+                throw std::invalid_argument("invalid_native_inhibition_resistance_policy");
+            rule.resistance=rule.inputResistanceRatio*requested.at(i).resistance;
+        }
+    }
     return policy;
 }
 template<class Owner> void CheckNativeOwnerOverrides(const Owner& owner)

@@ -36,6 +36,7 @@ See file license.txt for more information
 #include <sstream>
 #include "NNeuronTimeLearner.h"
 #include "TimeLearner/NativeLearnedState.h"
+#include "TimeLearner/NativePhysicalModelData.h"
 #include "TimeLearner/ConfiguredNativeTraining.h"
 #include "NNeuronTimeLearnerAmpReference.h"
 #include "NNeuronTimeLearnerScopedDefaults.h"
@@ -2150,30 +2151,56 @@ bool NNeuronTimeLearner::RelinkDendriteSynapsesToDataset(int dendrite_index0)
 {
  if(!Neuron || dendrite_index0 < 0 || dendrite_index0 >= NumInputDendrite)
   return true;
- // Only the distal tip receives the dataset generator. A second drive on segment 1
- // (previous workaround) left long dendrites with two Generator→ExcSynapse links.
  const int tip_seg = DendriteLength[dendrite_index0];
- if(tip_seg > 1)
- {
-  UEPtr<NPulseMembrane> proximal = Neuron->GetComponentL<NPulseMembrane>(
-   MakeLearnerDendriteName(dendrite_index0 + 1, 1), true);
-  if(proximal)
-  {
-   NPulseSynapseCommon *prox_syn = proximal->GetComponentL<NPulseSynapseCommon>(
-    std::string("ExcSynapse1"), true);
-   if(prox_syn)
-  {
-   prox_syn->Input.DetachFrom();
-   prox_syn->DisconnectAllItems();
-  }
-  }
- }
- 
  UEPtr<NPulseMembrane> dendrite = Neuron->GetComponentL<NPulseMembrane>(
   MakeLearnerDendriteName(dendrite_index0 + 1, tip_seg), true);
  if(!dendrite)
   return false;
  const int nsyn = IsParametricNormalization() ? 1 : NumSynapse[dendrite_index0];
+ NPulseGeneratorTransit *generator = GetDatasetGenerator();
+ if(!generator)
+  return false;
+ // Growth retains existing membranes, including every former distal tip.
+ // Detaching segment1 alone leaves the later tips (9,17,...) driven as well.
+ // Inspect the actual children so loaded/allocated parts cannot retain an
+ // obsolete owned stimulus input. Do not disconnect unrelated inputs, the
+ // synapse's outputs/internal links or the generator's other listeners.
+ std::vector<std::string> target_names;
+ for(int k = 1; k <= nsyn; ++k)
+  target_names.push_back(std::string("ExcSynapse") + sntoa(k));
+ std::vector<NameT> membrane_names;
+ Neuron->GetComponentsList(membrane_names);
+ const std::string prefix = std::string("Dendrite") + sntoa(dendrite_index0 + 1) + "_";
+ for(const auto &name : membrane_names)
+ {
+  if(name.compare(0, prefix.size(), prefix) != 0)
+   continue;
+  UEPtr<NPulseMembrane> membrane = Neuron->GetComponentL<NPulseMembrane>(name, true);
+  if(!membrane)
+   continue;
+  std::vector<NameT> synapse_names;
+  membrane->GetComponentsList(synapse_names);
+  for(const auto &synapse_name : synapse_names)
+  {
+   if(synapse_name.compare(0, 10, "ExcSynapse") != 0)
+    continue;
+   const bool target = membrane.Get() == dendrite.Get()
+    && std::find(target_names.begin(), target_names.end(), synapse_name) != target_names.end();
+   if(target)
+    continue;
+   UEPtr<NPulseSynapseCommon> old = membrane->GetComponentL<NPulseSynapseCommon>(synapse_name, true);
+   if(!old)
+    continue;
+   const auto sources = old->Input.GetDataSources();
+   if(sources.size() != 1 || sources.front() != &generator->Output)
+    continue;
+   BreakLink(DatasetGeneratorPath(), "Output", old->GetLongName(this), "Input", -1);
+   old->Input.DetachFrom();
+   // A detached matrix retains its last copied value; it must not become a
+   // constant stimulus if the previous attachment was removed while high.
+   old->Input.Assign(1, 1, 0.);
+  }
+ }
  for(int k = 0; k < nsyn; k++)
  {
   NPulseSynapseCommon *synapse = dendrite->GetComponentL<NPulseSynapseCommon>(
@@ -4152,11 +4179,8 @@ void NNeuronTimeLearner::ValidateNativeModelDeclaration()
   if(NormalizationMode.GetData()!=0 && NormalizationMode.GetData()!=1)
    throw std::invalid_argument("invalid_native_normalization_mode");
   const auto parameters=ReadNativeParameters();
-  auto policy=TimeLearner::MakeNativeEditSpec(
-   NormalizationMode.GetData()==0?TimeLearner::Normalization::SynapseCount:TimeLearner::Normalization::TipResistance,
-   MaxDendriteLength.GetData(),parameters,EnableNextSegmentInhibition.GetData(),EnableSegExcInh.GetData(),
-   SegExcInhDelta.GetData(),SegExcInhAlpha.GetData(),MaxSynapseToMembraneResistanceRatio.GetData(),
-   PreferConfiguredResistanceMinFloor.GetData()?std::max(0.,ConfiguredResistanceMin.GetData()):0.,StructureBuildMode.GetData()==0);
+  auto policy=TimeLearner::NativeOwnerEditSpec(*this,NativeModelDeclaration,parameters,
+   PreferConfiguredResistanceMinFloor.GetData()?std::max(0.,ConfiguredResistanceMin.GetData()):0.);
   auto declaration=TimeLearner::DescribeNativeLearnerModel(*this,false,policy.normalization,DendriteLength.GetData(),policy);
   TimeLearner::MirrorNativeModel(*this,declaration,parameters,InputPattern.GetData());
   NativeModelDeclaration.emplace(std::move(declaration));
@@ -4299,6 +4323,13 @@ QJsonObject NNeuronTimeLearner::ExportNativeLearnedStateWithCapacitance(const st
  ValidateNativeModelDeclaration();
  const auto resolved=TimeLearner::ResolveOwnedNativeCapacitance(NativeProbeModelBindings(),NativeModelDeclaration,NativeLearnedCapacitanceState,capacitance);
  capacitance=resolved?&*resolved:nullptr;
+ if(NativeConfiguredSinks.onPhysicalModelSnapshot) {
+  if(!NativeConfiguredPlan)throw std::logic_error("physical_snapshot_requires_configured_owner");
+  auto configuration=*NativeConfiguredPlan;configuration.model=*NativeModelDeclaration;
+  const auto snapshot=TimeLearner::CaptureNativePhysicalModelDataAtBoundary(*this,configuration,NativeTrainingControl,
+   ReadNativeParameters(),ControllerVersion.GetData(),CalculateMode.GetData(),StructureBuildMode.GetData(),implementationId,capacitance);
+  NativeConfiguredSinks.onPhysicalModelSnapshot(snapshot);
+ }
  if(trainingSummary) {
   auto exported=TimeLearner::ExportNativeLearnedBoundary(*this,*NativeModelDeclaration,NativeTrainingControl,ReadNativeParameters(),
    ControllerVersion.GetData(),CalculateMode.GetData(),StructureBuildMode.GetData(),implementationId,capacitance,onStateReady);

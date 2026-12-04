@@ -13,6 +13,7 @@ struct ResistanceDomainChannel {
 struct ResistanceDomainControl {
     std::string synapsePath;
     std::vector<std::size_t> inputIndices;
+    bool fixedResistance=false;
 };
 // Derived evidence for one candidate geometry and one variable input. Declared
 // search bounds remain separate. No simulator state or owning pointers escape.

@@ -139,8 +139,8 @@ void AssignNativeTarget(NDatasetMatrix& dataset,const MDMatrix<double>& pattern)
 }
 void ValidateNativeModelSpec(const NativeModelSpec& s)
 {
-    Require((s.schemaVersion==1 || s.schemaVersion==2) &&
-        (s.schemaVersion==2)==bool(s.initialThreshold) &&
+    Require((s.schemaVersion==1 || s.schemaVersion==2 || s.schemaVersion==3) &&
+        (s.schemaVersion==3 || (s.schemaVersion==2)==bool(s.initialThreshold)) &&
         (!s.initialThreshold || std::isfinite(*s.initialThreshold)) &&
         s.frequencyHz>0 && !s.neuronClass.empty() && !s.datasetClass.empty() && !s.generatorClass.empty() &&
         !s.inputs.empty() && s.inputs.size()<=std::size_t(std::numeric_limits<int>::max()) &&
@@ -166,7 +166,16 @@ void ValidateNativeModelSpec(const NativeModelSpec& s)
             Require(inserted || (found->second->synapses==p.synapses && found->second->resistance==p.resistance),"incompatible_native_initial_shared_bank");
         }
     }
-    for(const auto& rule:s.editPolicy.inhibition)Require(rule.inputIndex<s.inputs.size() && rule.offset>0 && Positive(rule.resistance),"invalid_native_initial_inhibition");
+    for(const auto& rule:s.editPolicy.inhibition)
+    {
+        Require(rule.inputIndex<s.inputs.size() && rule.offset>0 && Positive(rule.resistance),"invalid_native_initial_inhibition");
+        using Policy=NativeInhibitionResistancePolicy;
+        Require(s.schemaVersion<3?
+            (rule.resistancePolicy==Policy::LegacyGlobal && rule.inputResistanceRatio==0.):
+            ((rule.resistancePolicy==Policy::Fixed && rule.inputResistanceRatio==0.) ||
+             (rule.resistancePolicy==Policy::FollowInputRatio && Positive(rule.inputResistanceRatio))),
+            "invalid_native_inhibition_resistance_policy");
+    }
     Allocation(s);
 }
 static NativeModelBuildResult InspectBuiltModel(UNet* owner,const NativeModelSpec& s,const std::vector<int>& attachments,
@@ -222,6 +231,11 @@ static NativeModelBuildResult InspectBuiltModel(UNet* owner,const NativeModelSpe
                 Require(!bankConnected || *bankConnected==connected,"native_model_partially_connected_input_bank");bankConnected=connected;
             }
         }
+        // This read-only check is shared by Solo and frozen Recognition.
+        // Recognition explicitly preserves source inhibition even when its
+        // conversion changes excitation Rs; do not apply a Solo edit here.
+        // Construction/editor validate the actual requested inhibitory values;
+        // import separately verifies the complete archived physical identity.
         for(const auto& rule:s.editPolicy.inhibition)
         {
             const long long position=static_cast<long long>(attachments.at(rule.inputIndex))+rule.offset;
@@ -494,7 +508,12 @@ NativeModelBuildResult ConstructNativeLearnerModel(UNet& owner,const NativeModel
             }
         }
         std::map<std::string,double> inhib;
-        for(const auto& rule:s.editPolicy.inhibition)
+        NativeProbeBindings initialBindings;initialBindings.neuron=neuron;initialBindings.branch=s.branch;
+        initialBindings.inputCount=int(s.inputs.size());
+        std::vector<int> initialPositions;for(const auto& p:s.inputs)initialPositions.push_back(p.attachment);
+        const auto initialPolicy=s.schemaVersion==3?
+            NativeModelEditPolicy(s,ReadNativeInputParameters(initialBindings,initialPositions)):s.editPolicy;
+        for(const auto& rule:initialPolicy.inhibition)
         {
             const auto path=Path(s.branch,rule.inputIndex,s.inputs[rule.inputIndex].attachment+rule.offset);
             auto [found,inserted]=inhib.emplace(path,rule.resistance);
@@ -548,6 +567,8 @@ NativeModelSpec DescribeNativeLearnerModel(UNet& owner,bool branch,Normalization
     Require(neuron && dataset,"missing_native_model_children");auto generator=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
     Require(bool(generator),"missing_native_model_generator");NativeModelSpec s;s.frequencyHz=owner.GetTimeStep();s.branch=branch;
     s.normalization=normalization;s.editPolicy=policy;s.neuronClass=neuron->GetCompClassName();s.datasetClass=dataset->GetCompClassName();
+    if(std::any_of(policy.inhibition.begin(),policy.inhibition.end(),[](const auto& rule){
+        return rule.resistancePolicy!=NativeInhibitionResistancePolicy::LegacyGlobal;}))s.schemaVersion=3;
     s.generatorClass=generator->GetCompClassName();s.neuronStructureMode=neuron->StructureBuildMode.GetData();
     if(s.neuronStructureMode==2)s.allocatedCableLengths=neuron->NumDendriteMembranePartsVec.GetData();
     else if(s.neuronStructureMode==1)s.allocatedCableLengths.assign(branch?1:attachments.size(),neuron->NumDendriteMembraneParts.GetData());
@@ -565,8 +586,16 @@ NativeEditSpec NativeModelEditPolicy(const NativeModelSpec& declaration,const st
 {
     Require(requested.size()==declaration.inputs.size(),"native_edit_declaration_dimension_mismatch");
     auto policy=declaration.editPolicy;
-    if(declaration.scaleInhibitionWithInput)for(auto& rule:policy.inhibition)
+    for(auto& rule:policy.inhibition)
     {
+        if(rule.resistancePolicy==NativeInhibitionResistancePolicy::Fixed)continue;
+        if(rule.resistancePolicy==NativeInhibitionResistancePolicy::FollowInputRatio)
+        {
+            rule.resistance=rule.inputResistanceRatio*requested.at(rule.inputIndex).resistance;
+            Require(Positive(rule.resistance),"nonfinite_native_inhibition_resistance");continue;
+        }
+        Require(rule.resistancePolicy==NativeInhibitionResistancePolicy::LegacyGlobal,"invalid_native_inhibition_resistance_policy");
+        if(!declaration.scaleInhibitionWithInput)continue;
         const auto baseline=declaration.inputs.at(rule.inputIndex).resistance;
         Require(baseline && Positive(*baseline),"native_inhibition_reference_resistance_missing");
         rule.resistance=rule.resistance/ *baseline*requested.at(rule.inputIndex).resistance;

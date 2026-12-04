@@ -11,6 +11,9 @@ struct ConfiguredNativeEvidenceSinks {
     std::function<void(const NativeProbeResult&)> onObservation;
     std::function<void(const NativeCompositeMeasurementRecord&)> onComposite;
     std::function<void(const NativeCompositeMeasurementRecord&)> beforeCompositeConsume;
+    // Closed actual graph, persisted before allocating/replaying the complete
+    // history package. DATA only; a sink failure aborts export explicitly.
+    std::function<void(const QJsonObject&)> onPhysicalModelSnapshot;
 };
 // Portable cold-run declaration. Runtime callbacks, model hashes, references
 // and certificates are deliberately not configuration or implicit checkpoints.

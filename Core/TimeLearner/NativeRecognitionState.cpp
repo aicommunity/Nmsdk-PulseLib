@@ -241,7 +241,8 @@ NativeRecognitionPhysicalConversion ApplyNativeRecognitionConversion(const QJson
 QJsonObject NativeRecognitionMetadata(const QJsonObject& sourceMetadata,const QJsonObject& source,
     const NativeRecognitionPhysicalConversion& c)
 {
-    const bool diagnostic=source["kind"]==QJsonValue("timelearner_stopped_state");
+    const bool diagnostic=source["kind"]==QJsonValue("timelearner_stopped_state") ||
+        source["kind"]==QJsonValue("timelearner_closed_physical_snapshot");
     auto metadata=sourceMetadata;metadata["state_kind"]=diagnostic?"diagnostic_recognition":"recognition";
     metadata["recognition_schema_version"]=1;
     auto training=Object(metadata["training"]);training["scope"]="source_solo";metadata["training"]=training;

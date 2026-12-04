@@ -21,6 +21,7 @@ struct NativeModelSpec {
     // common scalar allocation; mode 0 uses the graph in the declared image.
     std::vector<int> allocatedCableLengths;
     NativeEditSpec editPolicy;
+    // Applies only to schema1/2 LegacyGlobal rules. Schema3 owns each rule.
     bool scaleInhibitionWithInput=true;
     // Compatibility adoption may retain a Branch's native muted baseline.
     // Actual binding state remains part of the model hash; no implicit relink.
@@ -29,6 +30,8 @@ struct NativeModelSpec {
     // 1 preserves the storage image. It is never reapplied by inspection,
     // Reset, growth, learned-state import or recognition/calibration probes.
     std::optional<double> initialThreshold;
+    // Schema3 adds fixed/follow-input-ratio inhibition. initialThreshold may
+    // remain absent (encoded as null); no threshold is inferred at adoption.
 };
 enum class NativeModelBuildStatus { Constructed,Adopted,Rejected,Failed };
 struct NativeModelBuildResult {
