@@ -19,10 +19,31 @@ struct AxoneArborManagedSequence::Impl {
     std::optional<AxoneManagedPresentation> pending;
     QJsonArray rows,windows;
     QJsonObject interrupted;
-    RDK::UModuleIdentityObservation ownerIdentity,controllerIdentity;
+    RDK::UModuleIdentityObservation ownerIdentity,treeIdentity,controllerIdentity;
     std::vector<std::pair<RDK::UEPtr<NPulseNeuron>,QJsonObject>> unselected;
     std::vector<RDK::UModuleIdentityObservation> unselectedIdentities;
-    void CheckOwner()const{Need(ownerIdentity.IsCurrent(),"arbor_sequence_owner_destroyed_or_replaced");}
+    void CheckOwner()const{
+        Need(ownerIdentity.IsCurrent(),"arbor_sequence_owner_destroyed_or_replaced");
+        Need(treeIdentity.IsCurrent(),"arbor_sequence_tree_destroyed_or_replaced");
+    }
+    QJsonObject RetainedReceiverIdentity(NPulseNeuron* receiver)const{
+        CheckOwner();NmsdkTools::ModelBoundarySources ports;bool found=false;
+        for(const auto& item:bindings.receivers)if(item.receiver.Get()==receiver){
+            found=true;
+            Need(receiver->GetOwner().Get()==bindings.network.Get() &&
+                bindings.network->GetComponentL<NPulseNeuron>(receiver->GetName(),true).Get()==receiver,
+                "arbor_sequence_unselected_receiver_no_longer_owned");
+            for(const auto& path:item.paths){
+                const auto terminal=bindings.tree->GetPortComponent(path.port);
+                Need(terminal && ports.emplace(&terminal->Output,Text(path.id)).second,
+                    "arbor_sequence_unselected_receiver_boundary_changed");
+            }
+        }
+        Need(found,"arbor_sequence_unselected_receiver_not_declared");
+        const auto identity=NmsdkTools::IdentifyModel(receiver,ports);
+        Need(identity["valid"].toBool(),"arbor_sequence_invalid_unselected_receiver_identity");
+        return identity;
+    }
     void CheckController()const{
         CheckOwner();Need(active.controller && controllerIdentity.IsCurrent(),"arbor_sequence_controller_destroyed_or_replaced");
         Need(active.controller->GetOwner().Get()==bindings.network.Get() &&
@@ -33,7 +54,7 @@ struct AxoneArborManagedSequence::Impl {
         CheckOwner();
         for(std::size_t i=0;i<unselected.size();++i){const auto& saved=unselected[i];
             Need(unselectedIdentities[i].IsCurrent(),"arbor_sequence_unselected_receiver_destroyed_or_replaced");
-            Need(NmsdkTools::IdentifyModel(saved.first.Get())==saved.second,"arbor_sequence_unselected_receiver_changed");
+            Need(RetainedReceiverIdentity(saved.first.Get())==saved.second,"arbor_sequence_unselected_receiver_changed");
         }
     }
     void CheckTerminalRevision(const QJsonObject& report)const{
@@ -47,6 +68,7 @@ AxoneArborManagedSequence::AxoneArborManagedSequence(std::string runId,const Axo
         "arbor_sequence_invalid_run_or_count");
     NmsdkTools::InspectAxoneArborBindings(bindings);s.bindings=bindings;s.runId=std::move(runId);s.items=std::move(items);
     s.ownerIdentity=bindings.network->ObserveIdentity();
+    s.treeIdentity=bindings.tree->ObserveIdentity();
     std::set<std::string> selected;
     for(const auto& item:s.items){
         const auto& spec=item.controller;const AxoneArborReceiverBinding* receiver=nullptr;
@@ -73,7 +95,7 @@ void AxoneArborManagedSequence::StartNextReceiver(){
         s.CheckOwner();NmsdkTools::InspectAxoneArborBindings(s.bindings);s.unselected.clear();s.unselectedIdentities.clear();
         const auto& item=s.items[s.ordinal];
         for(const auto& receiver:s.bindings.receivers)if(receiver.id!=item.controller.receiverId){
-            s.unselected.emplace_back(RDK::UEPtr<NPulseNeuron>(receiver.receiver.Get()),NmsdkTools::IdentifyModel(receiver.receiver.Get()));
+            s.unselected.emplace_back(RDK::UEPtr<NPulseNeuron>(receiver.receiver.Get()),s.RetainedReceiverIdentity(receiver.receiver.Get()));
             s.unselectedIdentities.push_back(receiver.receiver->ObserveIdentity());
         }
         auto attached=AttachAxoneArborTrainingController(s.bindings,item.controller);
