@@ -30,3 +30,13 @@ Reset только динамики не снимает эту ошибку и �
 `Tests/Integration/Libraries/Test_PulseLib_LegacyLifecycleReturn.cpp`.
 До выполнения и сверки этих тестов изменение является кандидатом,
 а не принятой runtime-проверкой всего legacy-контроллера.
+
+The first candidate native gate (2026-12-05,20 declared cases) did not pass:
+12 healthy/affected reset cases passed;8 fault/recovery cases failed. An equal
+StructureBuildMode assignment in the fixture could skip the setter, and implicit
+Build/reset could replace a recorded failure. The revised fixture explicitly
+invalidates through SetStructureBuildMode, checks Ready and actual invalid input,
+and declares a1ms delay for its recovery positive control. A lifecycle failure
+remains latched through implicit retries until a complete successful Build; failed
+retries retain the first operation diagnostic. The failed candidate is retained,
+not counted as runtime acceptance. A new exact-source gate is required.

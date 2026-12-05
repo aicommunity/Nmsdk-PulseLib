@@ -14,12 +14,17 @@ namespace NMSDK::TimeLearner {
 // Integration failure codes are topology-specific; keep their predicate at
 // the call site. Base hooks likewise remain qualified in each concrete class.
 struct NativeLearnerLifecycle {
+    template<class Owner>
+    static bool HasLegacyLifecycleFailure(const Owner& owner) {
+        return owner.NativeEditFailure.rfind("legacy_lifecycle_",0)==0;
+    }
     // Lifecycle booleans acknowledge Rdk calls. Semantic failure belongs to
     // the existing typed outcome/diagnostic; no native session is started.
     template<class Owner>
     static bool RecordLegacyLifecycleFailure(Owner& owner,const char* diagnostic) {
-        owner.NativeEditFailure=diagnostic;
-        owner.NativeTrainingControl.FailConfiguration(diagnostic);
+        // A later implicit Build/Reset must retain the first rejected operation.
+        if(!HasLegacyLifecycleFailure(owner))owner.NativeEditFailure=diagnostic;
+        owner.NativeTrainingControl.FailConfiguration(owner.NativeEditFailure);
         owner.IsNeedToTrain.SetDataDirect(false);
         return true;
     }

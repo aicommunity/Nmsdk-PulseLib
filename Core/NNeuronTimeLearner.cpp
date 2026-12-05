@@ -3424,11 +3424,11 @@ void NNeuronTimeLearner::BindLegacyGraphRoles()
 /// Hook before Build
 bool NNeuronTimeLearner::ABeforeBuild(void)
 {
- if(!NativeTrainingEditDepth && NativeTrainingControl.Plan().protocol.schemaVersion==4)
+ if(!TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this) && !NativeTrainingEditDepth && NativeTrainingControl.Plan().protocol.schemaVersion==4)
  {const bool detached=NativeTrainingControl.HasDetachedCompositeBoundary();
   TimeLearner::NativeLearnerLifecycle::InterruptComposite(*this,"learner_build");
   if(!detached)NativeTrainingControl.ResetControl();}
- else if(!NativeTrainingEditDepth && NativeTrainingControl.Plan().protocol.schemaVersion==5)
+ else if(!TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this) && !NativeTrainingEditDepth && NativeTrainingControl.Plan().protocol.schemaVersion==5)
  {const bool detached=NativeTrainingControl.HasDetachedCompositeBoundary();
   TimeLearner::NativeLearnerLifecycle::InterruptComposite(*this,"learner_build");
   if(!detached)NativeTrainingControl.ResetControl();}
@@ -4055,8 +4055,7 @@ bool NNeuronTimeLearner::ABuild(void)
   catch(const std::exception& error){NativeEditFailure=error.what();NativeTrainingControl.FailConfiguration(error.what());}
   return true;
  }
- const bool retry_legacy_lifecycle = NativeEditFailure.rfind("legacy_lifecycle_",0)==0;
- if(retry_legacy_lifecycle)NativeEditFailure.clear();
+ const bool retry_legacy_lifecycle = TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this);
  bool res(true);
  CapApplyPending = true;
  if(StructureBuildMode == 1)
@@ -4069,7 +4068,7 @@ bool NNeuronTimeLearner::ABuild(void)
   }
  }
  TimeLearner::InitializeLegacyReadouts(*this,NativeEditFailure);
- if(!NativeEditFailure.empty())return true;
+ if(!NativeEditFailure.empty() && !TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this))return true;
  if(IsParametricNormalization())
  {
   if(Neuron && !UpdateResistanceBoundsFromMembranes())
@@ -4095,7 +4094,7 @@ bool NNeuronTimeLearner::ABuild(void)
     && FixedLTZThreshold.GetData() >= 0.9
     && Dataset)
   Dataset->StateGeneration = 0;
- if(retry_legacy_lifecycle)NativeTrainingControl.ResetControl();
+ if(retry_legacy_lifecycle){NativeEditFailure.clear();NativeTrainingControl.ResetControl();}
  return true;
 }
 
@@ -4116,6 +4115,7 @@ bool NNeuronTimeLearner::ABeforeReset(void)
 bool NNeuronTimeLearner::AAfterReset(void)
 {
  UNet::AAfterReset();
+ if(TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this))return true;
  if(NativeTrainingOwned || NativeRecognition || ControllerVersion.GetData()==2 ||
     ConfiguredModelInitialized.GetData() || !TimeLearner::LegacyReadoutsReady(*this))return true;
  std::vector<double> dendrites,somas;
