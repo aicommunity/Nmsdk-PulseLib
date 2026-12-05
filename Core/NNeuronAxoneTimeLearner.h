@@ -58,6 +58,7 @@ public:
     TimeLearner::AxoneNativeProbeResult FinishLocalPresentation();
     QJsonObject LocalTrainingReport() const;
     bool IsTrained() const;
+    bool IsPresentationOpen() const;
 
 protected:
     bool ADefault(void) override;

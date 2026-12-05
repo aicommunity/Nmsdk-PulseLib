@@ -29,4 +29,13 @@ struct AxoneArborTrainingControllerResult {
 // identity is still current; otherwise recoveryRequired forbids further runs.
 RDK_LIB_TYPE AxoneArborTrainingControllerResult AttachAxoneArborTrainingController(
     const AxoneArborBindings&,const AxoneArborTrainingControllerSpec&);
+struct AxoneArborTrainingDetachmentResult {
+    bool detached=false,retainedPhysicsVerified=false,recoveryRequired=false;
+    QJsonObject report;
+};
+// Closed presentation only. Cancel and remove exactly this controller; verify
+// every retained parameter, connection, object lifetime and the physical clock.
+// An open presentation is rejected without truncating it or releasing leases.
+RDK_LIB_TYPE AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingController(
+    const AxoneArborBindings&,NNeuronAxoneTimeLearner&);
 }

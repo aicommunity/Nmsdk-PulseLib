@@ -604,4 +604,8 @@ QJsonObject NNeuronAxoneTimeLearner::LocalTrainingReport()const{Need(bool(implem
 bool NNeuronAxoneTimeLearner::IsTrained()const{
     if(implementation->local)return implementation->local->IsTrained();return implementation->managed && implementation->managed->IsTrained();
 }
+bool NNeuronAxoneTimeLearner::IsPresentationOpen()const{
+    const auto& s=*implementation;
+    return s.phase=="Observing" || (s.managed && s.managed->Running()) || (s.local && s.local->Running());
+}
 }

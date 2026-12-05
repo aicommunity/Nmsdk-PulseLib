@@ -145,4 +145,32 @@ AxoneArborTrainingControllerResult AttachAxoneArborTrainingController(
     }
     report["physical_rollback_verified"]=result.physicalRollbackVerified;report["recovery_required"]=result.recoveryRequired;return result;
 }
+AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingController(
+    const AxoneArborBindings& b,NNeuronAxoneTimeLearner& controller){
+    AxoneArborTrainingDetachmentResult result;auto& report=result.report;bool removing=false;
+    report={{"kind","axone_arbor_training_controller_detachment"},{"schema_version",1},
+        {"detached",false},{"root_reset_performed",false},{"clock_advanced",false},{"old_certificates_reused",false}};
+    try{
+        Need(b.network && controller.GetOwner()==b.network &&
+            b.network->GetComponentL<NNeuronAxoneTimeLearner>(controller.GetName(),true).Get()==&controller,
+            "arbor_training_detach_foreign_controller");
+        Need(!controller.IsPresentationOpen(),"arbor_training_detach_open_presentation");
+        const auto token=controller.ObserveIdentity();const auto name=controller.GetName();
+        const auto before=WithoutController(NmsdkTools::IdentifyModel(b.network.Get()),name);
+        const auto time=b.network->GetEnvironment()->GetTime().GetTime();std::vector<Watched> retained;
+        for(int i=0;i<b.network->GetNumComponents();++i){auto node=b.network->GetComponentByIndex(i);
+            if(node.Get()!=&controller)Watch(node.Get(),retained);}
+        controller.CancelSession("closed_arbor_training_detachment");
+        Need(token.IsCurrent() && controller.GetOwner()==b.network,"arbor_training_detach_identity_changed");
+        removing=true;b.network->DelComponent(name,true);result.detached=true;
+        const auto after=NmsdkTools::IdentifyModel(b.network.Get());
+        Need(after["valid"].toBool() && after["model"].toObject()==before &&
+            b.network->GetEnvironment()->GetTime().GetTime()==time,"arbor_training_detach_changed_retained_physics");
+        for(const auto& item:retained)Need(item.identity.IsCurrent() && item.lifecycle.IsCurrent(),
+            "arbor_training_detach_reinitialized_retained_object");
+        result.retainedPhysicsVerified=true;
+    }catch(const std::exception& error){report["reason"]=error.what();result.recoveryRequired=removing;}
+    report["detached"]=result.detached;report["retained_physics_verified"]=result.retainedPhysicsVerified;
+    report["recovery_required"]=result.recoveryRequired;return result;
+}
 }
