@@ -129,7 +129,7 @@ struct AxoneLocalTraining::Impl {
             Need(item.receiver->GetOwner().Get()==physical.network.Get() &&
                 physical.network->GetComponentL<NPulseNeuron>(item.receiver->GetName(),true).Get()==item.receiver.Get(),
                 "axone_local_retained_receiver_no_longer_owned");
-            Need(item.observer->Read(item.receiver,item.ports,full)==item.revision,
+            Need(item.observer->Read(item.receiver.Get(),item.ports,full)==item.revision,
                 "axone_local_retained_receiver_changed");
         }
         if(currentLifetimes){
@@ -278,7 +278,7 @@ AxoneLocalTraining::AxoneLocalTraining(std::string runId,const AxoneNativeProbeB
                 "axone_local_invalid_retained_receiver_boundary");
         }
         item.observer=std::make_unique<NmsdkTools::ModelRevisionObserver>();
-        item.revision=item.observer->Read(item.receiver,item.ports,true);
+        item.revision=item.observer->Read(item.receiver.Get(),item.ports,true);
         Need(!item.revision.isEmpty() && item.revision==snapshot["receiver_sha256"].toString(),
             "axone_local_invalid_retained_receiver_identity");
         Watch(UEPtr<UContainer>(other.receiver.Get()),s.Frequency(),s.watched);
