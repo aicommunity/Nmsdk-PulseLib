@@ -81,7 +81,8 @@ struct AxoneArborLocalSequence::Impl {
         std::set<std::string> helpers(temporaryNames.begin(),temporaryNames.end());
         if(active.controller)helpers.insert(active.controller->GetName());
         const auto isHelper=[&](const QString& path){for(const auto& name:helpers){const auto prefix=Text("$."+name);
-            if(path==prefix||path.startsWith(prefix+"."))return true;}return false;};
+            // ModelIdentity uses '.' for children and ':' before a property.
+            if(path==prefix||path.startsWith(prefix+".")||path.startsWith(prefix+":"))return true;}return false;};
         QJsonArray retainedBindings;for(const auto& value:whole["bindings"].toArray()){
             const auto binding=value.toObject();if(isHelper(binding["target"].toString()))continue;
             Need(!isHelper(binding["source"].toString()),"arbor_local_sequence_temporary_output_drives_original_physics");retainedBindings.append(binding);
