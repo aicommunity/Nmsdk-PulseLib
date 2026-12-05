@@ -11,6 +11,11 @@ struct AxoneLocalFeedbackBindings {
     // One delivered signal per terminal. Routes may share the same physical
     // delay component; every route reads the SAME teacher/receiver output.
     std::vector<RDK::UEPtr<NAxoneDelay>> routes;
+    // Every other actual receiver on the same source/tree, explicitly bound.
+    // They are calculated with the selected receiver, never used to select a
+    // local update, and must retain their exact parameters, links and lives.
+    // An empty list preserves the original single-recipient root inventory.
+    std::vector<AxoneNativeProbeBindings> retainedReceivers;
 };
 struct AxoneLocalSample {
     AxoneNativeSample physical;

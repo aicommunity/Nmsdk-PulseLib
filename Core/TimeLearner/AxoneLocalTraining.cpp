@@ -47,6 +47,14 @@ struct AxoneLocalTraining::Impl {
     mutable std::vector<std::unique_ptr<NmsdkTools::ModelRevisionObserver>> routeObservers;
     mutable NmsdkTools::ModelRevisionObserver teacherObserver;
     mutable QString teacherRawRevision,teacherNormalizedRevision;
+    struct RetainedReceiver {
+        UEPtr<NPulseNeuron> receiver;
+        UModuleIdentityObservation identity;
+        NmsdkTools::ModelBoundarySources ports;
+        std::unique_ptr<NmsdkTools::ModelRevisionObserver> observer;
+        QString revision;
+    };
+    std::vector<RetainedReceiver> retainedReceivers;
     mutable std::size_t fullAuxiliaryReads=0,teacherNormalizations=0;
     QJsonArray eventJournal,trialJournal,editJournal;
     std::vector<ReferenceEvidence> initialEvidence;
@@ -116,6 +124,14 @@ struct AxoneLocalTraining::Impl {
         Need(teacher->Frequency.GetData()==expected,"axone_local_teacher_one_shot_control_changed");
     }
     void AuxCheck(bool currentLifetimes,bool full=false)const{
+        for(const auto& item:retainedReceivers){
+            Need(item.identity.IsCurrent(),"axone_local_retained_receiver_destroyed_or_replaced");
+            Need(item.receiver->GetOwner().Get()==physical.network.Get() &&
+                physical.network->GetComponentL<NPulseNeuron>(item.receiver->GetName(),true).Get()==item.receiver.Get(),
+                "axone_local_retained_receiver_no_longer_owned");
+            Need(item.observer->Read(item.receiver,item.ports,full)==item.revision,
+                "axone_local_retained_receiver_changed");
+        }
         if(currentLifetimes){
             for(std::size_t i=0;i<watched.size();++i){Need(lifetimes[i].IsAlive() && (watched[i]==teacher || lifetimes[i].IsCurrent()),
                     "axone_local_feedback_lifecycle_changed");
@@ -246,7 +262,31 @@ AxoneLocalTraining::AxoneLocalTraining(std::string runId,const AxoneNativeProbeB
     for(const auto& route:feedback.routes)Need(!privateDelays.count(route.Get()),"axone_local_feedback_aliases_editable_delay");
     for(auto* node:{static_cast<UContainer*>(physical.dataset.Get()),static_cast<UContainer*>(physical.tree.Get()),static_cast<UContainer*>(physical.receiver.Get())})
         extra.insert(node);
+    Need(feedback.retainedReceivers.size()<=15,"axone_local_retained_receiver_count");
+    for(const auto& other:feedback.retainedReceivers){
+        Need(other.network.Get()==physical.network.Get() && other.dataset.Get()==physical.dataset.Get() &&
+            other.tree.Get()==physical.tree.Get() && other.receiver && other.receiver->GetOwner().Get()==physical.network.Get() &&
+            extra.insert(other.receiver.Get()).second && other.paths.size()>=2 && other.paths.size()<=16,
+            "axone_local_invalid_retained_receiver_scope");
+        const auto snapshot=InspectAxoneNativeModel(other);
+        Impl::RetainedReceiver item;item.receiver=other.receiver.Get();item.identity=other.receiver->ObserveIdentity();
+        std::set<std::string> ids;
+        for(const auto& path:other.paths){
+            auto terminal=physical.tree->GetPortComponent(path.port);
+            Need(terminal && !path.id.empty() && ids.insert(path.id).second &&
+                item.ports.emplace(&terminal->Output,Text(path.id)).second,
+                "axone_local_invalid_retained_receiver_boundary");
+        }
+        item.observer=std::make_unique<NmsdkTools::ModelRevisionObserver>();
+        item.revision=item.observer->Read(item.receiver,item.ports,true);
+        Need(!item.revision.isEmpty() && item.revision==snapshot["receiver_sha256"].toString(),
+            "axone_local_invalid_retained_receiver_identity");
+        Watch(UEPtr<UContainer>(other.receiver.Get()),s.Frequency(),s.watched);
+        s.retainedReceivers.push_back(std::move(item));
+    }
     Need(order.size()==extra.size()+1,"axone_local_undeclared_network_root");
+    for(int i=0;i<physical.network->GetNumComponents()-1;++i)
+        Need(extra.count(physical.network->GetComponentByIndex(i).Get())==1,"axone_local_undeclared_network_participant");
     const auto ticks=s.CurrentTicks();for(unsigned value:ticks)s.latentTicks.push_back(value);
     for(const auto& node:s.watched)s.lifetimes.push_back(node->ObserveLifecycle());
     s.expectedAux=s.Auxiliary();
@@ -351,6 +391,8 @@ QJsonObject AxoneLocalTraining::Report()const{
         {"normalization","frozen_receiving_banks"},{"rule_input_policy","actual_terminal_and_delivered_feedback_edges_only"},
         {"trace_reset_policy","fresh_traces_per_reset_presentation_fractional_delay_retained"},
         {"classification_evaluated",false},{"portable_training_proof",false},{"verification_protocol",EncodeVerificationProtocol(s.config.protocol)}};
+    result["retained_receiver_count"]=int(s.retainedReceivers.size());
+    result["retained_receivers_checked_every_sample"]=true;
     std::size_t routeFull=0,routeHits=0;for(const auto& observer:s.routeObservers){routeFull+=observer->FullReads();routeHits+=observer->CacheHits();}
     result["feedback_identity_checks"]=QJsonObject{{"mode",s.config.feedbackRevisionObservers?"revision_observers":"full_reference"},
         {"every_sample_checked",true},{"forced_full_boundary_checks",true},
