@@ -51,7 +51,7 @@ struct AxoneArborLocalSequence::Impl {
                 "arbor_local_sequence_temporary_object_replaced");
     }
     template<class T> UEPtr<T> Add(const std::string& image,const std::string& name){
-        UEPtr<UContainer> raw=bindings.network->GetStorage()->TakeObject(image);auto node=dynamic_pointer_cast<T>(raw);
+        auto raw=dynamic_pointer_cast<UContainer>(bindings.network->GetStorage()->TakeObject(image));auto node=dynamic_pointer_cast<T>(raw);
         try{
             Need(bool(node),"arbor_local_sequence_auxiliary_image_type");node->Name=name;
             node->SetEnvironment(bindings.network->GetEnvironment());node->UnInit();node->SetGlobalTimeStep(bindings.network->GetTimeStep());
