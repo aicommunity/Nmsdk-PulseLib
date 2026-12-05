@@ -4768,6 +4768,8 @@ bool NNeuronTimeLearnerBranch::ABuild(void)
   catch(const std::exception& error){NativeEditFailure=error.what();NativeTrainingControl.FailConfiguration(error.what());}
   return true;
  }
+ const bool retry_legacy_lifecycle = NativeEditFailure.rfind("legacy_lifecycle_",0)==0;
+ if(retry_legacy_lifecycle)NativeEditFailure.clear();
  bool res(true);
  CapApplyPending = true;
  if(StructureBuildMode == 1)
@@ -4776,7 +4778,8 @@ bool NNeuronTimeLearnerBranch::ABuild(void)
   if(!res)
   {
    AppendTrainingIterationAudit(DendriteLength.GetData(), "build_structure_failed");
-   return false;
+   TrainingPhase.SetDataDirect(kPhaseFailed);
+   return TimeLearner::NativeLearnerLifecycle::RecordLegacyLifecycleFailure(*this,"legacy_lifecycle_build_structure_failed");
   }
  }
  TimeLearner::InitializeLegacyReadouts(*this,NativeEditFailure);
@@ -4786,7 +4789,8 @@ bool NNeuronTimeLearnerBranch::ABuild(void)
   if(Neuron && !UpdateResistanceBoundsFromMembranes())
   {
    AppendTrainingIterationAudit(DendriteLength.GetData(), "build_bounds_failed");
-   return false;
+   TrainingPhase.SetDataDirect(kPhaseFailed);
+   return TimeLearner::NativeLearnerLifecycle::RecordLegacyLifecycleFailure(*this,"legacy_lifecycle_build_bounds_failed");
   }
  }
  else
@@ -4806,6 +4810,7 @@ bool NNeuronTimeLearnerBranch::ABuild(void)
     && Dataset)
   Dataset->StateGeneration = 0;
  AppendTrainingIterationAudit(DendriteLength.GetData(), "build_complete");
+ if(retry_legacy_lifecycle)NativeTrainingControl.ResetControl();
  return true;
 }
 
@@ -5502,6 +5507,8 @@ bool NNeuronTimeLearnerBranch::AReset(void)
   TrainingPhase.SetDataDirect(kPhaseSync);
   return true;
  }
+ // A dynamics-only Reset cannot repair a rejected graph; retry through Build.
+ if(NativeEditFailure.rfind("legacy_lifecycle_",0)==0)return true;
  ResyncAfterNormalizationCount.SetDataDirect(0);
  CapApplyPending = true;
  ApplyLoadedAnchorProperties();
@@ -5539,7 +5546,10 @@ bool NNeuronTimeLearnerBranch::AReset(void)
  {
   ResetToUntrainedState.SetDataDirect(false);
   if(!ResetToUntrained())
-   return false;
+  {
+   TrainingPhase.SetDataDirect(kPhaseFailed);
+   return TimeLearner::NativeLearnerLifecycle::RecordLegacyLifecycleFailure(*this,"legacy_lifecycle_reset_untrained_failed");
+  }
  }
  else
  {
@@ -5559,7 +5569,10 @@ bool NNeuronTimeLearnerBranch::AReset(void)
  {
   Dataset->Reset();
   if(!SyncInputPatternToDataset())
-   return false;
+  {
+   TrainingPhase.SetDataDirect(kPhaseFailed);
+   return TimeLearner::NativeLearnerLifecycle::RecordLegacyLifecycleFailure(*this,"legacy_lifecycle_reset_dataset_failed");
+  }
  }
  
  NPulseGeneratorTransit *gen = GetDatasetGenerator();
