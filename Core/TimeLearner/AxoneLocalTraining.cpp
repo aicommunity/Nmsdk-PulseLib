@@ -124,6 +124,7 @@ struct AxoneLocalTraining::Impl {
         Need(teacher->Frequency.GetData()==expected,"axone_local_teacher_one_shot_control_changed");
     }
     void AuxCheck(bool currentLifetimes,bool full=false)const{
+        if(feedback.cohort)feedback.cohort->Check(physical,feedback);
         for(const auto& item:retainedReceivers){
             Need(item.identity.IsCurrent(),"axone_local_retained_receiver_destroyed_or_replaced");
             Need(item.receiver->GetOwner().Get()==physical.network.Get() &&
@@ -284,9 +285,12 @@ AxoneLocalTraining::AxoneLocalTraining(std::string runId,const AxoneNativeProbeB
         Watch(UEPtr<UContainer>(other.receiver.Get()),s.Frequency(),s.watched);
         s.retainedReceivers.push_back(std::move(item));
     }
-    Need(order.size()==extra.size()+1,"axone_local_undeclared_network_root");
-    for(int i=0;i<physical.network->GetNumComponents()-1;++i)
-        Need(extra.count(physical.network->GetComponentByIndex(i).Get())==1,"axone_local_undeclared_network_participant");
+    if(feedback.cohort)feedback.cohort->Check(physical,feedback);
+    else{
+        Need(order.size()==extra.size()+1,"axone_local_undeclared_network_root");
+        for(int i=0;i<physical.network->GetNumComponents()-1;++i)
+            Need(extra.count(physical.network->GetComponentByIndex(i).Get())==1,"axone_local_undeclared_network_participant");
+    }
     const auto ticks=s.CurrentTicks();for(unsigned value:ticks)s.latentTicks.push_back(value);
     for(const auto& node:s.watched)s.lifetimes.push_back(node->ObserveLifecycle());
     s.expectedAux=s.Auxiliary();
@@ -392,6 +396,7 @@ QJsonObject AxoneLocalTraining::Report()const{
         {"trace_reset_policy","fresh_traces_per_reset_presentation_fractional_delay_retained"},
         {"classification_evaluated",false},{"portable_training_proof",false},{"verification_protocol",EncodeVerificationProtocol(s.config.protocol)}};
     result["retained_receiver_count"]=int(s.retainedReceivers.size());
+    result["physical_feedback_cohort_admission_used"]=bool(s.feedback.cohort);
     result["retained_receivers_checked_every_sample"]=true;
     std::size_t routeFull=0,routeHits=0;for(const auto& observer:s.routeObservers){routeFull+=observer->FullReads();routeHits+=observer->CacheHits();}
     result["feedback_identity_checks"]=QJsonObject{{"mode",s.config.feedbackRevisionObservers?"revision_observers":"full_reference"},

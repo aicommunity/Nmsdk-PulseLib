@@ -562,7 +562,8 @@ void NNeuronAxoneTimeLearner::BeginLocalTraining(const std::string& runId,const 
     try{
         Need(configuration.maximumPresentations==unsigned(MaximumPresentations.GetData()) &&
             configuration.maximumDelayTicks==unsigned(std::floor(MaximumInternodeDelay.GetData()*s.frequency)),"local_limits_must_match_component_configuration");
-        Need(s.network->GetNumComponents()>0 && s.network->GetComponentByIndex(s.network->GetNumComponents()-1).Get()==this,
+        if(feedback.cohort)feedback.cohort->CheckController(this);
+        else Need(s.network->GetNumComponents()>0 && s.network->GetComponentByIndex(s.network->GetNumComponents()-1).Get()==this,
             "local_controller_must_observe_after_all_feedback_routes");
         auto dataset=dynamic_pointer_cast<NDatasetMatrix>(s.sourceDriver);
         Need(dataset && dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true).Get()==s.source.Get(),"local_training_requires_declared_dataset_generator");

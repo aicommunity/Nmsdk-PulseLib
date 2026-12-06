@@ -182,15 +182,21 @@ AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingController(
     report["recovery_required"]=result.recoveryRequired;return result;
 }
 
+#include "AxoneArborFeedbackCohort.inc"
+
 struct AxoneArborTrainingCohort::Impl {
     std::string runId,phase="Idle",reason;
     AxoneArborBindings bindings;std::vector<AxoneArborTrainingControllerSpec> specs;
+    std::vector<AxoneArborTrainingFeedbackSpec> feedbackSpecs;
+    std::shared_ptr<AxoneFeedbackCohortState> feedbackRoster=std::make_shared<AxoneFeedbackCohortState>();
+    struct Helper {UEPtr<UContainer> node;UModuleIdentityObservation identity;std::string name,originPath;UIPropertyOutput* origin=nullptr;};
+    std::vector<Helper> helpers;
     std::vector<AxoneArborTrainingControllerResult> controllers;
     std::vector<UModuleIdentityObservation> controllerIdentities;
     UModuleIdentityObservation ownerIdentity;
     unsigned frequency=0;
     std::vector<NameT> expectedOrder;
-    QJsonArray attachments,detachments,sessions;
+    QJsonArray attachments,detachments,sessions,helperAttachments;
     bool recovery=false,attachmentRollbackVerified=false;
     void Check()const{
         Need(ownerIdentity.IsCurrent(),"arbor_cohort_owner_destroyed_or_replaced");
@@ -206,6 +212,11 @@ struct AxoneArborTrainingCohort::Impl {
                 bindings.network->GetComponentL<NNeuronAxoneTimeLearner>(specs[i].controllerName,true)==node,
                 "arbor_cohort_controller_no_longer_owned");
         }
+        for(const auto& helper:helpers){
+            Need(helper.identity.IsCurrent(),"arbor_cohort_helper_destroyed_or_replaced");
+            Need(helper.node->GetOwner()==bindings.network&&bindings.network->GetComponentL<UContainer>(helper.name,true)==helper.node,
+                "arbor_cohort_helper_no_longer_owned");}
+        if(feedbackRoster->valid)feedbackRoster->Check();
     }
     QJsonObject PhysicalModel()const{
         Check();auto full=NmsdkTools::IdentifyModel(bindings.network.Get());
@@ -214,7 +225,61 @@ struct AxoneArborTrainingCohort::Impl {
             const auto model=WithoutController(full,item.controller->GetName());
             full=QJsonObject{{"valid",true},{"model",model}};
         }
-        return full["model"].toObject();
+        auto model=full["model"].toObject();if(helpers.empty())return model;
+        const auto inside=[&](const QString& path){for(const auto& helper:helpers){const auto prefix=QString::fromStdString("$."+helper.name);
+            if(path==prefix||path.startsWith(prefix+".")||path.startsWith(prefix+":"))return true;}return false;};
+        QJsonArray nodes,caches,bindingsKept;std::set<std::string> roots;
+        for(const auto& item:model["nodes"].toArray()){auto node=item.toObject();const auto path=node["path"].toString();
+            if(inside(path)){for(const auto& helper:helpers)if(path==QString::fromStdString("$."+helper.name))roots.insert(helper.name);continue;}
+            if(path=="$"){QJsonArray order;for(const auto& child:node["child_order"].toArray())if(!inside("$."+child.toString()))order.append(child);node["child_order"]=order;}
+            nodes.append(node);}
+        Need(roots.size()==helpers.size(),"arbor_cohort_helper_projection_inventory");
+        for(const auto& item:model["caches"].toArray())if(!inside(item.toObject()["path"].toString()))caches.append(item);
+        for(const auto& item:model["bindings"].toArray()){const auto binding=item.toObject();
+            if(inside(binding["target"].toString()))continue;
+            Need(!inside(binding["source"].toString()),"arbor_cohort_helper_drives_original_physics");bindingsKept.append(binding);}
+        model["nodes"]=nodes;model["caches"]=caches;model["bindings"]=bindingsKept;return model;
+    }
+    template<class T>UEPtr<T> AddHelper(const char* image,const std::string& name,const std::string& originPath={},UIPropertyOutput* origin=nullptr){
+        auto raw=dynamic_pointer_cast<UContainer>(bindings.network->GetStorage()->TakeObject(image));auto node=dynamic_pointer_cast<T>(raw);
+        try{
+            Need(bool(node),"arbor_cohort_helper_image_type");node->Name=name;node->SetEnvironment(bindings.network->GetEnvironment());
+            node->UnInit();node->SetGlobalTimeStep(frequency);const auto id=bindings.network->AddComponent(raw);
+            if(node->GetOwner()==bindings.network){helpers.push_back({raw,node->ObserveIdentity(),name,originPath,origin});expectedOrder.push_back(name);}
+            Need(id!=ForbiddenId&&node->GetOwner()==bindings.network,"arbor_cohort_helper_attach_failed");Check();return node;
+        }catch(...){if(raw&&!raw->GetOwner())bindings.network->GetStorage()->ReturnObject(raw);throw;}
+    }
+    void AddFeedback(const AxoneArborTrainingFeedbackSpec& spec){
+        std::size_t index=0;while(index<specs.size()&&specs[index].receiverId!=spec.receiverId)++index;
+        Need(index<controllers.size(),"arbor_cohort_feedback_controller_missing");
+        auto row=std::make_unique<AxoneFeedbackCohortState::Row>(controllers[index].probeBindings);row->spec=spec;row->controller=controllers[index].controller.Get();
+        auto* current=row.get();feedbackRoster->rows.push_back(std::move(row));auto originPath=current->physical.receiver->GetName();
+        current->origin=&current->physical.receiver->Output;
+        if(spec.mode==AxoneLocalFeedbackMode::PhysicalTeacher){
+            auto teacher=AddHelper<NDatasetMatrix>("NDatasetMatrix",spec.auxiliaryPrefix+"_Teacher");current->feedback.teacherDataset=teacher.Get();
+            teacher->NumSamples=1;teacher->NumFeatures=1;teacher->MaxSpikesPerFeature=1;teacher->PulseGeneratorClassName="NPulseGeneratorTransit";
+            MDMatrix<double> pattern;pattern.Assign(1,1,spec.teacherFirstIsi);MDMatrix<int> classes;classes.Assign(1,1,1);
+            teacher->MatrixData=pattern;teacher->MatrixClasses=classes;teacher->Iteration=0;
+            teacher->TimeGeneration=double(spec.endTick+4)/frequency+1.;teacher->Build();teacher->StateGeneration=2;
+            teacher->Delay=teacher->TimeGeneration.GetData()+1.;teacher->LoopSamples=false;teacher->AdvanceSampleAfterBurst=false;
+            const auto generator=teacher->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+            const auto source=bindings.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);Need(generator&&source,"arbor_cohort_feedback_generator_required");
+            generator->Amplitude=1.;generator->PulseLength=source->PulseLength.GetData();generator->FrequencyDeviation=0.;
+            generator->UseTransitSignal=false;generator->UsePatternOutput=false;teacher->Init();teacher->Reset();
+            helpers.back().identity=teacher->ObserveIdentity();current->origin=&generator->Output;originPath=teacher->GetName()+".Generator1";
+        }
+        for(std::size_t i=0;i<spec.delaySeconds.size();++i){
+            auto route=AddHelper<NAxoneDelay>("NAxoneDelay",spec.auxiliaryPrefix+"_Feedback"+std::to_string(i),originPath,current->origin);
+            route->DelayTime=spec.delaySeconds[i];route->Build();
+            Need(bindings.network->CreateLink(originPath,"Output",route->GetName(),"Input"),"arbor_cohort_feedback_link_failed");
+            route->Init();route->Reset();helpers.back().identity=route->ObserveIdentity();current->feedback.routes.push_back(route);
+        }
+        for(const auto& receiver:bindings.receivers)if(receiver.id!=spec.receiverId){
+            AxoneNativeProbeBindings other;other.network=bindings.network.Get();other.dataset=bindings.dataset.Get();other.tree=bindings.tree.Get();
+            other.receiver=receiver.receiver.Get();other.paths=receiver.paths;current->feedback.retainedReceivers.push_back(other);}
+        helperAttachments.append(QJsonObject{{"receiver_id",QString::fromStdString(spec.receiverId)},
+            {"mode",spec.mode==AxoneLocalFeedbackMode::PhysicalTeacher?"physical_teacher":"receiver_activity"},
+            {"routes",int(spec.delaySeconds.size())},{"teacher_added",bool(current->feedback.teacherDataset)}});
     }
     void RecordSession(std::size_t i,const char* stage){
         auto node=controllers[i].controller;QJsonObject row{{"receiver_id",QString::fromStdString(specs[i].receiverId)},
@@ -228,16 +293,25 @@ struct AxoneArborTrainingCohort::Impl {
     void RemoveClosed(bool recordSessions){
         Check();for(const auto& item:controllers)Need(!item.controller->IsPresentationOpen(),"arbor_cohort_detach_open_presentation");
         const auto physical=PhysicalModel();const auto time=bindings.network->GetEnvironment()->GetTime().GetTime();
-        std::set<UContainer*> own;for(const auto& item:controllers)own.insert(item.controller.Get());
+        std::set<UContainer*> own;for(const auto& item:controllers)own.insert(item.controller.Get());for(const auto& helper:helpers)own.insert(helper.node.Get());
         std::vector<Watched> retained;
         for(int i=0;i<bindings.network->GetNumComponents();++i){auto node=bindings.network->GetComponentByIndex(i);
             if(!own.count(node.Get()))Watch(node.Get(),retained);}
         if(recordSessions)for(std::size_t i=0;i<controllers.size();++i)RecordSession(i,"before_detach");
+        feedbackRoster->valid=false;
         while(!controllers.empty()){
-            Check();const auto detached=DetachAxoneArborTrainingController(bindings,*controllers.back().controller);
+            Check();const auto name=controllers.back().controller->GetName();const auto detached=DetachAxoneArborTrainingController(bindings,*controllers.back().controller);
             detachments.append(detached.report);recovery=recovery||detached.recoveryRequired;
-            if(detached.detached){controllers.pop_back();controllerIdentities.pop_back();expectedOrder.pop_back();}
+            if(detached.detached){controllers.pop_back();controllerIdentities.pop_back();expectedOrder.erase(std::find(expectedOrder.begin(),expectedOrder.end(),name));}
             Need(detached.detached&&detached.retainedPhysicsVerified&&!detached.recoveryRequired,"arbor_cohort_controller_detachment_failed");
+        }
+        while(!helpers.empty()){
+            Check();const auto helper=helpers.back();
+            if(helper.origin){const auto route=dynamic_pointer_cast<NAxoneDelay>(helper.node);Need(bool(route),"arbor_cohort_feedback_route_type_changed");
+                const auto sources=route->Input.GetDataSources();Need(sources.empty()||(sources.size()==1&&sources[0]==helper.origin&&!route->Input.UsesExternalDataSource()),"arbor_cohort_feedback_cleanup_foreign_binding");
+                if(!sources.empty())Need(bindings.network->BreakLink(helper.originPath,"Output",helper.name,"Input"),"arbor_cohort_feedback_unlink_failed");}
+            bindings.network->DelComponent(helper.name,true);Need(!bindings.network->GetComponentL<UContainer>(helper.name,true),"arbor_cohort_helper_removal_failed");
+            helpers.pop_back();expectedOrder.erase(std::find(expectedOrder.begin(),expectedOrder.end(),helper.name));
         }
         Check();const auto after=NmsdkTools::IdentifyModel(bindings.network.Get());
         Need(after["valid"].toBool()&&after["model"].toObject()==physical&&
@@ -246,12 +320,14 @@ struct AxoneArborTrainingCohort::Impl {
     }
 };
 AxoneArborTrainingCohort::AxoneArborTrainingCohort(std::string runId,const AxoneArborBindings& bindings,
-    std::vector<AxoneArborTrainingControllerSpec> specs):implementation(std::make_unique<Impl>()){
-    Need(!runId.empty()&&runId.size()<=120&&!specs.empty()&&specs.size()<=16,"arbor_cohort_invalid_run_or_count");
-    auto& s=*implementation;s.runId=std::move(runId);s.bindings=bindings;s.specs=std::move(specs);
+    std::vector<AxoneArborTrainingControllerSpec> specs):AxoneArborTrainingCohort(std::move(runId),bindings,std::move(specs),{}){}
+AxoneArborTrainingCohort::AxoneArborTrainingCohort(std::string runId,const AxoneArborBindings& bindings,
+    std::vector<AxoneArborTrainingControllerSpec> specs,std::vector<AxoneArborTrainingFeedbackSpec> feedback):implementation(std::make_unique<Impl>()){
+    Need(!runId.empty()&&runId.size()<=120&&!specs.empty()&&specs.size()<=16&&feedback.size()<=specs.size(),"arbor_cohort_invalid_run_or_count");
+    auto& s=*implementation;s.runId=std::move(runId);s.bindings=bindings;s.specs=std::move(specs);s.feedbackSpecs=std::move(feedback);
 }
 AxoneArborTrainingCohort::~AxoneArborTrainingCohort(){
-    try{if(implementation&&!implementation->controllers.empty())Cancel("cohort_destroyed");}catch(...){}
+    try{if(implementation&&(!implementation->controllers.empty()||!implementation->helpers.empty()))Cancel("cohort_destroyed");}catch(...){}
 }
 bool AxoneArborTrainingCohort::Attach(){
     auto& s=*implementation;Need(s.phase=="Idle","arbor_cohort_attachment_already_attempted");s.phase="Attaching";
@@ -263,7 +339,21 @@ bool AxoneArborTrainingCohort::Attach(){
         for(const auto& spec:s.specs)Need(declared.count(spec.receiverId)&&receivers.insert(spec.receiverId).second&&
             Identifier(spec.controllerName)&&names.insert(spec.controllerName).second&&
             (spec.controllerVersion==2||spec.controllerVersion==3),"arbor_cohort_unknown_duplicate_or_invalid_controller");
+        const auto frequency=s.bindings.network->GetTimeStep();std::set<std::string> feedbackReceivers;
+        for(const auto& spec:s.feedbackSpecs){
+            const auto controller=std::find_if(s.specs.begin(),s.specs.end(),[&](const auto& value){return value.receiverId==spec.receiverId;});
+            const auto receiver=std::find_if(s.bindings.receivers.begin(),s.bindings.receivers.end(),[&](const auto& value){return value.id==spec.receiverId;});
+            Need(controller!=s.specs.end()&&controller->controllerVersion==3&&receiver!=s.bindings.receivers.end()&&feedbackReceivers.insert(spec.receiverId).second&&
+                Identifier(spec.auxiliaryPrefix)&&spec.auxiliaryPrefix.size()<=40&&spec.endTick>0&&spec.endTick<=200000&&
+                spec.delaySeconds.size()==receiver->paths.size()&&(spec.mode==AxoneLocalFeedbackMode::PhysicalTeacher||spec.mode==AxoneLocalFeedbackMode::ReceiverActivity)&&
+                (spec.mode!=AxoneLocalFeedbackMode::PhysicalTeacher||(std::isfinite(spec.teacherFirstIsi)&&spec.teacherFirstIsi>0.)),"arbor_cohort_invalid_feedback_spec");
+            std::vector<std::string> helperNames;if(spec.mode==AxoneLocalFeedbackMode::PhysicalTeacher)helperNames.push_back(spec.auxiliaryPrefix+"_Teacher");
+            for(std::size_t i=0;i<spec.delaySeconds.size();++i){Need(std::isfinite(spec.delaySeconds[i])&&spec.delaySeconds[i]>=0.&&
+                spec.delaySeconds[i]<=double(spec.endTick)/frequency,"arbor_cohort_feedback_delay_domain");helperNames.push_back(spec.auxiliaryPrefix+"_Feedback"+std::to_string(i));}
+            for(const auto& name:helperNames)Need(names.insert(name).second&&!s.bindings.network->GetComponentL<UContainer>(name,true),"arbor_cohort_feedback_name_collision");
+        }
         before=NmsdkTools::IdentifyModel(s.bindings.network.Get());Need(before["valid"].toBool(),"arbor_cohort_invalid_initial_identity");
+        const auto operationMarker=s.bindings.network->OperationFailureSequence();
         s.ownerIdentity=s.bindings.network->ObserveIdentity();s.frequency=s.bindings.network->GetTimeStep();s.bindings.network->GetComponentsList(s.expectedOrder);
         time=s.bindings.network->GetEnvironment()->GetTime().GetTime();
         for(int i=0;i<s.bindings.network->GetNumComponents();++i)Watch(s.bindings.network->GetComponentByIndex(i).Get(),retained);
@@ -276,10 +366,24 @@ bool AxoneArborTrainingCohort::Attach(){
                 "arbor_cohort_attachment_changed_original_physics_or_clock");
             for(const auto& item:retained)Need(item.identity.IsCurrent()&&item.lifecycle.IsCurrent(),"arbor_cohort_attachment_reinitialized_original_object");
         }
+        for(const auto& spec:s.feedbackSpecs){s.AddFeedback(spec);s.Check();
+            Need(s.PhysicalModel()==before["model"].toObject(),"arbor_cohort_feedback_changed_original_physics");}
+        if(!s.feedbackSpecs.empty()){
+            for(const auto& item:s.controllers){const auto name=item.controller->GetName();
+                Need(s.bindings.network->SetComponentPosition(name,s.bindings.network->GetNumComponents()-1),"arbor_cohort_feedback_controller_schedule");
+                s.expectedOrder.erase(std::find(s.expectedOrder.begin(),s.expectedOrder.end(),name));s.expectedOrder.push_back(name);s.Check();}
+            s.feedbackRoster->network=s.bindings.network.Get();s.feedbackRoster->Capture();
+            for(std::size_t i=0;i<s.feedbackRoster->rows.size();++i)s.feedbackRoster->rows[i]->feedback.cohort=
+                std::shared_ptr<const AxoneLocalFeedbackCohortAdmission>(new AxoneLocalFeedbackCohortAdmission(
+                    std::make_unique<AxoneLocalFeedbackCohortAdmission::Impl>(s.feedbackRoster,i)));
+        }
+        Need(s.PhysicalModel()==before["model"].toObject()&&s.bindings.network->GetEnvironment()->GetTime().GetTime()==time,"arbor_cohort_feedback_changed_physics_or_clock");
+        for(const auto& item:retained)Need(item.identity.IsCurrent()&&item.lifecycle.IsCurrent(),"arbor_cohort_feedback_reinitialized_original_object");
+        NmsdkTools::RequireNativeOperationsUnchanged(*s.bindings.network,operationMarker);
         s.phase="Attached";return true;
     }catch(const std::exception& error){
         s.reason=error.what();
-        if(!s.controllers.empty()){
+        if(!s.controllers.empty()||!s.helpers.empty()){
             try{s.RemoveClosed(false);const auto after=NmsdkTools::IdentifyModel(s.bindings.network.Get());
                 s.attachmentRollbackVerified=after==before&&s.bindings.network->GetEnvironment()->GetTime().GetTime()==time;
                 for(const auto& item:retained)s.attachmentRollbackVerified=s.attachmentRollbackVerified&&item.identity.IsCurrent()&&item.lifecycle.IsCurrent();
@@ -292,6 +396,11 @@ bool AxoneArborTrainingCohort::Attach(){
 const std::vector<AxoneArborTrainingControllerResult>& AxoneArborTrainingCohort::Controllers()const{
     const auto& s=*implementation;Need(s.phase=="Attached","arbor_cohort_not_attached");s.Check();return s.controllers;
 }
+AxoneLocalFeedbackBindings AxoneArborTrainingCohort::Feedback(const std::string& receiverId)const{
+    const auto& s=*implementation;Need(s.phase=="Attached","arbor_cohort_feedback_not_attached");s.Check();
+    for(const auto& row:s.feedbackRoster->rows)if(row->spec.receiverId==receiverId)return row->feedback;
+    throw std::invalid_argument("arbor_cohort_no_feedback_for_receiver");
+}
 bool AxoneArborTrainingCohort::Detach(){
     auto& s=*implementation;Need(s.phase=="Attached","arbor_cohort_closed_attachment_required");
     // Do not cancel another closed session if any recipient is still observing.
@@ -303,7 +412,7 @@ bool AxoneArborTrainingCohort::Detach(){
 }
 bool AxoneArborTrainingCohort::Cancel(const std::string& reason){
     Need(!reason.empty(),"arbor_cohort_missing_cancellation_reason");auto& s=*implementation;
-    if(s.controllers.empty())return !s.recovery;
+    if(s.controllers.empty()&&s.helpers.empty())return !s.recovery;
     try{s.Check();for(std::size_t i=0;i<s.controllers.size();++i){s.RecordSession(i,"before_cancel");s.controllers[i].controller->CancelSession(reason);s.RecordSession(i,"after_cancel");}
         s.RemoveClosed(false);s.reason=reason;s.phase="Cancelled";return !s.recovery;
     }catch(const std::exception& error){s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";return false;}
@@ -315,6 +424,8 @@ QJsonObject AxoneArborTrainingCohort::Report()const{
         {"run_id",QString::fromStdString(s.runId)},{"phase",QString::fromStdString(s.phase)},{"reason",QString::fromStdString(s.reason)},
         {"attached",Attached()},{"recovery_required",s.recovery},{"attachment_rollback_verified",s.attachmentRollbackVerified},
         {"declared_controllers",int(s.specs.size())},{"controllers_remaining",int(s.controllers.size())},
+        {"declared_feedback_rosters",int(s.feedbackSpecs.size())},{"helpers_remaining",int(s.helpers.size())},
+        {"feedback_attachments",s.helperAttachments},{"feedback_admission_current",s.feedbackRoster->valid},
         {"attachments",s.attachments},{"detachments",s.detachments},{"sessions",s.sessions},
         {"physical_steps_performed_by_cohort",0},{"delay_authority_acquired_on_attachment",false},
         {"interleaved_training_performed",false},{"shared_plasticity_performed",false},{"classifier_accepted",false},

@@ -46,17 +46,30 @@ RDK_LIB_TYPE AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingControll
 // object lives, clock and original scheduler order.
 //
 // This is ownership support for future interleaving, not an interleaved trainer
-// or permission to ignore foreign model revisions. Local feedback helpers and
-// typed private-change witnesses still need their own explicit admission.
+// or permission to ignore foreign model revisions. The optional helper roster
+// has a physical inventory/order admission. Typed private-change witnesses
+// and the interleaving barriers still need their own explicit admission.
+struct AxoneArborTrainingFeedbackSpec {
+    std::string receiverId,auxiliaryPrefix="ArborFeedback";
+    AxoneLocalFeedbackMode mode=AxoneLocalFeedbackMode::ReceiverActivity;
+    unsigned endTick=0;
+    double teacherFirstIsi=.03;
+    std::vector<double> delaySeconds;
+};
 class RDK_LIB_TYPE AxoneArborTrainingCohort {
 public:
     AxoneArborTrainingCohort(std::string runId,const AxoneArborBindings&,
         std::vector<AxoneArborTrainingControllerSpec>);
+    AxoneArborTrainingCohort(std::string runId,const AxoneArborBindings&,
+        std::vector<AxoneArborTrainingControllerSpec>,std::vector<AxoneArborTrainingFeedbackSpec>);
     ~AxoneArborTrainingCohort();
     AxoneArborTrainingCohort(const AxoneArborTrainingCohort&)=delete;
     AxoneArborTrainingCohort& operator=(const AxoneArborTrainingCohort&)=delete;
     bool Attach();
     const std::vector<AxoneArborTrainingControllerResult>& Controllers() const;
+    // All feedback helpers calculate after the original physics and before
+    // every controller. The opaque admission expires on teardown/replacement.
+    AxoneLocalFeedbackBindings Feedback(const std::string& receiverId) const;
     // Refuses the whole operation before mutation if any window is open.
     // Captures terminal reports before cancellation; preserves current physics.
     bool Detach();

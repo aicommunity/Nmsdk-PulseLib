@@ -6,6 +6,7 @@
 
 namespace NMSDK::TimeLearner {
 enum class AxoneLocalFeedbackMode { PhysicalTeacher, ReceiverActivity };
+class AxoneLocalFeedbackCohortAdmission;
 struct AxoneLocalFeedbackBindings {
     RDK::UEPtr<NDatasetMatrix> teacherDataset;
     // One delivered signal per terminal. Routes may share the same physical
@@ -16,6 +17,23 @@ struct AxoneLocalFeedbackBindings {
     // local update, and must retain their exact parameters, links and lives.
     // An empty list preserves the original single-recipient root inventory.
     std::vector<AxoneNativeProbeBindings> retainedReceivers;
+    // Issued only by the actual owner of a complete physical helper roster.
+    // This admits its known inventory/order, never a foreign model revision.
+    std::shared_ptr<const AxoneLocalFeedbackCohortAdmission> cohort;
+};
+class AxoneArborTrainingCohort;
+class RDK_LIB_TYPE AxoneLocalFeedbackCohortAdmission {
+public:
+    ~AxoneLocalFeedbackCohortAdmission();
+    AxoneLocalFeedbackCohortAdmission(const AxoneLocalFeedbackCohortAdmission&)=delete;
+    AxoneLocalFeedbackCohortAdmission& operator=(const AxoneLocalFeedbackCohortAdmission&)=delete;
+    void CheckController(const RDK::UContainer*) const;
+    void Check(const AxoneNativeProbeBindings&,const AxoneLocalFeedbackBindings&) const;
+private:
+    friend class AxoneArborTrainingCohort;
+    struct Impl;
+    explicit AxoneLocalFeedbackCohortAdmission(std::unique_ptr<Impl>);
+    std::unique_ptr<Impl> implementation;
 };
 struct AxoneLocalSample {
     AxoneNativeSample physical;
