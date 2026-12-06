@@ -59,7 +59,7 @@ struct AxoneArborSharedTraining::Impl {
     }
     void Guard()const{
         Identities();for(const auto& node:nodes)Need(node.lifecycle.IsCurrent(),"shared_search_foreign_lifecycle_change");
-        Need(NmsdkTools::IdentifyModel(bound.network)==expected &&
+        Need(NmsdkTools::IdentifyModel(bound.network.Get())==expected &&
             NmsdkTools::ModelImageDefinitionsFingerprint(NmsdkTools::CaptureModelImageDefinitions(bound.network.Get()))==images,
             "shared_search_foreign_model_change");
     }
@@ -129,7 +129,7 @@ struct AxoneArborSharedTraining::Impl {
         Need(!moves.empty() && moves.size()<=4096,"shared_search_cycle_too_large");
         std::vector<UEPtr<UContainer>> collected;Collect(bound.network.Get(),collected);
         for(const auto& node:collected)nodes.push_back({node,node->ObserveIdentity(),node->ObserveLifecycle()});
-        expected=NmsdkTools::IdentifyModel(bound.network);Need(expected["valid"].toBool(),"shared_search_invalid_model");
+        expected=NmsdkTools::IdentifyModel(bound.network.Get());Need(expected["valid"].toBool(),"shared_search_invalid_model");
         images=NmsdkTools::ModelImageDefinitionsFingerprint(NmsdkTools::CaptureModelImageDefinitions(bound.network.Get()));
         const QJsonObject design{{"mode",config.mode==AxoneSharedSearchMode::RelativePairs?"relative_pairs":"uniform_shift_control"},
             {"paths",declaredPaths},{"step_ticks",steps},{"trials",declaredTrials},{"criteria",criteria},
@@ -200,7 +200,7 @@ bool AxoneArborSharedTraining::Step(){
             for(const auto& edit:edits)changed.insert(s.bound.tree->GetComponentL<NAxoneDelay>(edit.treeRelativePath,true).Get());
             for(auto& node:s.nodes){if(changed.count(node.value.Get()))node.lifecycle=node.value->ObserveLifecycle();
                 else Need(node.lifecycle.IsCurrent(),"shared_search_commit_changed_unleased_lifecycle");}
-            s.expected=NmsdkTools::IdentifyModel(s.bound.network);++s.commits;s.cursor=0;
+            s.expected=NmsdkTools::IdentifyModel(s.bound.network.Get());++s.commits;s.cursor=0;
             for(auto& path:s.paths)path.ticks=unsigned(std::floor(path.delay->DelayTime.GetData()*s.frequency));
             s.Guard();
         }else{
