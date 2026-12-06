@@ -23,6 +23,7 @@ struct AxoneArborInterleavedTraining::Impl {
     struct Watched {UEPtr<UContainer> node;UModuleIdentityObservation identity;UContainer* receivingRoot=nullptr;};
     std::vector<Watched> watched;
     QJsonObject expected,closedTraining;
+    QJsonArray passiveReceiverPaths;
     QJsonArray packets,windows,steps,jointWindows;
     std::function<void(const AxoneArborSample&)> jointSink;
     std::optional<AxoneArborInterleavedPresentation> pending;
@@ -109,7 +110,13 @@ struct AxoneArborInterleavedTraining::Impl {
         const auto source=bindings.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
         const auto tree=NmsdkTools::IdentifyModel(bindings.tree.Get(),{{&source->Output,"source"}});Need(tree["valid"].toBool(),"arbor_interleaved_joint_tree_invalid");
         q.expectedTreeSha256=tree["sha256"].toString().toStdString();
-        const auto description=NmsdkTools::InspectAxoneArborBindings(bindings)["receivers"].toArray();
+        // InspectAxoneArborBindings requires the caller's fresh Reset. Capture
+        // its endpoint map at helper removal; NextJoint prepares a request
+        // BEFORE the next caller Reset. Whole() guards every retained binding
+        // and parameter between packets. BeginJoint still uses the real
+        // passive readout's fresh-Reset and within-window checks.
+        const auto& description=passiveReceiverPaths;
+        Need(description.size()==int(bindings.receivers.size()),"arbor_interleaved_passive_endpoint_map_missing");
         for(std::size_t i=0;i<bindings.receivers.size();++i){const auto& receiver=bindings.receivers[i];NmsdkTools::ModelBoundarySources ports;
             const auto paths=description[int(i)].toObject()["paths"].toArray();
             for(std::size_t j=0;j<receiver.paths.size();++j){const auto& path=receiver.paths[j];const auto terminal=bindings.tree->GetPortComponent(path.port);
@@ -217,7 +224,8 @@ void AxoneArborInterleavedTraining::CompleteTraining(){
         s.Check();for(const auto& row:s.cohort->Progress())Need(row.terminal&&!row.presentationOpen&&!row.presentationPrepared,"arbor_interleaved_terminal_barrier_required");
         s.closedTraining=s.cohort->Report();Need(s.cohort->Detach(),"arbor_interleaved_helper_detachment_failed");s.detached=true;s.nodes.clear();
         s.sourcePrograms.clear();s.sourcePrograms.push_back(s.bindings.dataset);s.CheckLives();s.CaptureLives();
-        NmsdkTools::InspectAxoneArborBindings(s.bindings);s.expected=s.Whole();s.stage="FreshJointReadout";s.phase="JointReady";
+        s.passiveReceiverPaths=NmsdkTools::InspectAxoneArborBindings(s.bindings)["receivers"].toArray();
+        s.expected=s.Whole();s.stage="FreshJointReadout";s.phase="JointReady";
     }catch(const std::exception& error){s.Failed(error);throw;}
 }
 std::optional<AxoneArborReadoutRequest> AxoneArborInterleavedTraining::NextJoint(){
