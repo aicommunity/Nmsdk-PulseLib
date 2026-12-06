@@ -2,6 +2,7 @@
 #include "AxoneTreeDependencies.h"
 #include "ModelIdentity.h"
 #include "NativeOperationChecks.h"
+#include "NativeCalculationPolicy.h"
 #include "../NAxoneDelay.h"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -197,7 +198,7 @@ struct AxoneArborTrainingCohort::Impl {
     unsigned frequency=0;
     std::vector<NameT> expectedOrder;
     QJsonArray attachments,detachments,sessions,helperAttachments;
-    bool recovery=false,attachmentRollbackVerified=false;
+    bool recovery=false,attachmentRollbackVerified=false,feedbackAdmissionIssued=false;
     void Check()const{
         Need(ownerIdentity.IsCurrent(),"arbor_cohort_owner_destroyed_or_replaced");
         Need(bindings.network->GetEnvironment()&&bindings.network->GetEnvironment()->GetModel()==bindings.network&&
@@ -216,7 +217,7 @@ struct AxoneArborTrainingCohort::Impl {
             Need(helper.identity.IsCurrent(),"arbor_cohort_helper_destroyed_or_replaced");
             Need(helper.node->GetOwner()==bindings.network&&bindings.network->GetComponentL<UContainer>(helper.name,true)==helper.node,
                 "arbor_cohort_helper_no_longer_owned");}
-        if(feedbackRoster->valid)feedbackRoster->Check();
+        if(feedbackAdmissionIssued)feedbackRoster->Check();
     }
     QJsonObject PhysicalModel()const{
         Check();auto full=NmsdkTools::IdentifyModel(bindings.network.Get());
@@ -298,7 +299,7 @@ struct AxoneArborTrainingCohort::Impl {
         for(int i=0;i<bindings.network->GetNumComponents();++i){auto node=bindings.network->GetComponentByIndex(i);
             if(!own.count(node.Get()))Watch(node.Get(),retained);}
         if(recordSessions)for(std::size_t i=0;i<controllers.size();++i)RecordSession(i,"before_detach");
-        feedbackRoster->valid=false;
+        feedbackAdmissionIssued=false;feedbackRoster->valid=false;
         while(!controllers.empty()){
             Check();const auto name=controllers.back().controller->GetName();const auto detached=DetachAxoneArborTrainingController(bindings,*controllers.back().controller);
             detachments.append(detached.report);recovery=recovery||detached.recoveryRequired;
@@ -372,7 +373,7 @@ bool AxoneArborTrainingCohort::Attach(){
             for(const auto& item:s.controllers){const auto name=item.controller->GetName();
                 Need(s.bindings.network->SetComponentPosition(name,s.bindings.network->GetNumComponents()-1),"arbor_cohort_feedback_controller_schedule");
                 s.expectedOrder.erase(std::find(s.expectedOrder.begin(),s.expectedOrder.end(),name));s.expectedOrder.push_back(name);s.Check();}
-            s.feedbackRoster->network=s.bindings.network.Get();s.feedbackRoster->Capture();
+            s.feedbackRoster->network=s.bindings.network.Get();s.feedbackRoster->Capture();s.feedbackAdmissionIssued=true;
             for(std::size_t i=0;i<s.feedbackRoster->rows.size();++i)s.feedbackRoster->rows[i]->feedback.cohort=
                 std::shared_ptr<const AxoneLocalFeedbackCohortAdmission>(new AxoneLocalFeedbackCohortAdmission(
                     std::make_unique<AxoneLocalFeedbackCohortAdmission::Impl>(s.feedbackRoster,i)));

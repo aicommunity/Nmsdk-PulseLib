@@ -59,12 +59,16 @@ struct AxoneFeedbackCohortState {
         }
         valid=true;try{Check();}catch(...){valid=false;throw;}
     }
-    void Check(){
+    void Check(){try{CheckPhysical();}catch(...){valid=false;throw;}}
+    void CheckPhysical(){
         Need(valid&&ownerIdentity.IsCurrent(),"arbor_feedback_roster_expired_or_owner_replaced");
         Need(network->GetEnvironment()&&network->GetEnvironment()->GetModel()==network&&network->GetTimeStep()==frequency,"arbor_feedback_root_context_changed");
         for(const auto& watched:identities)Need(watched.identity.IsCurrent(),"arbor_feedback_roster_object_replaced");
         for(const auto& watched:identities){std::vector<NameT> children;watched.node->GetComponentsList(children);
             Need(children==watched.children,"arbor_feedback_nested_membership_or_order_changed");}
+        for(const auto& watched:identities){Need(watched.node->IsReady()&&watched.node->IsInit()&&watched.node->GetTimeStep()==frequency,
+                "arbor_feedback_roster_readiness_or_clock_changed");
+            if(watched.node.Get()!=network.Get())RequireNativeCalculationScheduleNode(*watched.node);}
         std::vector<NameT> actual;network->GetComponentsList(actual);Need(actual==order,"arbor_feedback_root_membership_or_order_changed");
         for(auto& row:rows){
             Need(row->controller->GetOwner()==network&&row->controller->ControllerVersion.GetData()==3&&
