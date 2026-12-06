@@ -23,6 +23,7 @@ double Seconds(unsigned ticks,unsigned frequency){
     Need(std::floor(value*frequency)==ticks,"shared_search_unrepresentable_tick");return value;
 }
 unsigned Correct(const QJsonArray& rows){unsigned count=0;for(const auto& row:rows)count+=row.toObject()["correct"].toBool()?1:0;return count;}
+struct StepScope {bool& active;explicit StepScope(bool& value):active(value){active=true;}~StepScope(){active=false;}};
 }
 struct AxoneArborSharedTraining::Impl {
     struct Node {UEPtr<UContainer> value;UModuleIdentityObservation identity;UModuleLifecycleObservation lifecycle;};
@@ -30,6 +31,8 @@ struct AxoneArborSharedTraining::Impl {
     struct Move {std::size_t first=0,second=0;unsigned step=0;int sign=1;};
     UEPtr<UContainer> owner;
     UModuleIdentityObservation ownerIdentity;
+    UEPtr<UEnvironment> environment;
+    UEPtr<UStorage> storage;
     AxoneArborBindings bound;
     AxoneArborSharedTrainingConfig config;
     std::vector<Node> nodes;
@@ -41,7 +44,7 @@ struct AxoneArborSharedTraining::Impl {
     std::size_t cursor=0;
     unsigned frequency=0,attempts=0,commits=0,skipped=0;
     std::uint64_t cost=0,reserved=0,observed=0;
-    bool failed=false,recovery=false;
+    bool failed=false,recovery=false,stepping=false;
     Impl(UContainer* p,const AxoneArborBindings& b,AxoneArborSharedTrainingConfig c):owner(p),bound(b),config(std::move(c)){
         Need(p!=nullptr,"shared_search_missing_owner");ownerIdentity=p->ObserveIdentity();
     }
@@ -53,9 +56,10 @@ struct AxoneArborSharedTraining::Impl {
         report["reserved_samples"]=double(reserved);report["observed_sample_callbacks"]=double(observed);
     }
     void Identities()const{
-        Need(ownerIdentity.IsCurrent() && bound.network->GetEnvironment()->GetModel()==bound.network &&
-            bound.network->GetEnvironment()->GetTime().GetTime()==0,"shared_search_changed_identity_or_clock");
+        Need(ownerIdentity.IsCurrent(),"shared_search_changed_owner");
         for(const auto& node:nodes)Need(node.identity.IsCurrent(),"shared_search_replaced_component");
+        Need(environment && storage && bound.network->GetEnvironment()==environment.Get() && bound.network->GetStorage()==storage.Get() &&
+            environment->GetModel()==bound.network && environment->GetTime().GetTime()==0,"shared_search_changed_identity_or_clock");
     }
     void Guard()const{
         Identities();for(const auto& node:nodes)Need(node.lifecycle.IsCurrent(),"shared_search_foreign_lifecycle_change");
@@ -77,8 +81,10 @@ struct AxoneArborSharedTraining::Impl {
             c.maximumRecordedEvents>0 && c.maximumRecordedEvents<=1000000 && c.maximumWindowScalars>0 && c.maximumWindowScalars<=16000000,
             "shared_search_invalid_window_budget");
         NmsdkTools::InspectAxoneArborBindings(bound);frequency=bound.network->GetTimeStep();Need(frequency>0,"shared_search_invalid_frequency");
+        environment=bound.network->GetEnvironment();storage=bound.network->GetStorage();
         auto ancestor=owner;while(ancestor && ancestor!=bound.network)ancestor=ancestor->GetOwner();
-        Need(ancestor==bound.network && bound.network->GetEnvironment()->GetTime().GetTime()==0,"shared_search_explicit_rest_boundary_required");
+        Need(ancestor==bound.network && environment && storage && environment->GetModel()==bound.network &&
+            environment->GetTime().GetTime()==0,"shared_search_explicit_rest_boundary_required");
         std::set<std::string> ids,hashes;QJsonArray declaredTrials,criteria,declaredPaths,steps;
         for(const auto& t:c.trials){
             Need(!t.id.empty() && ids.insert(t.id).second && t.split=="calibration" && !t.isi.empty() && t.isi.size()<=4096 &&
@@ -169,7 +175,8 @@ void AxoneArborSharedTraining::Start(){
     catch(const std::exception& e){s.failed=true;s.State("Failed",e.what());throw;}
 }
 bool AxoneArborSharedTraining::Step(){
-    auto& s=*implementation;Need(s.phase!="Idle","shared_search_not_started");if(Finished())return false;
+    auto& s=*implementation;Need(s.phase!="Idle" && !s.stepping,"shared_search_not_started_or_reentrant_step");if(Finished())return false;
+    StepScope step(s.stepping);
     try{
         s.Guard();
         if(s.attempts>=s.config.maximumCandidates){s.State("CandidateBudgetExhausted");return false;}
@@ -222,7 +229,7 @@ bool AxoneArborSharedTraining::Step(){
     }catch(const std::exception& e){s.failed=true;s.recovery=true;s.State("RecoveryRequired",e.what());s.Counters();throw;}
 }
 void AxoneArborSharedTraining::Stop(const std::string& reason){
-    auto& s=*implementation;Need(!reason.empty() && s.phase!="Idle","shared_search_invalid_stop");if(Finished())return;
+    auto& s=*implementation;Need(!reason.empty() && s.phase!="Idle" && !s.stepping,"shared_search_invalid_or_reentrant_stop");if(Finished())return;
     try{s.Guard();s.State("Stopped",reason);s.Counters();}catch(const std::exception& e){s.failed=true;s.recovery=true;s.State("RecoveryRequired",e.what());throw;}
 }
 }
