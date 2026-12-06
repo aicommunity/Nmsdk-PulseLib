@@ -21,12 +21,25 @@ struct AxoneFeedbackCohortState {
     UModuleIdentityObservation ownerIdentity;
     unsigned frequency=0;
     std::vector<NameT> order;
-    struct Participant {UEPtr<UContainer> node;UModuleIdentityObservation identity;std::vector<NameT> children;};
+    struct Participant {UEPtr<UContainer> node;UModuleIdentityObservation identity;std::vector<NameT> children;UContainer* receivingRoot=nullptr;};
     std::vector<Participant> identities;
     std::vector<std::unique_ptr<Row>> rows;
-    void WatchAll(UContainer* node){
-        Participant value;value.node=node;value.identity=node->ObserveIdentity();node->GetComponentsList(value.children);identities.push_back(std::move(value));
-        for(int i=0;i<node->GetNumComponents();++i)WatchAll(node->GetComponentByIndex(i).Get());
+    void WatchAll(UContainer* node,UContainer* receivingRoot=nullptr){
+        if(dynamic_cast<NPulseNeuron*>(node)&&node->GetOwner()==network)receivingRoot=node;
+        Participant value;value.node=node;value.identity=node->ObserveIdentity();value.receivingRoot=receivingRoot;
+        node->GetComponentsList(value.children);identities.push_back(std::move(value));
+        for(int i=0;i<node->GetNumComponents();++i)WatchAll(node->GetComponentByIndex(i).Get(),receivingRoot);
+    }
+    void RefreshValidatedBank(UContainer* receiver){
+        Need(valid&&ownerIdentity.IsCurrent(),"arbor_feedback_private_bank_owner_changed");
+        bool root=false;
+        for(const auto& item:identities){
+            if(item.node.Get()==receiver){Need(item.identity.IsCurrent(),"arbor_feedback_private_receiver_replaced");root=true;}
+            else if(item.receivingRoot!=receiver)Need(item.identity.IsCurrent(),"arbor_feedback_unowned_identity_changed");
+        }
+        Need(root,"arbor_feedback_private_receiver_not_watched");
+        identities.erase(std::remove_if(identities.begin(),identities.end(),[&](const auto& item){return item.receivingRoot==receiver;}),identities.end());
+        WatchAll(receiver,receiver);Check();
     }
     static bool SamePhysical(const AxoneNativeProbeBindings& a,const AxoneNativeProbeBindings& b){
         if(a.network.Get()!=b.network.Get()||a.dataset.Get()!=b.dataset.Get()||a.tree.Get()!=b.tree.Get()||

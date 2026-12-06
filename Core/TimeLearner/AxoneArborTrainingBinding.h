@@ -70,6 +70,13 @@ public:
     // All feedback helpers calculate after the original physics and before
     // every controller. The opaque admission expires on teardown/replacement.
     AxoneLocalFeedbackBindings Feedback(const std::string& receiverId) const;
+    // Every session first captures its original references on unchanged
+    // physics. Execute this actor to its next safe algorithm boundary, then
+    // close the step. The cohort verifies actual writer receipts and resumes
+    // peers without BeginTraining, new references or extra physical steps.
+    void BeginPrivateStep(const std::string& receiverId);
+    std::shared_ptr<const AxonePrivatePeerWitness> FinishPrivateStep();
+    bool PrivateStepReady(const std::string& receiverId)const;
     // Refuses the whole operation before mutation if any window is open.
     // Captures terminal reports before cancellation; preserves current physics.
     bool Detach();
@@ -80,6 +87,8 @@ public:
     bool RecoveryRequired() const;
     QJsonObject Report() const;
 private:
+    friend class AxonePrivatePeerWitness;
+    void CheckPrivateWitness(const AxonePrivatePeerWitness&)const;
     struct Impl;
     std::unique_ptr<Impl> implementation;
 };

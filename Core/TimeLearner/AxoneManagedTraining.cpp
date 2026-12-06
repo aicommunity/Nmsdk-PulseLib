@@ -34,7 +34,7 @@ struct AxoneManagedTraining::Impl {
     unsigned requested=0,actual=0,completed=0,epoch=0,round=0;
     std::size_t input=0;
     bool terminal=false,sourceSeen=false,roundHasProposal=false,finalBudgetLimited=false;
-    QJsonArray journal;
+    QJsonArray journal,peerTransitions;
     struct Family {
         std::set<unsigned> issuedDelays;
         std::vector<MeasuredSynapseCountPoint> counts;
@@ -296,6 +296,27 @@ unsigned AxoneManagedTraining::Actual()const{return implementation->actual;}
 unsigned AxoneManagedTraining::Completed()const{return implementation->completed;}
 std::string AxoneManagedTraining::State()const{return implementation->state;}
 std::string AxoneManagedTraining::Reason()const{return implementation->reason;}
+AxoneTrainingPeerState AxoneManagedTraining::PeerState()const{
+    const auto& s=*implementation;AxoneTrainingPeerState value;
+    value.runId=s.runId;value.phase=s.state;value.revision=s.revision;value.requested=s.requested;value.actual=s.actual;
+    value.completed=s.completed;value.epoch=s.epoch;value.terminal=s.terminal;
+    value.referenceCaptureFinished=s.referenceEvidence.size()==s.physical.paths.size()||s.terminal;
+    // Keep an anchor/input pair and an entire final-verification pass intact.
+    value.safe=!s.probe.Running()&&!s.pending&&!s.anchor&&(s.terminal||s.state=="MeasuringAnchor");
+    value.referencesIdentity=s.references?&*s.references:nullptr;value.finalIdentity=s.final.get();
+    value.certificateIdentity=s.certificate?&*s.certificate:nullptr;
+    if(s.references){value.referenceRevision=s.references->InitialModelRevision();value.referenceInputs=s.references->Inputs();}
+    return value;
+}
+void AxoneManagedTraining::ApplyPeerRevision(std::string revision){
+    auto& s=*implementation;const auto before=PeerState();
+    Need(before.safe&&revision==s.CurrentRevision(),"managed_peer_requires_safe_verified_boundary");
+    QJsonObject record{{"before_revision",Text(s.revision)},{"after_revision",Text(revision)},
+        {"own_epoch",int(s.epoch)},{"requested",int(s.requested)},{"actual",int(s.actual)},{"completed",int(s.completed)},
+        {"references_recaptured",false},{"search_restarted",false},{"certificate_rewritten",false}};
+    s.revision.swap(revision);auto after=PeerState();after.revision=before.revision;
+    Need(after==before,"managed_peer_transition_changed_algorithm_history");s.peerTransitions.append(record);
+}
 QJsonObject AxoneManagedTraining::Report()const{
     const auto& s=*implementation;QJsonObject result{{"kind","axone_managed_training_attempt"},{"schema_version",1},
         {"run_id",Text(s.runId)},{"state",Text(s.state)},{"reason",Text(s.reason)},{"training_complete",IsTrained()},
@@ -306,7 +327,7 @@ QJsonObject AxoneManagedTraining::Report()const{
         {"minimum_resistance",s.config.minimumResistance},{"maximum_resistance",s.config.maximumResistance},
         {"source_isi_s",[&]{QJsonArray isi;for(double value:s.config.sourceIsi)isi.append(value);return isi;}()},
         {"window_end_tick",int(s.config.endTick)},
-        {"model_epoch",int(s.epoch)},{"current_model_revision",Text(s.revision)},{"journal",s.journal},
+        {"model_epoch",int(s.epoch)},{"current_model_revision",Text(s.revision)},{"journal",s.journal},{"peer_transitions",s.peerTransitions},
         {"verification_protocol",EncodeVerificationProtocol(s.config.protocol)},
         {"classification_evaluated",false},{"portable_training_proof",false}};
     if(s.certificate)result["final_certificate"]=EncodeTrainingCertificate(*s.certificate);

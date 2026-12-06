@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#include <limits>
 
 namespace NMSDK::TimeLearner {
 namespace {
@@ -185,6 +186,83 @@ AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingController(
 
 #include "AxoneArborFeedbackCohort.inc"
 
+namespace {
+struct PrivateStepLife {bool alive=true;std::uint64_t serial=0;};
+struct PrivateStepWatch {
+    UEPtr<UContainer> node;UModuleIdentityObservation identity;std::vector<NameT> children;
+    UContainer* receivingRoot=nullptr;
+};
+void WatchPrivateStep(UContainer* node,UNet* network,std::vector<PrivateStepWatch>& rows,UContainer* receiver=nullptr){
+    if(dynamic_cast<NPulseNeuron*>(node)&&node->GetOwner().Get()==network)receiver=node;
+    PrivateStepWatch row;row.node=node;row.identity=node->ObserveIdentity();row.receivingRoot=receiver;node->GetComponentsList(row.children);rows.push_back(std::move(row));
+    for(int i=0;i<node->GetNumComponents();++i)WatchPrivateStep(node->GetComponentByIndex(i).Get(),network,rows,receiver);
+}
+void CheckPrivateIdentities(const std::vector<PrivateStepWatch>& rows,UContainer* changedReceiver,unsigned frequency){
+    for(const auto& row:rows){
+        if(changedReceiver&&row.receivingRoot==changedReceiver&&row.node.Get()!=changedReceiver)continue;
+        Need(row.identity.IsCurrent(),"private_step_unowned_object_replaced");
+        Need(row.node->IsReady()&&row.node->IsInit()&&row.node->GetTimeStep()==frequency,"private_step_readiness_or_clock_changed");
+        if(row.node->GetOwner())RequireNativeCalculationScheduleNode(*row.node);
+        if(row.node.Get()!=changedReceiver){std::vector<NameT> children;row.node->GetComponentsList(children);
+            Need(children==row.children,"private_step_unowned_nested_order_changed");}
+    }
+}
+QJsonObject PrivateControllerConfig(const NNeuronAxoneTimeLearner& node){
+    return {{"version",node.ControllerVersion.GetData()},{"source",QString::fromStdString(node.SourcePath.GetData())},
+        {"tree",QString::fromStdString(node.TreePath.GetData())},{"receiver",QString::fromStdString(node.ReceiverPath.GetData())},
+        {"bindings",QString::fromStdString(node.PathBindings.GetData())},{"maximum_presentations",node.MaximumPresentations.GetData()},
+        {"maximum_delay",node.MaximumInternodeDelay.GetData()},{"alignment_tolerance",node.AlignmentTolerance.GetData()}};
+}
+QJsonObject NormalizePrivateSource(QJsonObject model,const AxoneArborBindings& b){
+    const auto source=b.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+    Need(source&&b.dataset->Generators.size()==1&&b.dataset->Generators[0]==source.Get()&&source->Delay.GetData()==0.&&
+        std::isfinite(source->PulseLength.GetData())&&source->PulseLength.GetData()>0.,"private_step_source_driver_changed");
+    const auto expected=!b.dataset->ResetDelay.GetData()&&b.dataset->GetOneShotEndTime(0)>0.?1./source->PulseLength.GetData():0.;
+    Need(source->Frequency.GetData()==expected,"private_step_source_one_shot_control_changed");
+    const auto path=QString::fromStdString("$."+b.dataset->GetName()+".Generator1");auto nodes=model["nodes"].toArray();unsigned found=0;
+    for(int i=0;i<nodes.size();++i){auto node=nodes[i].toObject();if(node["path"]!=QJsonValue(path))continue;
+        auto parameters=node["parameters"].toObject();parameters.remove("Frequency");parameters.remove("Delay");node["parameters"]=parameters;nodes[i]=node;++found;}
+    Need(found==1,"private_step_source_identity_missing");model["nodes"]=nodes;return model;
+}
+QJsonObject OutsidePrivateDomains(QJsonObject model,const AxoneArborBindings& b,UContainer* receiver,bool treeChanged,bool bankChanged){
+    std::vector<QString> roots;if(treeChanged)roots.push_back(QString::fromStdString("$."+b.tree->GetName()));
+    if(bankChanged)roots.push_back(QString::fromStdString("$."+receiver->GetName()));
+    const auto inside=[&](const QString& path){for(const auto& root:roots)if(path==root||path.startsWith(root+".")||path.startsWith(root+":"))return true;return false;};
+    for(const auto* key:{"nodes","caches"}){QJsonArray kept;for(const auto& row:model[key].toArray())if(!inside(row.toObject()["path"].toString()))kept.append(row);model[key]=kept;}
+    QJsonArray kept;for(const auto& row:model["bindings"].toArray())if(!inside(row.toObject()["target"].toString()))kept.append(row);
+    model["bindings"]=kept;return model;
+}
+struct PrivateStepSnapshot {
+    std::size_t actor=0,receiptStart=0;std::uint64_t serial=0;
+    QJsonObject physical;std::vector<AxoneTrainingPeerState> states;std::vector<QJsonObject> configurations;
+    std::vector<PrivateStepWatch> identities;
+};
+}
+struct AxonePrivatePeerWitness::Impl {
+    struct Peer {NNeuronAxoneTimeLearner* node=nullptr;Update update;bool consumed=false;};
+    AxoneArborTrainingCohort* owner=nullptr;std::weak_ptr<PrivateStepLife> life;
+    std::uint64_t serial=0,clock=0;std::size_t actor=0;unsigned physicalPresentations=0;
+    QJsonObject physical,report;std::vector<PrivateStepWatch> identities;std::vector<QJsonObject> configurations;
+    std::vector<std::uint64_t> sessions;std::vector<Peer> peers;
+};
+AxonePrivatePeerWitness::AxonePrivatePeerWitness(std::unique_ptr<Impl> value):implementation(std::move(value)){}
+AxonePrivatePeerWitness::~AxonePrivatePeerWitness()=default;
+QJsonObject AxonePrivatePeerWitness::Report()const{
+    auto result=implementation->report;unsigned count=0;for(const auto& peer:implementation->peers)if(peer.consumed)++count;
+    result["peer_transitions_applied"]=int(count);return result;
+}
+const AxonePrivatePeerWitness::Update& AxonePrivatePeerWitness::CheckPeer(const NNeuronAxoneTimeLearner* node,const AxoneTrainingPeerState& before)const{
+    const auto life=implementation->life.lock();Need(life&&life->alive&&life->serial==implementation->serial,"private_peer_witness_expired");
+    implementation->owner->CheckPrivateWitness(*this);
+    for(const auto& peer:implementation->peers)if(peer.node==node){Need(!peer.consumed&&peer.update.before==before,"private_peer_wrong_session_history_or_replay");return peer.update;}
+    throw std::invalid_argument("private_peer_witness_for_another_controller");
+}
+void AxonePrivatePeerWitness::ConsumePeer(const NNeuronAxoneTimeLearner* node)const{
+    implementation->owner->CheckPrivateWitness(*this);
+    for(auto& peer:implementation->peers)if(peer.node==node){Need(!peer.consumed,"private_peer_witness_replayed");peer.consumed=true;return;}
+    throw std::invalid_argument("private_peer_witness_for_another_controller");
+}
+
 struct AxoneArborTrainingCohort::Impl {
     std::string runId,phase="Idle",reason;
     AxoneArborBindings bindings;std::vector<AxoneArborTrainingControllerSpec> specs;
@@ -198,8 +276,12 @@ struct AxoneArborTrainingCohort::Impl {
     unsigned frequency=0;
     std::vector<NameT> expectedOrder;
     QJsonArray attachments,detachments,sessions,helperAttachments;
+    std::shared_ptr<PrivateStepLife> privateLife=std::make_shared<PrivateStepLife>();
+    std::unique_ptr<PrivateStepSnapshot> privateStep;
+    QJsonArray privateSteps;
+    bool privateBarrier=false;
     bool recovery=false,attachmentRollbackVerified=false,feedbackAdmissionIssued=false;
-    void Check()const{
+    void Check(bool feedback=true)const{
         Need(ownerIdentity.IsCurrent(),"arbor_cohort_owner_destroyed_or_replaced");
         Need(bindings.network->GetEnvironment()&&bindings.network->GetEnvironment()->GetModel()==bindings.network&&
             bindings.network->GetTimeStep()==frequency,"arbor_cohort_root_environment_or_clock_changed");
@@ -217,10 +299,10 @@ struct AxoneArborTrainingCohort::Impl {
             Need(helper.identity.IsCurrent(),"arbor_cohort_helper_destroyed_or_replaced");
             Need(helper.node->GetOwner()==bindings.network&&bindings.network->GetComponentL<UContainer>(helper.name,true)==helper.node,
                 "arbor_cohort_helper_no_longer_owned");}
-        if(feedbackAdmissionIssued)feedbackRoster->Check();
+        if(feedback&&feedbackAdmissionIssued)feedbackRoster->Check();
     }
-    QJsonObject PhysicalModel()const{
-        Check();auto full=NmsdkTools::IdentifyModel(bindings.network.Get());
+    QJsonObject PhysicalModel(bool feedback=true)const{
+        Check(feedback);auto full=NmsdkTools::IdentifyModel(bindings.network.Get());
         Need(full["valid"].toBool(),"arbor_cohort_invalid_physical_model");
         for(const auto& item:controllers){
             const auto model=WithoutController(full,item.controller->GetName());
@@ -332,6 +414,7 @@ AxoneArborTrainingCohort::AxoneArborTrainingCohort(std::string runId,const Axone
     auto& s=*implementation;s.runId=std::move(runId);s.bindings=bindings;s.specs=std::move(specs);s.feedbackSpecs=std::move(feedback);
 }
 AxoneArborTrainingCohort::~AxoneArborTrainingCohort(){
+    if(implementation)implementation->privateLife->alive=false;
     try{if(implementation&&(!implementation->controllers.empty()||!implementation->helpers.empty()))Cancel("cohort_destroyed");}catch(...){}
 }
 bool AxoneArborTrainingCohort::Attach(){
@@ -406,9 +489,119 @@ AxoneLocalFeedbackBindings AxoneArborTrainingCohort::Feedback(const std::string&
     for(const auto& row:s.feedbackRoster->rows)if(row->spec.receiverId==receiverId)return row->feedback;
     throw std::invalid_argument("arbor_cohort_no_feedback_for_receiver");
 }
+void AxoneArborTrainingCohort::BeginPrivateStep(const std::string& receiverId){
+    auto& s=*implementation;Need(s.phase=="Attached"&&!s.recovery&&!s.privateStep,"private_step_closed_cohort_required");s.Check();
+    Need(s.privateLife->serial<std::numeric_limits<std::uint64_t>::max(),"private_step_serial_exhausted");
+    auto step=std::make_unique<PrivateStepSnapshot>();step->actor=s.controllers.size();
+    for(std::size_t i=0;i<s.controllers.size();++i){
+        auto node=s.controllers[i].controller;const auto state=node->PeerState(true);
+        Need(state.referenceCaptureFinished&&state.safe,"private_step_all_original_references_and_safe_boundaries_required");
+        Need(state.phase!="ExternalStop"&&state.phase!="InvalidObservation","private_step_failed_or_cancelled_participant");
+        if(!s.privateBarrier)Need(node->PrivateMutationReceipts().empty(),"private_step_learning_preceded_original_reference_barrier");
+        if(s.specs[i].receiverId==receiverId)step->actor=i;
+        step->states.push_back(state);step->configurations.push_back(PrivateControllerConfig(*node));
+    }
+    Need(step->actor<s.controllers.size()&&!step->states[step->actor].terminal,"private_step_unknown_or_finished_actor");
+    step->receiptStart=s.controllers[step->actor].controller->PrivateMutationReceipts().size();
+    step->physical=NormalizePrivateSource(s.PhysicalModel(),s.bindings);
+    WatchPrivateStep(s.bindings.network.Get(),s.bindings.network.Get(),step->identities);
+    step->serial=++s.privateLife->serial;s.privateBarrier=true;s.privateStep=std::move(step);
+}
+bool AxoneArborTrainingCohort::PrivateStepReady(const std::string& receiverId)const{
+    const auto& s=*implementation;Need(s.phase=="Attached"&&!s.recovery,"private_step_attached_cohort_required");s.Check(!s.privateStep);
+    for(std::size_t i=0;i<s.specs.size();++i)if(s.specs[i].receiverId==receiverId){
+        if(s.privateStep)Need(i==s.privateStep->actor,"private_step_another_actor_is_running");
+        const auto value=s.controllers[i].controller->PeerState(false);return value.referenceCaptureFinished&&value.safe;
+    }
+    throw std::invalid_argument("private_step_unknown_receiver");
+}
+void AxoneArborTrainingCohort::CheckPrivateWitness(const AxonePrivatePeerWitness& witness)const{
+    const auto& s=*implementation;const auto& proof=*witness.implementation;const auto life=proof.life.lock();
+    Need(life&&life==s.privateLife&&life->alive&&life->serial==proof.serial&&s.privateStep&&s.privateStep->serial==proof.serial&&
+        s.phase=="Attached"&&!s.recovery&&proof.owner==this,"private_peer_witness_expired_or_wrong_cohort");
+    s.Check();CheckPrivateIdentities(proof.identities,nullptr,s.frequency);
+    Need(s.bindings.network->GetEnvironment()->GetTime().GetTime()==proof.clock,"private_peer_transition_advanced_or_reset_clock");
+    Need(NormalizePrivateSource(s.PhysicalModel(),s.bindings)==proof.physical,"private_peer_model_changed_after_issuance");
+    Need(proof.sessions.size()==s.controllers.size()&&proof.configurations.size()==s.controllers.size(),"private_peer_roster_changed");
+    for(std::size_t i=0;i<s.controllers.size();++i){auto node=s.controllers[i].controller;
+        Need(!node->IsPresentationOpen()&&!node->IsPrivateMutationOpen()&&node->PeerState(false).session==proof.sessions[i]&&
+            PrivateControllerConfig(*node)==proof.configurations[i],"private_peer_session_or_configuration_changed");}
+}
+std::shared_ptr<const AxonePrivatePeerWitness> AxoneArborTrainingCohort::FinishPrivateStep(){
+    auto& s=*implementation;Need(s.phase=="Attached"&&!s.recovery&&s.privateStep,"private_step_not_open");
+    auto& step=*s.privateStep;
+    for(const auto& item:s.controllers)Need(!item.controller->IsPresentationOpen()&&!item.controller->IsPrivateMutationOpen(),"private_step_close_current_window_first");
+    Need(s.controllers[step.actor].controller->PeerState(false).safe,"private_step_finish_anchor_pair_or_final_pass_first");
+    try{
+        s.Check(false);for(const auto& item:s.controllers)Need(!item.controller->IsPresentationOpen()&&!item.controller->IsPrivateMutationOpen(),"private_step_open_presentation_or_write");
+        auto actor=s.controllers[step.actor].controller;auto receiver=s.controllers[step.actor].probeBindings.receiver;
+        const auto after=actor->PeerState(true);const auto& before=step.states[step.actor];
+        Need(after.session==before.session&&after.runId==before.runId&&after.safe&&after.actual>before.actual&&
+            after.requested-before.requested==after.actual-before.actual,"private_step_actor_history_or_safe_boundary");
+        Need(!after.terminal||after.phase=="Exact"||after.phase=="OutsideTolerance"||after.phase=="BudgetExhausted"||after.phase=="MissingInitialReference", "private_step_actor_failed_or_cancelled");
+        for(std::size_t i=0;i<s.controllers.size();++i){
+            Need(PrivateControllerConfig(*s.controllers[i].controller)==step.configurations[i],"private_step_controller_configuration_changed");
+            if(i!=step.actor)Need(s.controllers[i].controller->PeerState(false)==step.states[i],"private_step_peer_algorithm_was_not_paused");
+        }
+        const auto receipts=actor->PrivateMutationReceipts();Need(receipts.size()>=step.receiptStart,"private_step_writer_history_replaced");
+        auto tree=before.treeRevision,bank=before.receiverRevision;bool treeChanged=false,bankChanged=false;QJsonArray journal;
+        for(std::size_t i=step.receiptStart;i<receipts.size();++i){const auto& row=receipts[i];
+            Need(row&&row->committed_&&row->producer_==actor.Get()&&row->network_==s.bindings.network.Get()&&
+                row->producerIdentity_.IsCurrent()&&row->networkIdentity_.IsCurrent()&&row->session_==before.session&&row->ordinal_==i+1&&
+                row->frequency_==s.frequency&&row->controllerVersion_==s.specs[step.actor].controllerVersion&&
+                row->beforeTree_==tree&&row->beforeReceiver_==bank,"private_step_untrusted_or_discontinuous_writer_receipt");
+            if(row->kind_==AxonePrivateMutationReceipt::Kind::TerminalDelays){
+                Need(row->afterReceiver_==bank,"private_step_delay_changed_receiving_domain");treeChanged|=tree!=row->afterTree_;
+            }else{Need(row->afterTree_==tree,"private_step_bank_changed_axonal_domain");bankChanged|=bank!=row->afterReceiver_;}
+            tree=row->afterTree_;bank=row->afterReceiver_;journal.append(row->Report());
+        }
+        Need(tree==after.treeRevision&&bank==after.receiverRevision,"private_step_actual_writer_state_does_not_match_receipts");
+        const auto physical=NormalizePrivateSource(s.PhysicalModel(false),s.bindings);
+        Need(OutsidePrivateDomains(step.physical,s.bindings,receiver.Get(),treeChanged,bankChanged)==
+            OutsidePrivateDomains(physical,s.bindings,receiver.Get(),treeChanged,bankChanged),"private_step_unowned_parameters_or_graph_changed");
+        CheckPrivateIdentities(step.identities,bankChanged?receiver.Get():nullptr,s.frequency);
+        if(bankChanged&&s.feedbackAdmissionIssued)s.feedbackRoster->RefreshValidatedBank(receiver.Get());
+        s.Check();
+        auto proof=std::make_unique<AxonePrivatePeerWitness::Impl>();proof->owner=this;proof->life=s.privateLife;proof->serial=step.serial;
+        proof->actor=step.actor;proof->physical=physical;proof->configurations=step.configurations;proof->physicalPresentations=after.actual-before.actual;
+        proof->clock=s.bindings.network->GetEnvironment()->GetTime().GetTime();
+        WatchPrivateStep(s.bindings.network.Get(),s.bindings.network.Get(),proof->identities);
+        for(std::size_t i=0;i<s.controllers.size();++i){
+            const auto node=s.controllers[i].controller;proof->sessions.push_back(node->PeerState(false).session);
+            if(i==step.actor)continue;
+            const auto current=InspectAxoneNativeModel(s.controllers[i].probeBindings);
+            AxonePrivatePeerWitness::Impl::Peer peer;peer.node=node.Get();peer.update.before=step.states[i];
+            peer.update.revision=NmsdkTools::CanonicalModelDataSha256(current).toStdString();
+            peer.update.treeRevision=current["tree_sha256"].toString().toStdString();peer.update.receiverRevision=current["receiver_sha256"].toString().toStdString();
+            peer.update.changedReceiver=bankChanged?receiver.Get():nullptr;proof->peers.push_back(std::move(peer));
+        }
+        proof->report={{"kind","axone_validated_private_peer_step"},{"schema_version",1},{"run_id",QString::fromStdString(s.runId)},
+            {"step_serial",QString::number(qulonglong(step.serial))},{"receiver_id",QString::fromStdString(s.specs[step.actor].receiverId)},
+            {"actual_actor_presentations",int(proof->physicalPresentations)},{"private_receipts",journal},
+            {"physical_clock_at_adoption",QString::number(qulonglong(proof->clock))},
+            {"tree_changed",treeChanged},{"receiving_bank_changed",bankChanged},{"whole_retained_context_verified",true},
+            {"source_packet_split",false},{"shared_edit_authorized",false},{"native_execution_attested",false},
+            {"references_recaptured",false},{"peer_algorithms_restarted",false},{"fractional_delays_reinitialized",false}};
+        auto witness=std::shared_ptr<AxonePrivatePeerWitness>(new AxonePrivatePeerWitness(std::move(proof)));
+        CheckPrivateWitness(*witness);
+        for(std::size_t i=0;i<s.controllers.size();++i)if(i!=step.actor)s.controllers[i].controller->AdoptPrivatePeer(*witness);
+        CheckPrivateWitness(*witness);
+        s.privateSteps.append(witness->Report());s.privateStep.reset();return witness;
+    }catch(const std::exception& error){
+        s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";s.privateLife->alive=false;
+        // Preserve the actual physics and all reports. Release only these
+        // still-identifiable controllers' authorities; never delete, Reset,
+        // restore a foreign revision or restart an algorithm after failure.
+        for(std::size_t i=0;i<s.controllers.size();++i)if(s.controllerIdentities[i].IsCurrent()){
+            try{s.RecordSession(i,"private_step_validation_failed");s.controllers[i].controller->CancelSession("private_step_validation_failed");}catch(...){}
+        }
+        throw;
+    }
+}
 bool AxoneArborTrainingCohort::Detach(){
     auto& s=*implementation;Need(s.phase=="Attached","arbor_cohort_closed_attachment_required");
     // Do not cancel another closed session if any recipient is still observing.
+    if(s.privateStep){s.reason="arbor_cohort_detach_open_private_step";return false;}
     try{s.Check();for(const auto& item:s.controllers)if(item.controller->IsPresentationOpen()||item.controller->IsPrivateMutationOpen()){
             s.reason="arbor_cohort_detach_open_presentation_or_mutation";return false;}}
     catch(const std::exception& error){s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";return false;}
@@ -420,6 +613,16 @@ bool AxoneArborTrainingCohort::Cancel(const std::string& reason){
     if(s.controllers.empty()&&s.helpers.empty())return !s.recovery;
     for(std::size_t i=0;i<s.controllers.size();++i)if(s.controllerIdentities[i].IsCurrent()&&s.controllers[i].controller->IsPrivateMutationOpen()){
         s.reason="arbor_cohort_cannot_cancel_open_private_mutation";return false;}
+    s.privateLife->alive=false;
+    if(s.privateStep){
+        // Close only our identifiable sessions before checking an interrupted
+        // world's final invariants. A bank may already have been replaced;
+        // failure of that check must not leave the old peer leases active.
+        for(std::size_t i=0;i<s.controllers.size();++i)if(s.controllerIdentities[i].IsCurrent()){
+            try{s.RecordSession(i,"private_step_interrupted");s.controllers[i].controller->CancelSession(reason);s.RecordSession(i,"private_step_stopped");}catch(...){}
+        }
+        s.privateStep.reset();
+    }
     try{s.Check();for(std::size_t i=0;i<s.controllers.size();++i){s.RecordSession(i,"before_cancel");s.controllers[i].controller->CancelSession(reason);s.RecordSession(i,"after_cancel");}
         s.RemoveClosed(false);s.reason=reason;s.phase="Cancelled";return !s.recovery;
     }catch(const std::exception& error){s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";return false;}
@@ -427,15 +630,21 @@ bool AxoneArborTrainingCohort::Cancel(const std::string& reason){
 bool AxoneArborTrainingCohort::Attached()const{return implementation->phase=="Attached";}
 bool AxoneArborTrainingCohort::RecoveryRequired()const{return implementation->recovery;}
 QJsonObject AxoneArborTrainingCohort::Report()const{
-    const auto& s=*implementation;return {{"kind","axone_arbor_training_controller_cohort"},{"schema_version",1},
+    const auto& s=*implementation;std::set<QString> seen;QString previous;bool alternated=false;
+    for(const auto& step:s.privateSteps){const auto receiver=step.toObject()["receiver_id"].toString();
+        alternated=alternated||(seen.count(receiver)&&receiver!=previous);seen.insert(receiver);previous=receiver;}
+    return {{"kind","axone_arbor_training_controller_cohort"},{"schema_version",1},
         {"run_id",QString::fromStdString(s.runId)},{"phase",QString::fromStdString(s.phase)},{"reason",QString::fromStdString(s.reason)},
         {"attached",Attached()},{"recovery_required",s.recovery},{"attachment_rollback_verified",s.attachmentRollbackVerified},
         {"declared_controllers",int(s.specs.size())},{"controllers_remaining",int(s.controllers.size())},
         {"declared_feedback_rosters",int(s.feedbackSpecs.size())},{"helpers_remaining",int(s.helpers.size())},
         {"feedback_attachments",s.helperAttachments},{"feedback_admission_current",s.feedbackRoster->valid},
         {"attachments",s.attachments},{"detachments",s.detachments},{"sessions",s.sessions},
+        {"private_reference_barrier_established",s.privateBarrier},{"private_step_open",bool(s.privateStep)},
+        {"verified_private_steps",s.privateSteps},{"private_peer_continuation_implemented",true},
         {"physical_steps_performed_by_cohort",0},{"delay_authority_acquired_on_attachment",false},
-        {"interleaved_training_performed",false},{"shared_plasticity_performed",false},{"classifier_accepted",false},
+        {"interleaved_training_performed",alternated},{"interleaved_physical_coordinator_implemented",false},
+        {"shared_plasticity_performed",false},{"classifier_accepted",false},
         {"partial_probe_result_retained_by_cohort",false},{"sample_sink_remains_callers_responsibility",true},
         {"foreign_revision_bypass_permitted",false},{"fresh_joint_evaluation_required",true}};
 }

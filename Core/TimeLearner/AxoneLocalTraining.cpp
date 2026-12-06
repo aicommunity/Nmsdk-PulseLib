@@ -56,7 +56,7 @@ struct AxoneLocalTraining::Impl {
     };
     std::vector<RetainedReceiver> retainedReceivers;
     mutable std::size_t fullAuxiliaryReads=0,teacherNormalizations=0;
-    QJsonArray eventJournal,trialJournal,editJournal;
+    QJsonArray eventJournal,trialJournal,editJournal,peerTransitions;
     std::vector<ReferenceEvidence> initialEvidence;
     std::optional<CapturedReferences> references;
     std::unique_ptr<FinalVerificationSession> final;
@@ -380,6 +380,33 @@ unsigned AxoneLocalTraining::Actual()const{return implementation->actual;}
 unsigned AxoneLocalTraining::Completed()const{return implementation->completed;}
 std::string AxoneLocalTraining::State()const{return implementation->state;}
 std::string AxoneLocalTraining::Reason()const{return implementation->reason;}
+AxoneTrainingPeerState AxoneLocalTraining::PeerState()const{
+    const auto& s=*implementation;AxoneTrainingPeerState value;
+    value.runId=s.runId;value.phase=s.state;value.revision=s.revision;value.requested=s.requested;value.actual=s.actual;
+    value.completed=s.completed;value.rawCompleted=s.rawCompleted;value.epoch=s.epoch;value.localEpochs=s.localEpochs;value.terminal=s.terminal;
+    value.referenceCaptureFinished=s.referenceIndex==s.physical.paths.size()||s.terminal;
+    value.safe=!s.probe.Running()&&!s.pending&&(s.terminal||s.state=="LocalPlasticity");
+    value.referencesIdentity=s.references?&*s.references:nullptr;value.finalIdentity=s.final.get();
+    value.certificateIdentity=s.certificate?&*s.certificate:nullptr;value.latentTicks=s.latentTicks;
+    if(s.references){value.referenceRevision=s.references->InitialModelRevision();value.referenceInputs=s.references->Inputs();}
+    return value;
+}
+void AxoneLocalTraining::ApplyPeerRevision(std::string revision,RDK::UContainer* changedReceiver){
+    auto& s=*implementation;const auto before=PeerState();
+    Need(before.safe&&revision==s.Revision(),"local_peer_requires_safe_verified_boundary");
+    // Only the actor's bank may have changed. All other retained receivers
+    // keep their previous exact revision; their observers are never rebased.
+    for(auto& row:s.retainedReceivers)if(row.receiver.Get()==changedReceiver){
+        Need(row.identity.IsCurrent(),"local_peer_retained_receiver_replaced");
+        row.revision=row.observer->Read(row.receiver.Get(),row.ports,true);
+        Need(!row.revision.isEmpty(),"local_peer_retained_receiver_invalid");
+    }
+    QJsonObject record{{"before_revision",Text(s.revision)},{"after_revision",Text(revision)},
+        {"own_epoch",int(s.epoch)},{"local_epochs",int(s.localEpochs)},{"latent_ticks",Numbers(s.latentTicks)},
+        {"references_recaptured",false},{"learning_restarted",false},{"certificate_rewritten",false}};
+    s.revision.swap(revision);auto after=PeerState();after.revision=before.revision;
+    Need(after==before,"local_peer_transition_changed_algorithm_history");s.peerTransitions.append(record);
+}
 QJsonObject AxoneLocalTraining::Report()const{
     const auto& s=*implementation;QJsonArray parameters;
     for(const auto& p:s.config.rules)parameters.append(QJsonObject{{"trace_time_constant_s",p.traceTimeConstant},{"learning_rate_s",p.learningRate},
@@ -391,7 +418,7 @@ QJsonObject AxoneLocalTraining::Report()const{
         {"source_isi_s",Numbers(s.config.sourceIsi)},{"window_end_tick",int(s.config.endTick)},{"model_epoch",int(s.epoch)},
         {"maximum_delay_ticks",int(s.config.maximumDelayTicks)},{"frequency_hz",int(s.Frequency())},{"teacher_first_isi_s",s.config.teacherFirstIsi},
         {"current_model_revision",Text(s.revision)},{"feedback_context",s.expectedAux},{"feedback_event_threshold",s.config.feedbackEventThreshold},
-        {"plasticity_enabled",s.config.plasticityEnabled},{"rules",parameters},{"journal",s.trialJournal},{"edit_journal",s.editJournal},
+        {"plasticity_enabled",s.config.plasticityEnabled},{"rules",parameters},{"journal",s.trialJournal},{"edit_journal",s.editJournal},{"peer_transitions",s.peerTransitions},
         {"normalization","frozen_receiving_banks"},{"rule_input_policy","actual_terminal_and_delivered_feedback_edges_only"},
         {"trace_reset_policy","fresh_traces_per_reset_presentation_fractional_delay_retained"},
         {"classification_evaluated",false},{"portable_training_proof",false},{"verification_protocol",EncodeVerificationProtocol(s.config.protocol)}};

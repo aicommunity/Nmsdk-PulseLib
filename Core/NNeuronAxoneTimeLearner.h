@@ -72,6 +72,9 @@ protected:
     bool AReset(void) override;
     bool ACalculate(void) override;
 private:
+    friend class TimeLearner::AxoneArborTrainingCohort;
+    TimeLearner::AxoneTrainingPeerState PeerState(bool checkCurrent)const;
+    void AdoptPrivatePeer(const TimeLearner::AxonePrivatePeerWitness&);
     struct Impl;
     std::unique_ptr<Impl> implementation;
     std::uint64_t privateMutationSessionSerial=0;

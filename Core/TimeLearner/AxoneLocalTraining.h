@@ -3,6 +3,7 @@
 #include "AxoneLocalTimingRule.h"
 #include "../NAxoneDelay.h"
 #include <optional>
+#include "AxonePeerContinuation.h"
 
 namespace NMSDK::TimeLearner {
 enum class AxoneLocalFeedbackMode { PhysicalTeacher, ReceiverActivity };
@@ -93,6 +94,9 @@ public:
     std::string Reason() const;
     QJsonObject Report() const;
 private:
+    friend class NMSDK::NNeuronAxoneTimeLearner;
+    AxoneTrainingPeerState PeerState()const;
+    void ApplyPeerRevision(std::string,RDK::UContainer* changedReceiver);
     struct Impl;
     std::unique_ptr<Impl> implementation;
 };

@@ -402,6 +402,25 @@ std::vector<std::shared_ptr<const AxonePrivateMutationReceipt>> NNeuronAxoneTime
 }
 bool NNeuronAxoneTimeLearner::IsPrivateMutationOpen()const{return implementation->privateMutationInProgress;}
 bool NNeuronAxoneTimeLearner::PrivateMutationRecoveryRequired()const{return implementation->privateMutationRecoveryRequired;}
+AxoneTrainingPeerState NNeuronAxoneTimeLearner::PeerState(bool checkCurrent)const{
+    auto& s=*implementation;
+    Need((bool(s.managed)!=bool(s.local))&&s.privateMutationSession>0&&!s.privateMutationInProgress&&!s.privateMutationRecoveryRequired,
+        "peer_training_session_required");
+    if(checkCurrent){s.Revision(true);s.CheckExposure();}
+    auto result=s.managed?s.managed->PeerState():s.local->PeerState();result.session=s.privateMutationSession;
+    result.treeRevision=s.expectedTree;result.receiverRevision=s.expectedReceiver;return result;
+}
+void NNeuronAxoneTimeLearner::AdoptPrivatePeer(const AxonePrivatePeerWitness& witness){
+    auto& s=*implementation;const auto& update=witness.CheckPeer(this,PeerState(false));
+    Need(update.treeRevision==s.treeObserver.Read(s.tree,s.treePorts,true).toStdString()&&
+        update.receiverRevision==s.expectedReceiver&&update.receiverRevision==s.receiverObserver.Read(s.receiver,s.receiverPorts,true).toStdString(),
+        "peer_transition_changed_selected_receiver_or_tree_proof");
+    try{
+        s.expectedTree=update.treeRevision;
+        if(s.managed)s.managed->ApplyPeerRevision(update.revision);else s.local->ApplyPeerRevision(update.revision,update.changedReceiver);
+        s.Revision(true);s.CheckExposure();PublishState();witness.ConsumePeer(this);
+    }catch(...){s.privateMutationRecoveryRequired=true;s.active=false;s.Release();throw;}
+}
 void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& expectedSourceTicks,unsigned endTick,bool jointVerification){
     auto& state=*implementation;
     Need(!state.managed && ControllerVersion.GetData()==1,"terminal_diagnostic_requires_controller_version_1");
