@@ -16,6 +16,7 @@ QJsonArray Numbers(const std::vector<double>& values){QJsonArray out;for(double 
 struct AxoneArborInterleavedTraining::Impl {
     std::string runId,phase="Idle",stage="OriginalReferences",reason;
     AxoneArborBindings bindings;std::vector<AxoneArborInterleavedItem> items;
+    const UEnvironment* environment=nullptr;unsigned frequency=0;
     std::unique_ptr<AxoneArborTrainingCohort> cohort;
     std::vector<UEPtr<NNeuronAxoneTimeLearner>> nodes;
     std::vector<UEPtr<NDatasetMatrix>> sourcePrograms;
@@ -46,6 +47,10 @@ struct AxoneArborInterleavedTraining::Impl {
     void CheckLives(UContainer* replacedBank=nullptr)const{
         for(const auto& row:watched)if(!replacedBank||row.receivingRoot!=replacedBank||row.node.Get()==replacedBank)
             Need(row.identity.IsCurrent(),"arbor_interleaved_physical_object_replaced");
+        Need(bindings.network->GetEnvironment().Get()==environment&&bindings.network->GetEnvironment()->GetModel()==bindings.network&&
+            bindings.network->GetTimeStep()==frequency,"arbor_interleaved_environment_or_root_clock_changed");
+        for(const auto& row:watched)if(!replacedBank||row.receivingRoot!=replacedBank||row.node.Get()==replacedBank)
+            Need(row.node->GetTimeStep()==frequency,"arbor_interleaved_physical_clock_changed");
     }
     QJsonObject Whole()const{
         CheckLives();const auto identified=NmsdkTools::IdentifyModel(bindings.network.Get());
@@ -121,6 +126,7 @@ AxoneArborInterleavedTraining::AxoneArborInterleavedTraining(std::string runId,c
     std::vector<AxoneArborInterleavedItem> items,std::function<void(const AxoneArborSample&)> sink):implementation(std::make_unique<Impl>()){
     auto& s=*implementation;Need(!runId.empty()&&runId.size()<=80&&!items.empty()&&items.size()<=16,"arbor_interleaved_invalid_run_or_count");
     NmsdkTools::InspectAxoneArborBindings(bindings);s.bindings=bindings;s.runId=std::move(runId);s.items=std::move(items);s.jointSink=std::move(sink);
+    s.environment=bindings.network->GetEnvironment().Get();s.frequency=bindings.network->GetTimeStep();
     std::set<std::string> ids,names;const auto frequency=bindings.network->GetTimeStep();std::size_t pulses=0;
     for(std::size_t i=0;i<s.items.size();++i){auto& item=s.items[i];auto& spec=item.controller;const AxoneArborReceiverBinding* receiver=nullptr;
         for(const auto& candidate:bindings.receivers)if(candidate.id==spec.receiverId)receiver=&candidate;
