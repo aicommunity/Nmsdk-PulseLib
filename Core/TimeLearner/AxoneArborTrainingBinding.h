@@ -38,4 +38,36 @@ struct AxoneArborTrainingDetachmentResult {
 // An open presentation is rejected without truncating it or releasing leases.
 RDK_LIB_TYPE AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingController(
     const AxoneArborBindings&,NNeuronAxoneTimeLearner&);
+
+// Installs the complete controller roster before any session starts. Every
+// controller retains its own existing terminal-delay authority and algorithm;
+// no authority is acquired by attachment. The passive arbor is inspected once,
+// and every subsequent insertion must preserve that exact physical model,
+// object lives, clock and original scheduler order.
+//
+// This is ownership support for future interleaving, not an interleaved trainer
+// or permission to ignore foreign model revisions. Local feedback helpers and
+// typed private-change witnesses still need their own explicit admission.
+class RDK_LIB_TYPE AxoneArborTrainingCohort {
+public:
+    AxoneArborTrainingCohort(std::string runId,const AxoneArborBindings&,
+        std::vector<AxoneArborTrainingControllerSpec>);
+    ~AxoneArborTrainingCohort();
+    AxoneArborTrainingCohort(const AxoneArborTrainingCohort&)=delete;
+    AxoneArborTrainingCohort& operator=(const AxoneArborTrainingCohort&)=delete;
+    bool Attach();
+    const std::vector<AxoneArborTrainingControllerResult>& Controllers() const;
+    // Refuses the whole operation before mutation if any window is open.
+    // Captures terminal reports before cancellation; preserves current physics.
+    bool Detach();
+    // Explicit interruption may close partial probes, then removes only the
+    // still-identifiable own controllers. It never advances physical time.
+    bool Cancel(const std::string& reason);
+    bool Attached() const;
+    bool RecoveryRequired() const;
+    QJsonObject Report() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> implementation;
+};
 }
