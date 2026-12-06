@@ -163,7 +163,7 @@ AxoneArborTrainingDetachmentResult DetachAxoneArborTrainingController(
         Need(b.network && controller.GetOwner()==b.network &&
             b.network->GetComponentL<NNeuronAxoneTimeLearner>(controller.GetName(),true).Get()==&controller,
             "arbor_training_detach_foreign_controller");
-        Need(!controller.IsPresentationOpen(),"arbor_training_detach_open_presentation");
+        Need(!controller.IsPresentationOpen()&&!controller.IsPrivateMutationOpen(),"arbor_training_detach_open_presentation_or_mutation");
         const auto token=controller.ObserveIdentity();const auto name=controller.GetName();
         const auto before=WithoutController(NmsdkTools::IdentifyModel(b.network.Get()),name);
         const auto time=b.network->GetEnvironment()->GetTime().GetTime();std::vector<Watched> retained;
@@ -284,7 +284,11 @@ struct AxoneArborTrainingCohort::Impl {
     }
     void RecordSession(std::size_t i,const char* stage){
         auto node=controllers[i].controller;QJsonObject row{{"receiver_id",QString::fromStdString(specs[i].receiverId)},
-            {"stage",stage},{"presentation_open",node->IsPresentationOpen()},{"classifier_accepted",false}};
+            {"stage",stage},{"presentation_open",node->IsPresentationOpen()},{"classifier_accepted",false},
+            {"private_mutation_open",node->IsPrivateMutationOpen()},
+            {"private_mutation_recovery_required",node->PrivateMutationRecoveryRequired()}};
+        QJsonArray receipts;for(const auto& receipt:node->PrivateMutationReceipts())receipts.append(receipt->Report());
+        row["private_mutation_receipts"]=receipts;
         try{
             if(specs[i].controllerVersion==2)row["training"]=node->ManagedTrainingReport();
             else row["training"]=node->LocalTrainingReport();
@@ -292,7 +296,7 @@ struct AxoneArborTrainingCohort::Impl {
         sessions.append(row);
     }
     void RemoveClosed(bool recordSessions){
-        Check();for(const auto& item:controllers)Need(!item.controller->IsPresentationOpen(),"arbor_cohort_detach_open_presentation");
+        Check();for(const auto& item:controllers)Need(!item.controller->IsPresentationOpen()&&!item.controller->IsPrivateMutationOpen(),"arbor_cohort_detach_open_presentation_or_mutation");
         const auto physical=PhysicalModel();const auto time=bindings.network->GetEnvironment()->GetTime().GetTime();
         std::set<UContainer*> own;for(const auto& item:controllers)own.insert(item.controller.Get());for(const auto& helper:helpers)own.insert(helper.node.Get());
         std::vector<Watched> retained;
@@ -405,8 +409,8 @@ AxoneLocalFeedbackBindings AxoneArborTrainingCohort::Feedback(const std::string&
 bool AxoneArborTrainingCohort::Detach(){
     auto& s=*implementation;Need(s.phase=="Attached","arbor_cohort_closed_attachment_required");
     // Do not cancel another closed session if any recipient is still observing.
-    try{s.Check();for(const auto& item:s.controllers)if(item.controller->IsPresentationOpen()){
-            s.reason="arbor_cohort_detach_open_presentation";return false;}}
+    try{s.Check();for(const auto& item:s.controllers)if(item.controller->IsPresentationOpen()||item.controller->IsPrivateMutationOpen()){
+            s.reason="arbor_cohort_detach_open_presentation_or_mutation";return false;}}
     catch(const std::exception& error){s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";return false;}
     try{s.RemoveClosed(true);s.phase="Detached";return true;}
     catch(const std::exception& error){s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";return false;}
@@ -414,6 +418,8 @@ bool AxoneArborTrainingCohort::Detach(){
 bool AxoneArborTrainingCohort::Cancel(const std::string& reason){
     Need(!reason.empty(),"arbor_cohort_missing_cancellation_reason");auto& s=*implementation;
     if(s.controllers.empty()&&s.helpers.empty())return !s.recovery;
+    for(std::size_t i=0;i<s.controllers.size();++i)if(s.controllerIdentities[i].IsCurrent()&&s.controllers[i].controller->IsPrivateMutationOpen()){
+        s.reason="arbor_cohort_cannot_cancel_open_private_mutation";return false;}
     try{s.Check();for(std::size_t i=0;i<s.controllers.size();++i){s.RecordSession(i,"before_cancel");s.controllers[i].controller->CancelSession(reason);s.RecordSession(i,"after_cancel");}
         s.RemoveClosed(false);s.reason=reason;s.phase="Cancelled";return !s.recovery;
     }catch(const std::exception& error){s.reason=error.what();s.recovery=true;s.phase="RecoveryRequired";return false;}

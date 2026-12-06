@@ -21,6 +21,25 @@
 namespace NMSDK {
 using namespace RDK;
 using namespace TimeLearner;
+namespace TimeLearner {
+AxonePrivateMutationReceipt::AxonePrivateMutationReceipt(Kind kind,const NNeuronAxoneTimeLearner* producer,const UNet* network,
+    UModuleIdentityObservation producerIdentity,UModuleIdentityObservation networkIdentity,
+    std::uint64_t session,std::uint64_t ordinal,std::uint64_t clock,unsigned frequency,int version,
+    std::string runId,std::string beforeTree,std::string beforeReceiver):kind_(kind),producer_(producer),network_(network),
+    producerIdentity_(std::move(producerIdentity)),networkIdentity_(std::move(networkIdentity)),session_(session),ordinal_(ordinal),clock_(clock),
+    frequency_(frequency),controllerVersion_(version),runId_(std::move(runId)),beforeTree_(std::move(beforeTree)),beforeReceiver_(std::move(beforeReceiver)){}
+QJsonObject AxonePrivateMutationReceipt::Report()const{
+    return {{"kind","axone_committed_private_mutation_receipt"},{"schema_version",1},
+        {"transaction",kind_==Kind::TerminalDelays?"terminal_delays":"receiving_banks"},{"committed",committed_},
+        {"run_id",QString::fromStdString(runId_)},{"session_serial",QString::number(qulonglong(session_))},
+        {"sequence",QString::number(qulonglong(ordinal_))},{"physical_clock",QString::number(qulonglong(clock_))},
+        {"frequency",int(frequency_)},{"controller_version",controllerVersion_},
+        {"before_tree",QString::fromStdString(beforeTree_)},{"after_tree",QString::fromStdString(afterTree_)},
+        {"before_receiver",QString::fromStdString(beforeReceiver_)},{"after_receiver",QString::fromStdString(afterReceiver_)},
+        {"physical_parameters_changed",beforeTree_!=afterTree_||beforeReceiver_!=afterReceiver_},
+        {"peer_adoption_authorized",false},{"native_execution_attested",false}};
+}
+}
 namespace {
 using namespace RDK;
 using namespace TimeLearner;
@@ -95,6 +114,9 @@ struct NNeuronAxoneTimeLearner::Impl {
     std::function<void(const AxoneLearnerSample&)> sink;
     std::unique_ptr<AxoneManagedTraining> managed;
     std::unique_ptr<AxoneLocalTraining> local;
+    std::uint64_t privateMutationSession=0;
+    std::vector<std::shared_ptr<const AxonePrivateMutationReceipt>> privateMutations;
+    bool privateMutationRecoveryRequired=false,privateMutationInProgress=false;
 
     explicit Impl(NNeuronAxoneTimeLearner* value):owner(value),delayAuthority(value){}
     ~Impl(){Release();}
@@ -261,6 +283,7 @@ struct NNeuronAxoneTimeLearner::Impl {
         }
     }
     void Revision(bool full=false,bool ownReceiverEdit=false){
+        Need(!privateMutationRecoveryRequired,"private_mutation_receipt_recovery_required");
         // Check non-owning tokens before dereferencing cached physical pointers.
         CheckIdentities(ownReceiverEdit);
         Need(Configuration()==configuration,"controller_configuration_changed");CheckOrder();
@@ -307,6 +330,7 @@ void NNeuronAxoneTimeLearner::PublishState(){
     CompletedObservations=int(implementation->completed);TerminalAlignmentVerified=implementation->verified;
 }
 void NNeuronAxoneTimeLearner::Free(void){
+    Need(!implementation->privateMutationInProgress,"cannot_free_open_private_mutation");
     AdvanceIdentityObservation();
     // A storage-pooled controller must not retain a client's callback,
     // verification flag, observations or references into its former network.
@@ -314,6 +338,7 @@ void NNeuronAxoneTimeLearner::Free(void){
     implementation=std::make_unique<Impl>(this);PublishState();UNet::Free();
 }
 bool NNeuronAxoneTimeLearner::ADefault(void){
+    Need(!implementation->privateMutationInProgress,"cannot_default_open_private_mutation");
     implementation=std::make_unique<Impl>(this);
     ControllerVersion=1;SourcePath="DatasetMatrix.Generator1";TreePath="Axon";ReceiverPath="Neuron";
     PathBindings=R"({"schema_version":1,"paths":[]})";MaximumPresentations=2048;MaximumInternodeDelay=.6;AlignmentTolerance=0.;
@@ -336,11 +361,47 @@ void NNeuronAxoneTimeLearner::BeginSession(const std::string& runId){
     Need(!runId.empty() && implementation->phase!="Observing" &&
         (!implementation->managed || !implementation->managed->Running()) &&
         (!implementation->local || !implementation->local->Running()),"invalid_session_boundary_or_run_id");
+    Need(!implementation->privateMutationRecoveryRequired&&!implementation->privateMutationInProgress,"private_mutation_receipt_recovery_required");
+    Need(privateMutationSessionSerial<std::numeric_limits<std::uint64_t>::max(),"private_mutation_session_serial_exhausted");
     auto sink=implementation->sink;implementation=std::make_unique<Impl>(this);implementation->sink=std::move(sink);implementation->runId=runId;
-    try{implementation->Bind();implementation->Acquire();implementation->active=true;implementation->phase="ReadyForPresentation";}
+    try{implementation->Bind();implementation->privateMutations.reserve(2*unsigned(MaximumPresentations.GetData())+1);
+        implementation->privateMutationSession=++privateMutationSessionSerial;
+        implementation->Acquire();implementation->active=true;implementation->phase="ReadyForPresentation";}
     catch(const std::exception& error){implementation->reason=error.what();implementation->phase="InvalidBinding";PublishState();throw;}
     PublishState();
 }
+std::shared_ptr<AxonePrivateMutationReceipt> NNeuronAxoneTimeLearner::BeginPrivateMutation(bool receivingBanks){
+    auto& s=*implementation;
+    Need(s.active&&!s.privateMutationRecoveryRequired&&!s.privateMutationInProgress&&!IsPresentationOpen(),"private_mutation_closed_boundary_required");
+    Need(s.privateMutationSession>0&&s.privateMutations.size()<s.privateMutations.capacity(),"private_mutation_journal_capacity");
+    Need(s.ownerIdentity.IsCurrent()&&s.networkIdentity.IsCurrent()&&s.network&&s.network->GetEnvironment()&&
+        s.network->GetTimeStep()==s.frequency,"private_mutation_owner_changed");
+    // Allocate before the first physical write. Publication later only moves
+    // prepared digests and copies a shared_ptr into this reserved journal.
+    auto result=std::shared_ptr<AxonePrivateMutationReceipt>(new AxonePrivateMutationReceipt(
+        receivingBanks?AxonePrivateMutationReceipt::Kind::ReceivingBanks:AxonePrivateMutationReceipt::Kind::TerminalDelays,
+        this,s.network.Get(),s.ownerIdentity,s.networkIdentity,s.privateMutationSession,s.privateMutations.size()+1,
+        s.network->GetEnvironment()->GetTime().GetTime(),s.frequency,ControllerVersion.GetData(),s.runId,s.expectedTree,s.expectedReceiver));
+    s.privateMutationInProgress=true;return result;
+}
+void NNeuronAxoneTimeLearner::PublishPrivateMutation(const std::shared_ptr<AxonePrivateMutationReceipt>& value,
+    std::string afterTree,std::string afterReceiver){
+    auto& s=*implementation;
+    Need(value&&s.privateMutationInProgress&&!value->committed_&&value->producer_==this&&value->network_==s.network.Get()&&
+        value->session_==s.privateMutationSession&&value->ordinal_==s.privateMutations.size()+1&&
+        value->producerIdentity_.IsCurrent()&&value->networkIdentity_.IsCurrent(),"private_mutation_receipt_owner_or_sequence_changed");
+    Need(s.network->GetEnvironment()->GetTime().GetTime()==value->clock_&&s.network->GetTimeStep()==value->frequency_,"private_mutation_advanced_clock");
+    Need(afterTree==s.expectedTree&&afterReceiver==s.expectedReceiver&&afterTree.size()==64&&afterReceiver.size()==64,"private_mutation_receipt_revision_mismatch");
+    Need(value->kind_==AxonePrivateMutationReceipt::Kind::TerminalDelays?value->beforeReceiver_==afterReceiver:value->beforeTree_==afterTree,
+        "private_mutation_changed_other_physical_domain");
+    value->afterTree_=std::move(afterTree);value->afterReceiver_=std::move(afterReceiver);value->committed_=true;
+    s.privateMutations.push_back(value);s.privateMutationInProgress=false;
+}
+std::vector<std::shared_ptr<const AxonePrivateMutationReceipt>> NNeuronAxoneTimeLearner::PrivateMutationReceipts()const{
+    return implementation->privateMutations;
+}
+bool NNeuronAxoneTimeLearner::IsPrivateMutationOpen()const{return implementation->privateMutationInProgress;}
+bool NNeuronAxoneTimeLearner::PrivateMutationRecoveryRequired()const{return implementation->privateMutationRecoveryRequired;}
 void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& expectedSourceTicks,unsigned endTick,bool jointVerification){
     auto& state=*implementation;
     Need(!state.managed && ControllerVersion.GetData()==1,"terminal_diagnostic_requires_controller_version_1");
@@ -460,6 +521,8 @@ bool NNeuronAxoneTimeLearner::CommitProposedDelays(){
         if(next!=current)editable.insert(QString::fromStdString("$."+state.paths[i].section+"."+state.paths[i].delay->GetName()));}
     const auto before=NmsdkTools::IdentifyModel(state.tree.Get(),state.treePorts);
     const auto invariant=DelayInvariant(before,editable);
+    const auto oldExpectedTree=state.expectedTree;
+    auto receipt=BeginPrivateMutation(false);
     try{
         for(std::size_t i=0;i<state.paths.size();++i){state.paths[i].delay->DelayTime=proposed[i];state.paths[i].delay->Build();
             Need(state.paths[i].delay->IsReady() && state.paths[i].delay->DelayTime.GetData()==proposed[i],"delay_edit_readback_failed");}
@@ -468,17 +531,24 @@ bool NNeuronAxoneTimeLearner::CommitProposedDelays(){
         state.expectedTree=state.treeObserver.Read(state.tree,state.treePorts,true).toStdString();
         state.last.insert("committed_tree_revision",QString::fromStdString(state.expectedTree));
         state.last.insert("delay_edit_committed",true);state.last.insert("physical_parameters_changed",changed);
-        state.phase="ReadyForPresentation";state.awaitingVerification=false;state.verified=false;PublishState();return changed;
+        state.phase="ReadyForPresentation";state.awaitingVerification=false;state.verified=false;PublishState();
+        PublishPrivateMutation(receipt,state.expectedTree,state.expectedReceiver);return changed;
     }catch(const std::exception& error){
         state.reason=error.what();bool restored=true;
         try{for(std::size_t i=0;i<state.paths.size();++i){state.paths[i].delay->DelayTime=old[i];state.paths[i].delay->Build();
                 Need(state.paths[i].delay->IsReady() && state.paths[i].delay->DelayTime.GetData()==old[i],"rollback_parameter_readback_failed");}
-            Need(state.treeObserver.Read(state.tree,state.treePorts,true).toStdString()==state.expectedTree,"rollback_model_identity_failed");state.CheckExposure();}
+            Need(state.treeObserver.Read(state.tree,state.treePorts,true).toStdString()==oldExpectedTree&&
+                state.receiverObserver.Read(state.receiver,state.receiverPorts,true).toStdString()==state.expectedReceiver&&
+                state.network->GetEnvironment()->GetTime().GetTime()==receipt->clock_,"rollback_model_identity_failed");
+            state.expectedTree=oldExpectedTree;state.CheckExposure();}
         catch(...){restored=false;}
+        state.privateMutationInProgress=false;state.privateMutationRecoveryRequired=!restored;
+        state.last.insert("delay_edit_committed",false);
         state.phase=restored?"EditRejected":"RollbackFailed";state.active=false;state.verified=false;state.Release();PublishState();throw;
     }
 }
 void NNeuronAxoneTimeLearner::CancelSession(const std::string& reason){
+    Need(!implementation->privateMutationInProgress,"cannot_cancel_open_private_mutation");
     Need(!reason.empty(),"missing_cancellation_reason");implementation->reason=reason;implementation->phase="ExternalStop";
     if(implementation->managed)implementation->managed->Stop(reason);
     if(implementation->local)implementation->local->Stop(reason);
@@ -522,14 +592,26 @@ void NNeuronAxoneTimeLearner::BeginManagedTraining(const std::string& runId,Axon
             s.proposedTicks.clear();for(const auto& p:s.paths)s.proposedTicks.push_back(unsigned(std::floor(p.delay->DelayTime.GetData()*s.frequency)));
             s.proposedTicks[index]=ticks;s.phase="ReadyForEdit";CommitProposedDelays();s.phase="ManagedBoundary";
         };
-        authority.editBanks=[&s,context](const std::vector<AxoneBankParameters>& candidate){
+        authority.editBanks=[this,&s,context](const std::vector<AxoneBankParameters>& candidate){
             s.Revision(true);s.CheckExposure();
+            auto receipt=BeginPrivateMutation(true);
+            try{
             struct EditScope{bool& flag;explicit EditScope(bool& value):flag(value){flag=true;}~EditScope(){flag=false;}} edit(s.receiverEditInProgress);
             auto result=ApplyAxoneReceivingBanks(context,candidate,s.expectedReceiver);
             if(result.status==AxoneReceiverEditStatus::Applied){s.RefreshSynapses();s.RefreshReceiverIdentities();s.CheckExposure();
-                s.expectedReceiver=s.receiverObserver.Read(s.receiver,s.receiverPorts,true).toStdString();}
+                Need(s.treeObserver.Read(s.tree,s.treePorts,true).toStdString()==s.expectedTree,"bank_edit_changed_axonal_tree");
+                s.expectedReceiver=s.receiverObserver.Read(s.receiver,s.receiverPorts,true).toStdString();
+                PublishPrivateMutation(receipt,s.expectedTree,s.expectedReceiver);}
             else if(result.rollbackVerified){s.RefreshSynapses();s.RefreshReceiverIdentities();s.Revision(true);s.CheckExposure();}
+            if(result.status!=AxoneReceiverEditStatus::Applied){s.privateMutationInProgress=false;
+                s.privateMutationRecoveryRequired=result.modelMayHaveChanged&&!result.rollbackVerified;}
             return result;
+            }catch(...){
+                // A failed receipt cannot authorize a peer refresh. Preserve
+                // the actual physical state and stop this controller until
+                // explicit recovery; never restart its algorithm silently.
+                s.privateMutationInProgress=false;s.privateMutationRecoveryRequired=true;s.active=false;s.Release();throw;
+            }
         };
         s.managed=std::make_unique<AxoneManagedTraining>(runId,std::move(physical),std::move(delays),std::move(configuration),std::move(authority));
         s.phase="ManagedBoundary";PublishState();

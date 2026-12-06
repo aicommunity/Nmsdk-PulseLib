@@ -7,6 +7,7 @@
 #include <vector>
 #include "TimeLearner/AxoneManagedTraining.h"
 #include "TimeLearner/AxoneLocalTraining.h"
+#include "TimeLearner/AxonePrivateMutation.h"
 
 namespace NMSDK {
 
@@ -59,6 +60,11 @@ public:
     QJsonObject LocalTrainingReport() const;
     bool IsTrained() const;
     bool IsPresentationOpen() const;
+    // Historical, immutable receipts from this actual session. A receipt is
+    // not a peer-rebase capability and cannot be deserialized from its report.
+    std::vector<std::shared_ptr<const TimeLearner::AxonePrivateMutationReceipt>> PrivateMutationReceipts() const;
+    bool IsPrivateMutationOpen() const;
+    bool PrivateMutationRecoveryRequired() const;
 
 protected:
     bool ADefault(void) override;
@@ -68,6 +74,10 @@ protected:
 private:
     struct Impl;
     std::unique_ptr<Impl> implementation;
+    std::uint64_t privateMutationSessionSerial=0;
+    std::shared_ptr<TimeLearner::AxonePrivateMutationReceipt> BeginPrivateMutation(bool receivingBanks);
+    void PublishPrivateMutation(const std::shared_ptr<TimeLearner::AxonePrivateMutationReceipt>&,
+        std::string afterTree,std::string afterReceiver);
     void PublishState();
 };
 }
