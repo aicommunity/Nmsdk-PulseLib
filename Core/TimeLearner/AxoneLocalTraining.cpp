@@ -384,6 +384,7 @@ AxoneTrainingPeerState AxoneLocalTraining::PeerState()const{
     const auto& s=*implementation;AxoneTrainingPeerState value;
     value.runId=s.runId;value.phase=s.state;value.revision=s.revision;value.requested=s.requested;value.actual=s.actual;
     value.completed=s.completed;value.rawCompleted=s.rawCompleted;value.epoch=s.epoch;value.localEpochs=s.localEpochs;value.terminal=s.terminal;
+    value.presentationPrepared=bool(s.pending);value.presentationOpen=s.probe.Running();
     value.referenceCaptureFinished=s.referenceIndex==s.physical.paths.size()||s.terminal;
     value.safe=!s.probe.Running()&&!s.pending&&(s.terminal||s.state=="LocalPlasticity");
     value.referencesIdentity=s.references?&*s.references:nullptr;value.finalIdentity=s.final.get();

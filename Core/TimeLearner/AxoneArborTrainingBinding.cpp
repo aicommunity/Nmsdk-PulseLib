@@ -515,6 +515,14 @@ bool AxoneArborTrainingCohort::PrivateStepReady(const std::string& receiverId)co
     }
     throw std::invalid_argument("private_step_unknown_receiver");
 }
+std::vector<AxoneArborTrainingProgress> AxoneArborTrainingCohort::Progress()const{
+    const auto& s=*implementation;Need(s.phase=="Attached"&&!s.recovery,"arbor_cohort_progress_requires_attached_owner");
+    s.Check(!s.privateStep);std::vector<AxoneArborTrainingProgress> result;
+    for(std::size_t i=0;i<s.controllers.size();++i){const auto state=s.controllers[i].controller->PeerState(!s.privateStep);
+        result.push_back({s.specs[i].receiverId,state.phase,state.requested,state.actual,state.completed,
+            state.referenceCaptureFinished,state.safe,state.terminal,state.presentationPrepared,state.presentationOpen});}
+    return result;
+}
 void AxoneArborTrainingCohort::CheckPrivateWitness(const AxonePrivatePeerWitness& witness)const{
     const auto& s=*implementation;const auto& proof=*witness.implementation;const auto life=proof.life.lock();
     Need(life&&life==s.privateLife&&life->alive&&life->serial==proof.serial&&s.privateStep&&s.privateStep->serial==proof.serial&&

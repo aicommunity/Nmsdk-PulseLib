@@ -56,6 +56,12 @@ struct AxoneArborTrainingFeedbackSpec {
     double teacherFirstIsi=.03;
     std::vector<double> delaySeconds;
 };
+struct AxoneArborTrainingProgress {
+    std::string receiverId,phase;
+    unsigned requested=0,actual=0,completed=0;
+    bool originalReferencesComplete=false,safe=false,terminal=false;
+    bool presentationPrepared=false,presentationOpen=false;
+};
 class RDK_LIB_TYPE AxoneArborTrainingCohort {
 public:
     AxoneArborTrainingCohort(std::string runId,const AxoneArborBindings&,
@@ -77,6 +83,8 @@ public:
     void BeginPrivateStep(const std::string& receiverId);
     std::shared_ptr<const AxonePrivatePeerWitness> FinishPrivateStep();
     bool PrivateStepReady(const std::string& receiverId)const;
+    // Typed read-only scheduling information, never a revision capability.
+    std::vector<AxoneArborTrainingProgress> Progress()const;
     // Refuses the whole operation before mutation if any window is open.
     // Captures terminal reports before cancellation; preserves current physics.
     bool Detach();

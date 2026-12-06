@@ -11,6 +11,7 @@ struct AxoneTrainingPeerState {
     std::uint64_t session=0;
     unsigned requested=0,actual=0,completed=0,epoch=0,localEpochs=0,rawCompleted=0;
     bool referenceCaptureFinished=false,safe=false,terminal=false;
+    bool presentationPrepared=false,presentationOpen=false;
     const void* referencesIdentity=nullptr;
     const void* finalIdentity=nullptr;
     const void* certificateIdentity=nullptr;
