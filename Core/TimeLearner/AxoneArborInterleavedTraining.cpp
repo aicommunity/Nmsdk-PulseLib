@@ -29,7 +29,7 @@ struct AxoneArborInterleavedTraining::Impl {
     std::optional<AxoneArborInterleavedPresentation> pending;
     std::optional<AxoneArborReadoutRequest> jointPending;
     AxoneArborReadout joint;
-    std::size_t cursor=0,actor=0,jointOrdinal=0;
+    std::size_t cursor=0,actor=0,jointOrdinal=0,initializedSessions=0;
     bool referenceBarrier=false,privateStep=false,detached=false,recovery=false;
     bool Managed(std::size_t i)const{return std::holds_alternative<AxoneManagedTrainingConfig>(items[i].training);}
     const std::vector<double>& Isi(std::size_t i)const{
@@ -78,9 +78,17 @@ struct AxoneArborInterleavedTraining::Impl {
             parameters.remove("MatrixData");row["parameters"]=parameters;records[i]=row;++found;}
         Need(found==1,"arbor_interleaved_dataset_identity_missing");model["nodes"]=records;return model;
     }
-    void SelectPacket(std::size_t index){
+    void SelectPacket(std::size_t index,bool initializing=false){
         Need(!privateStep&&!pending&&!joint.Running(),"arbor_interleaved_packet_requires_closed_step");Check();
-        if(cohort&&cohort->Attached())for(const auto& progress:cohort->Progress())
+        if(initializing){
+            // Progress requires a session on EVERY controller. During Start
+            // the remaining controllers have none yet; no request has been
+            // issued and the coordinator cannot have advanced the model.
+            Need(phase=="Starting"&&cohort&&cohort->Attached()&&index==initializedSessions&&index<nodes.size(),
+                "arbor_interleaved_packet_requires_ordered_session_initialization");
+            for(const auto& node:nodes)Need(!node->IsPresentationOpen()&&!node->IsPrivateMutationOpen(),
+                "arbor_interleaved_initialization_has_open_presentation_or_edit");
+        }else if(cohort&&cohort->Attached())for(const auto& progress:cohort->Progress())
             Need(!progress.presentationPrepared&&!progress.presentationOpen,"arbor_interleaved_packet_has_pending_presentation");
         const auto before=expected;const auto time=bindings.network->GetEnvironment()->GetTime().GetTime();
         const auto& isi=Isi(index);auto data=bindings.dataset;
@@ -94,6 +102,7 @@ struct AxoneArborInterleavedTraining::Impl {
         const auto after=Whole();Need(WithoutPacket(before)==WithoutPacket(after)&&
             bindings.network->GetEnvironment()->GetTime().GetTime()==time,"arbor_interleaved_packet_changed_other_physics_or_clock");
         packets.append(QJsonObject{{"receiver_id",Text(items[index].controller.receiverId)},{"source_isi_s",Numbers(isi)},
+            {"selection_boundary",initializing?"SessionInitialization":"ClosedPresentation"},
             {"matrix_changed",changed},{"before_model_sha256",NmsdkTools::CanonicalModelDataSha256(before)},
             {"after_model_sha256",NmsdkTools::CanonicalModelDataSha256(after)},
             {"only_declared_matrix_data_changed",true},{"physical_steps",0}});expected=after;
@@ -166,11 +175,20 @@ void AxoneArborInterleavedTraining::Start(){
         s.cohort=std::make_unique<AxoneArborTrainingCohort>(s.runId,s.bindings,std::move(specs),std::move(feedback));
         Need(s.cohort->Attach(),"arbor_interleaved_attachment_failed");
         for(const auto& row:s.cohort->Controllers())s.nodes.push_back(row.controller);
+        // Watch all teacher programs before selecting the first packet. Each
+        // Begin*Training validates its own full packet immediately, including
+        // before any reference presentation; starting every session on the
+        // original dataset cannot support different receiver targets.
+        for(std::size_t i=0;i<s.items.size();++i)if(!s.Managed(i)){
+            const auto feedback=s.cohort->Feedback(s.items[i].controller.receiverId);
+            if(feedback.teacherDataset)s.sourcePrograms.push_back(feedback.teacherDataset);}
+        s.expected=s.Whole();s.phase="Starting";
         for(std::size_t i=0;i<s.items.size();++i){const auto run=s.runId+"_"+s.items[i].controller.receiverId;
+            s.SelectPacket(i,true);
             if(s.Managed(i))s.nodes[i]->BeginManagedTraining(run,std::get<AxoneManagedTrainingConfig>(s.items[i].training));
             else{const auto feedback=s.cohort->Feedback(s.items[i].controller.receiverId);
-                if(feedback.teacherDataset)s.sourcePrograms.push_back(feedback.teacherDataset);
-                s.nodes[i]->BeginLocalTraining(run,feedback,std::get<AxoneLocalTrainingConfig>(s.items[i].training));}}
+                s.nodes[i]->BeginLocalTraining(run,feedback,std::get<AxoneLocalTrainingConfig>(s.items[i].training));}
+            ++s.initializedSessions;}
         s.expected=s.Whole();s.phase="Ready";
     }catch(const std::exception& error){s.Failed(error);throw;}
 }
@@ -267,6 +285,7 @@ QJsonObject AxoneArborInterleavedTraining::Report()const{
         {"original_reference_barrier_complete",s.referenceBarrier},{"training_helpers_removed",s.detached},
         {"training_complete",TrainingComplete()},{"fresh_joint_pattern_readouts_complete",Complete()},
         {"receiver_training_count",int(s.items.size())},{"all_physical_receivers",int(s.bindings.receivers.size())},
+        {"initialized_sessions",int(s.initializedSessions)},
         {"source_packet_selections",s.packets},{"presentations",s.windows},{"private_steps",s.steps},{"joint_readouts",s.jointWindows},
         {"closed_training_cohort",s.closedTraining},{"physical_steps_performed_by_coordinator",0},
         {"sessions_restarted",false},{"references_recaptured",false},{"source_packet_split",false},{"shared_plasticity",false},
