@@ -38,10 +38,20 @@ struct NativeRecognitionSampleReader {
     virtual ~NativeRecognitionSampleReader()=default;
     virtual bool Next(NativeRecognitionTrialSample& sample)=0;
 };
+// Borrowed only for the synchronous onSampleHistoryView call. Never retain a
+// getter beyond that callback; the native matrix remains owned by the graph.
+struct NativeRecognitionEventHistoryView {
+    std::size_t count=0;
+    std::function<double(std::size_t)> value;
+};
 struct NativeRecognitionRecording {
+    // A prepared callback may bind the position/revision lazily. Cancellation
+    // before preparation must still close its explicit unarmed observation.
     QJsonObject reference;
     std::function<void(const std::string& effectiveModelRevision)> onPrepared;
     std::function<void(const NativeRecognitionTrialSample&)> onSample;
+    std::function<void(const NativeRecognitionTrialSample&,const NativeRecognitionEventHistoryView&,
+                       const NativeRecognitionEventHistoryView&)> onSampleHistoryView;
     std::function<void(const NativeRecognitionTrialObservation&)> onObservation;
     std::function<std::unique_ptr<NativeRecognitionSampleReader>()> openSamples;
 };

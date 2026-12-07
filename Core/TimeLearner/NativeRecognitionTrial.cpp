@@ -55,8 +55,9 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
         double(request.maximumSamples)<=9007199254740991.,
         "invalid_recognition_trial_budget");
     Require(request.pattern.GetCols()==1 && request.pattern.GetRows()>0,"invalid_recognition_pattern_shape");
-    Require(!request.recording || (request.recording->onSample && request.recording->onObservation &&
-            request.recording->openSamples && !request.recording->reference.isEmpty()),"incomplete_recognition_recording_adapter");
+    Require(!request.recording || ((request.recording->onSample || request.recording->onSampleHistoryView) && request.recording->onObservation &&
+            request.recording->openSamples && (request.recording->onPrepared ||
+            !request.recording->reference.isEmpty())),"incomplete_recognition_recording_adapter");
     QJsonArray values;
     for(int i=0;i<request.pattern.GetRows();++i)
     {
@@ -216,7 +217,9 @@ void NativeRecognitionTrialExecutor::AfterChildren(const NativeProbeBindings& b,
                 Detail::Finite(soma->SumPotential(0,0)),"invalid_recognition_soma_sample");
             sample.somaPotentials.push_back(soma->SumPotential(0,0));
         }
-        auto stimuli=current->stimulusTimes,spikes=current->spikeTimes;
+        // Validate this tick's deltas without copying all previously accepted
+        // events. Commit them only after the actual sample passes its checks.
+        std::vector<double> stimuli,spikes;
         auto stimulusWatermark=lastStimulus,spikeWatermark=lastSpike;
         Events(source->OutputPulseTimes.GetData(),time,current->begin,stimulusWatermark,stimuli);
         Events(zone->OutputPulseTimes.GetData(),time,current->begin,spikeWatermark,spikes);
@@ -228,14 +231,21 @@ void NativeRecognitionTrialExecutor::AfterChildren(const NativeProbeBindings& b,
             sample.thresholdPotential=zone->Potential.GetData();
             Require(Detail::Finite(sample.thresholdPotential),"nonfinite_recognition_threshold_potential");
         }
-        for(int i=0;i<source->OutputPulseTimes.GetCols();++i)sample.stimulusHistory.push_back(source->OutputPulseTimes(0,i));
-        for(int i=0;i<zone->OutputPulseTimes.GetCols();++i)sample.spikeHistory.push_back(zone->OutputPulseTimes(0,i));
-        current->stimulusTimes=std::move(stimuli);current->spikeTimes=std::move(spikes);
+        const bool borrowed=current->request.recording && current->request.recording->onSampleHistoryView;
+        if(!borrowed) {
+            for(int i=0;i<source->OutputPulseTimes.GetCols();++i)sample.stimulusHistory.push_back(source->OutputPulseTimes(0,i));
+            for(int i=0;i<zone->OutputPulseTimes.GetCols();++i)sample.spikeHistory.push_back(zone->OutputPulseTimes(0,i));
+        }
+        current->stimulusTimes.insert(current->stimulusTimes.end(),stimuli.begin(),stimuli.end());
+        current->spikeTimes.insert(current->spikeTimes.end(),spikes.begin(),spikes.end());
         lastStimulus=stimulusWatermark;lastSpike=spikeWatermark;
         if(current->request.recording) {
-            Require(bool(current->request.recording->onSample) && bool(current->request.recording->onObservation) &&
+            Require((bool(current->request.recording->onSample) || bool(current->request.recording->onSampleHistoryView)) && bool(current->request.recording->onObservation) &&
                     bool(current->request.recording->openSamples),"incomplete_recognition_recording_adapter");
-            current->request.recording->onSample(sample);
+            if(borrowed)current->request.recording->onSampleHistoryView(sample,
+                {std::size_t(source->OutputPulseTimes.GetCols()),[&](std::size_t i){return source->OutputPulseTimes(0,int(i));}},
+                {std::size_t(zone->OutputPulseTimes.GetCols()),[&](std::size_t i){return zone->OutputPulseTimes(0,int(i));}});
+            else current->request.recording->onSample(sample);
         } else current->samples.push_back(std::move(sample));
         ++current->recordedSampleCount;lastSample=time;current->closedAt=time;
         if(!Detail::After(current->end,time))
