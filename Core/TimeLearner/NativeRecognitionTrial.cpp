@@ -188,6 +188,8 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
         Require(b.somas.size()==(b.branch?1u:std::size_t(b.inputCount)),"missing_recognition_somas");
         Require(revision(true)==current->modelBefore,"recognition_prepare_changed_model");
         current->armed=true;queued=false;running=true;Check(b);
+        if(current->request.recording && current->request.recording->onPrepared)
+            current->request.recording->onPrepared(current->modelBefore);
     }
     catch(const std::exception& e){Finish(e.what(),false);}
     catch(...){Finish("recognition_preparation_exception",false);}

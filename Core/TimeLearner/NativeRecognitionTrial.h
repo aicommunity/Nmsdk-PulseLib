@@ -40,6 +40,7 @@ struct NativeRecognitionSampleReader {
 };
 struct NativeRecognitionRecording {
     QJsonObject reference;
+    std::function<void(const std::string& effectiveModelRevision)> onPrepared;
     std::function<void(const NativeRecognitionTrialSample&)> onSample;
     std::function<void(const NativeRecognitionTrialObservation&)> onObservation;
     std::function<std::unique_ptr<NativeRecognitionSampleReader>()> openSamples;
