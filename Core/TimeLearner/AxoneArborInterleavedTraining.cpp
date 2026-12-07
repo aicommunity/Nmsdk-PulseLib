@@ -1,6 +1,7 @@
 #include "AxoneArborInterleavedTraining.h"
 #include "ModelIdentity.h"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -25,6 +26,7 @@ struct AxoneArborInterleavedTraining::Impl {
     QJsonObject expected,closedTraining;
     QJsonArray passiveReceiverPaths;
     QJsonArray packets,windows,steps,jointWindows;
+    mutable QJsonArray invalidWholeDiagnostics;
     std::function<void(const AxoneArborSample&)> jointSink;
     std::optional<AxoneArborInterleavedPresentation> pending;
     std::optional<AxoneArborReadoutRequest> jointPending;
@@ -55,7 +57,12 @@ struct AxoneArborInterleavedTraining::Impl {
     }
     QJsonObject Whole()const{
         CheckLives();const auto identified=NmsdkTools::IdentifyModel(bindings.network.Get());
-        Need(identified["valid"].toBool(),"arbor_interleaved_invalid_whole_model");
+        if(!identified["valid"].toBool()){
+            invalidWholeDiagnostics=identified["diagnostics"].toArray();
+            auto detail=QJsonDocument(invalidWholeDiagnostics).toJson(QJsonDocument::Compact);
+            if(detail.size()>8192)detail=detail.left(8192)+" [truncated]";
+            throw std::invalid_argument("arbor_interleaved_invalid_whole_model:"+detail.toStdString());
+        }
         auto model=identified["model"].toObject();auto records=model["nodes"].toArray();
         for(const auto& data:sourcePrograms){
             const auto generator=data->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
@@ -97,13 +104,25 @@ struct AxoneArborInterleavedTraining::Impl {
             "arbor_interleaved_packet_shape_changed");
         bool changed=false;for(std::size_t i=0;i<isi.size();++i)changed|=data->MatrixData(int(i),0)!=isi[i];
         if(changed){MDMatrix<double> packet;packet.Assign(int(isi.size()),1,0.);
-            for(std::size_t i=0;i<isi.size();++i)packet(int(i),0)=isi[i];data->MatrixData=packet;}
+            for(std::size_t i=0;i<isi.size();++i)packet(int(i),0)=isi[i];
+            const auto operationMarker=bindings.network->OperationFailureSequence();
+            data->MatrixData=packet;
+            // The public NDatasetMatrix setter invalidates Ready. Its native
+            // Build validates dimensions, refreshes the playback cache and
+            // resets ONLY this source subtree; the root clock and all peers
+            // stay untouched. Do not repair readiness in Whole(): a foreign
+            // write must still be rejected before this owned transaction.
+            data->Build();
+            Need(data->IsReady()&&data->IsInit(),"arbor_interleaved_owned_packet_source_not_ready");
+            NmsdkTools::RequireNativeOperationsUnchanged(*bindings.network,operationMarker);
+        }
         for(std::size_t i=0;i<isi.size();++i)Need(data->MatrixData(int(i),0)==isi[i],"arbor_interleaved_packet_readback_failed");
         const auto after=Whole();Need(WithoutPacket(before)==WithoutPacket(after)&&
             bindings.network->GetEnvironment()->GetTime().GetTime()==time,"arbor_interleaved_packet_changed_other_physics_or_clock");
         packets.append(QJsonObject{{"receiver_id",Text(items[index].controller.receiverId)},{"source_isi_s",Numbers(isi)},
             {"selection_boundary",initializing?"SessionInitialization":"ClosedPresentation"},
-            {"matrix_changed",changed},{"before_model_sha256",NmsdkTools::CanonicalModelDataSha256(before)},
+            {"matrix_changed",changed},{"source_rebuilt",changed},{"source_ready",data->IsReady()},
+            {"before_model_sha256",NmsdkTools::CanonicalModelDataSha256(before)},
             {"after_model_sha256",NmsdkTools::CanonicalModelDataSha256(after)},
             {"only_declared_matrix_data_changed",true},{"physical_steps",0}});expected=after;
     }
@@ -286,6 +305,7 @@ QJsonObject AxoneArborInterleavedTraining::Report()const{
         {"training_complete",TrainingComplete()},{"fresh_joint_pattern_readouts_complete",Complete()},
         {"receiver_training_count",int(s.items.size())},{"all_physical_receivers",int(s.bindings.receivers.size())},
         {"initialized_sessions",int(s.initializedSessions)},
+        {"invalid_whole_model_diagnostics",s.invalidWholeDiagnostics},
         {"source_packet_selections",s.packets},{"presentations",s.windows},{"private_steps",s.steps},{"joint_readouts",s.jointWindows},
         {"closed_training_cohort",s.closedTraining},{"physical_steps_performed_by_coordinator",0},
         {"sessions_restarted",false},{"references_recaptured",false},{"source_packet_split",false},{"shared_plasticity",false},
