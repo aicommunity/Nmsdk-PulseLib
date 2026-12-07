@@ -465,13 +465,33 @@ NativeModelBuildResult CommitNativeLearnerChildren(UNet& owner,const NativeModel
 }
 NativeModelBuildResult ConstructNativeLearnerModel(UNet& owner,const NativeModelSpec& s,bool explicitColdReplacement)
 {return ConstructNativeLearnerModel(owner,s,explicitColdReplacement,{});}
+static NativeModelBuildResult ConstructNativeLearnerModelImpl(UNet&,const NativeModelSpec&,bool,
+    const NativeModelPrecommitCheck&,NativeColdNumericalPreview*,const StimulusProfile*);
 NativeModelBuildResult ConstructNativeLearnerModel(UNet& owner,const NativeModelSpec& s,bool explicitColdReplacement,
     const NativeModelPrecommitCheck& beforeCommit)
+{return ConstructNativeLearnerModelImpl(owner,s,explicitColdReplacement,beforeCommit,nullptr,nullptr);}
+NativeColdNumericalPreview PreviewNativeLearnerNumerics(UNet& owner,const NativeModelSpec& s,const StimulusProfile& profile)
+{
+    NativeColdNumericalPreview preview;
+    const auto environment=owner.GetEnvironment();
+    if(!environment){preview.reason="missing_native_model_context";return preview;}
+    const auto clock=environment->GetTime().GetTime();std::vector<NameT> before,after;owner.GetComponentsList(before);
+    const auto result=ConstructNativeLearnerModelImpl(owner,s,false,{},&preview,&profile);
+    owner.GetComponentsList(after);preview.ownerUnchanged=before==after && environment->GetTime().GetTime()==clock && !result.modelMayHaveChanged;
+    if(!preview.complete)preview.reason=result.reason;
+    if(!preview.ownerUnchanged){preview.complete=false;preview.reason="numerical_preview_changed_owner_or_clock";}
+    return preview;
+}
+static NativeModelBuildResult ConstructNativeLearnerModelImpl(UNet& owner,const NativeModelSpec& s,bool explicitColdReplacement,
+    const NativeModelPrecommitCheck& beforeCommit,NativeColdNumericalPreview* diagnostic,const StimulusProfile* profile)
 {
     NativeModelBuildResult r;NewObjects lease{owner};
     try
     {
         ValidateNativeModelSpec(s);OwnerRate(owner,s.frequencyHz);
+        Require(bool(diagnostic)==bool(profile),"numerical_preview_profile_scope");
+        if(profile)Require(!explicitColdReplacement && !beforeCommit && ValidStimulusProfile(*profile) &&
+            profile->frequencyHz==s.frequencyHz && profile->generatorClass==s.generatorClass,"numerical_preview_invalid_profile");
         if(explicitColdReplacement)CheckReplacement(owner);
         else Require(!owner.GetComponent("Neuron",true) && !owner.GetComponent("DatasetMatrix",true),"native_construction_requires_empty_named_slots");
         lease.neuron=Take<NPulseNeuron>(owner,s.neuronClass,s.frequencyHz);
@@ -493,6 +513,11 @@ NativeModelBuildResult ConstructNativeLearnerModel(UNet& owner,const NativeModel
         for(std::size_t i=0;i<s.inputs.size();++i)pattern(int(i),0)=s.initialIsi[i];
         AssignNativeTarget(*dataset,pattern);
         auto source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);Require(bool(source),"missing_native_constructed_generator");
+        if(profile) {
+            source->Amplitude=profile->amplitude;source->PulseLength=profile->pulseLength;
+            source->FrequencyDeviation=profile->frequencyDeviation;
+            source->UseTransitSignal=profile->useTransitSignal;source->UsePatternOutput=profile->usePatternOutput;
+        }
         std::map<std::string,NativeInitialInput> banks;
         for(std::size_t i=0;i<s.inputs.size();++i)banks.emplace(Path(s.branch,i,s.inputs[i].attachment),s.inputs[i]);
         for(const auto& [path,p]:banks)
@@ -541,12 +566,24 @@ NativeModelBuildResult ConstructNativeLearnerModel(UNet& owner,const NativeModel
             RequireNativeScalarSpikeThreshold(*effectiveZone);
             Require(effectiveZone->Threshold.GetData()==*s.initialThreshold,"native_initial_threshold_not_applied");
         }
-        const auto integration=AssessNativeIntegration(neuron,source->Amplitude.GetData());Require(integration.valid,integration.reason.c_str());
+        const auto integration=AssessNativeIntegration(neuron,source->Amplitude.GetData());
+        if(!diagnostic)Require(integration.valid,integration.reason.c_str());
         std::vector<int> positions;for(const auto& p:s.inputs)positions.push_back(p.attachment);
         NativeProbeBindings preview;preview.owner=&owner;preview.neuron=neuron;preview.dataset=dataset;
         preview.branch=s.branch;preview.inputCount=int(s.inputs.size());
         const auto expected=InspectBuiltModel(&owner,s,positions,preview);
         Require(expected.status==NativeModelBuildStatus::Adopted,expected.reason.c_str());
+        if(diagnostic) {
+            const NmsdkTools::ModelBoundarySources ports{{&source->Output,"burst"}};
+            diagnostic->identity=NmsdkTools::IdentifyModel(neuron,ports);
+            Require(diagnostic->identity["valid"]==QJsonValue(true) &&
+                diagnostic->identity["sha256"]==QJsonValue(QString::fromStdString(expected.modelRevision)),"numerical_preview_identity_changed");
+            diagnostic->stimulusProfile={source->GetCompClassName(),source->Amplitude.GetData(),source->PulseLength.GetData(),
+                double(source->GetTimeStep()),source->FrequencyDeviation.GetData(),source->UseTransitSignal.GetData(),source->UsePatternOutput.GetData()};
+            Require(diagnostic->stimulusProfile==*profile,"numerical_preview_source_profile_changed");
+            diagnostic->parameters=expected.effective;diagnostic->integration=integration;diagnostic->reason=integration.reason;
+            diagnostic->complete=true;r.reason="private_numerical_preview_not_committed";return r;
+        }
         if(beforeCommit)beforeCommit(s,expected.effective,dataset->MatrixData.GetData());
         r.modelMayHaveChanged=true;
         if(explicitColdReplacement){owner.DelComponent("Neuron",true);owner.DelComponent("DatasetMatrix",true);}
