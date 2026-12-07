@@ -29,6 +29,7 @@ std::string Revision(const QString& tree,const QString& receiver,unsigned freque
 struct AxoneArborRecognitionCapture::Impl {
     struct Recipient {
         UEPtr<NPulseLTZoneCommon> zone;
+        UModuleIdentityObservation zoneIdentity;
         NativeRecognitionTrialObservation observation;
         std::optional<double> sourceWatermark,spikeWatermark;
     };
@@ -120,6 +121,7 @@ void AxoneArborRecognitionCapture::Queue(const AxoneArborBindings& bindings,Axon
     for(const auto& item:bindings.receivers){Impl::Recipient value;value.zone=item.receiver->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
         Need(bool(value.zone),"arbor_recognition_native_zone_missing");RequireNativeScalarSpikeThreshold(*value.zone);
         Need(!value.zone->Potential.IsConnected() && !value.zone->Potential.UsesExternalDataSource(),"arbor_recognition_external_threshold_potential");
+        value.zoneIdentity=value.zone->ObserveIdentity();
         s.resets.push_back(item.receiver->ObserveLifecycle());s.recipients.push_back(std::move(value));}
     s.operationSequence=bindings.network->OperationFailureSequence();
     seenTrials.insert({s.request.physical.runId,s.request.physical.trialId});implementation=std::move(next);
@@ -128,11 +130,14 @@ void AxoneArborRecognitionCapture::Begin(){
     Need(Queued() && !Running(),"arbor_recognition_queued_window_required");auto& s=*implementation;
     for(const auto& reset:s.resets)Need(reset.IsAlive() && !reset.IsCurrent(),"arbor_recognition_whole_root_reset_required");
     Need(!s.bindings.network->HasOperationFailureSince(s.operationSequence) && s.sourceIdentity.IsCurrent() &&
+        s.bindings.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true)==s.source &&
         SourceModel(s.source)==s.sourceModel && s.source->OutputPulseTimes.GetData().GetSize()==0,
         "arbor_recognition_source_changed_or_not_reset");
     const double begin=s.bindings.network->GetEnvironment()->GetTime().GetDoubleTime();
     Need(std::isfinite(begin) && begin>=0.,"arbor_recognition_invalid_absolute_clock");
     for(std::size_t i=0;i<s.recipients.size();++i){auto& item=s.recipients[i];auto& o=item.observation;
+        Need(item.zoneIdentity.IsCurrent() && s.bindings.receivers[i].receiver->GetComponentL<NPulseLTZoneCommon>("LTZone",true)==item.zone,
+            "arbor_recognition_native_zone_replaced_or_reused");
         Need(item.zone->OutputPulseTimes.GetData().GetSize()==0,"arbor_recognition_receiver_history_not_reset");
         o.request=s.request.recipients[i].trial;o.begin=begin;o.end=begin+o.request.duration;o.frequencyHz=s.frequency;
         o.thresholdPotentialPath="$."+item.zone->GetLongName(s.bindings.receivers[i].receiver.Get())+".Potential";
