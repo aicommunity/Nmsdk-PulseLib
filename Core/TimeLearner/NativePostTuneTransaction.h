@@ -103,6 +103,7 @@ public:
             if(ObservationSampleBound(q)>spec.maximumRecordedSamples-recordedSamples)
             {Restore(NativePostTuneTransactionStatus::BudgetExhausted,"weight_observation_budget");return;}
             q.runId=spec.calibration.confirmation.attemptId+"/weights/"+std::to_string(records.size());
+            if(spec.calibration.recordingFactory)q.recording=spec.calibration.recordingFactory(q);
             owner.QueueNativeRecognitionTrial(q);current.requests.push_back(std::move(q));waiting=true;
         }
         catch(const std::exception& error){Fail(error.what());}
@@ -370,6 +371,7 @@ private:
         if(ObservationSampleBound(q)>spec.maximumRecordedSamples-recordedSamples-finalRecordedSamples)
         {Restore(NativePostTuneTransactionStatus::BudgetExhausted,"final_model_observation_budget");return;}
         q.runId=spec.calibration.confirmation.attemptId+"/final-model";
+        if(spec.calibration.recordingFactory)q.recording=spec.calibration.recordingFactory(q);
         owner.QueueNativeRecognitionTrial(q);current.requests.push_back(std::move(q));waiting=true;
     }
     void AdvanceCalibration()

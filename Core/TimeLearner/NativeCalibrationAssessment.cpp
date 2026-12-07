@@ -91,7 +91,7 @@ NativeCalibrationAssessment AssessNativeThresholdResponses(
             {"spike_count",double(o.spikeTimes.size())},{"inside_spikes",Numbers(inside)},
             {"early_spikes",Numbers(early)},{"late_spikes",Numbers(late)},
             {"classification",target?(hit?"TP":"FN"):(hit?"FP":"TN")},{"target_violation",targetViolation},
-            {"observation_sha256",NmsdkTools::CanonicalModelDataSha256(NativeRecognitionTrialJson(o))}});
+            {"observation_sha256",NmsdkTools::CanonicalModelDataSha256(NativeRecognitionTrialJsonInline(o))}});
     }
     result.criterionMet=result.targetViolations==0 && result.foilResponses==0;
     QJsonArray trials;for(const auto& [key,row]:records)trials.append(row);

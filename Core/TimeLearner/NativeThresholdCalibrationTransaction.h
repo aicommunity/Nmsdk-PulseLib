@@ -17,6 +17,7 @@ struct NativeThresholdGridSpec {
     // Presentation order is vector order. Run IDs are allocated by the
     // transaction; all other fields are declared before any physical edit.
     std::vector<NativeRecognitionTrialRequest> trials;
+    std::function<std::shared_ptr<NativeRecognitionRecording>(const NativeRecognitionTrialRequest&)> recordingFactory;
 };
 enum class NativeCalibrationTransactionStatus {
     Running,Calibrated,NonSeparable,BudgetExhausted,ConfirmationFailed,
@@ -83,6 +84,7 @@ public:
             {
                 auto q=spec.trials[current.requests.size()];
                 q.runId=spec.confirmation.attemptId+(confirming?"/confirmation":"/search/"+std::to_string(records.size()));
+                if(spec.recordingFactory)q.recording=spec.recordingFactory(q);
                 owner.QueueNativeRecognitionTrial(q);current.requests.push_back(std::move(q));waiting=true;return;
             }
             auto assessment=AssessNativeThresholdResponses(current.requests,current.observations,targetHash,spec.confirmation.window);

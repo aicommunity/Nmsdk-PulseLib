@@ -1,4 +1,5 @@
 #include "ModelIdentity.h"
+#include "../../../../Rdk/Core/Utilities/Recording/RecordingSession.h"
 #include "ModelInspection.h"
 #include "../NPulseNeuronCommon.h"
 #include "../NPulseMembraneCommon.h"
@@ -146,8 +147,10 @@ void Canonical(QCryptographicHash& bytes, const QJsonValue& value)
     else throw std::runtime_error("undefined_identity_value");
 }
 
-bool Excluded(const std::string& name)
+bool Excluded(const std::string& name,const UContainer* component)
 {
+    if(const auto recording=dynamic_cast<const RDK::Recording::IRecordingComponent*>(component))
+        if(recording->IsRecordingParameter(name))return true;
     // These UContainer properties affect identity/presentation/diagnostics,
     // not the numerical model. MaxCalculationDuration is intentionally included:
     // its budget can skip child calculation and changes the effective protocol.
@@ -263,7 +266,7 @@ QJsonObject IdentifyModel(UEPtr<UContainer> model, const ModelBoundarySources& b
                 const QString path = node.path + ":" + QString::fromStdString(name);
                 auto input = dynamic_cast<UIPropertyInput*>(property.Get());
                 const bool connected = input && (input->IsConnected() || input->UsesExternalDataSource());
-                if((property->GetType() & ptParameter) && !Excluded(name))
+                if((property->GetType() & ptParameter) && !Excluded(name,component.Get()))
                 {
                     try
                     {
@@ -513,7 +516,7 @@ struct ModelRevisionObserver::Impl {
                     p.external=p.input->UsesExternalDataSource();p.connected=p.input->IsConnected() || p.external;
                     p.inspectable=p.input->CanInspectDataSources();p.sources=p.input->GetDataSources();
                 }
-                if((p.mask & ptParameter) && !Excluded(name) && !p.connected)p.parameter=ParameterMatch(p.property);
+                if((p.mask & ptParameter) && !Excluded(name,c) && !p.connected)p.parameter=ParameterMatch(p.property);
                 n.properties.push_back(std::move(p));
             }
             n.net=dynamic_cast<UNet*>(c);if(n.net)n.aliases=n.net->GetPropertyAliases();

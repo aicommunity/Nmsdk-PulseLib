@@ -2,9 +2,11 @@
 #include "NativeProbe.h"
 #include "../NPulseLTZoneCommon.h"
 #include <QJsonObject>
+#include <memory>
 
 namespace NMSDK::TimeLearner {
 enum class RecognitionResetPolicy { PerTrial, PreserveNeuronDynamics };
+struct NativeRecognitionRecording;
 struct NativeRecognitionTrialRequest {
     std::string runId,trialId,sampleId,label,patternHash;
     MDMatrix<double> pattern;
@@ -14,6 +16,8 @@ struct NativeRecognitionTrialRequest {
     // Opt-in schema 2: the actual LTZone decision potential, not soma amplitude
     // or spike output reconstructed as an analogue measurement.
     bool recordThresholdPotential=false;
+    // Ephemeral output adapter; excluded from physical request serialization.
+    std::shared_ptr<NativeRecognitionRecording> recording;
 };
 struct NativeRecognitionTrialSample {
     double time=0.,stimulus=0.,ltOutput=0.;
@@ -28,6 +32,17 @@ struct NativeRecognitionTrialObservation {
     bool armed=false,complete=false,valid=false;
     std::vector<double> stimulusTimes,spikeTimes;
     std::vector<NativeRecognitionTrialSample> samples;
+    std::size_t recordedSampleCount=0;
+};
+struct NativeRecognitionSampleReader {
+    virtual ~NativeRecognitionSampleReader()=default;
+    virtual bool Next(NativeRecognitionTrialSample& sample)=0;
+};
+struct NativeRecognitionRecording {
+    QJsonObject reference;
+    std::function<void(const NativeRecognitionTrialSample&)> onSample;
+    std::function<void(const NativeRecognitionTrialObservation&)> onObservation;
+    std::function<std::unique_ptr<NativeRecognitionSampleReader>()> openSamples;
 };
 // This is a full-pattern recognition trial, not a peak-search/training probe.
 // No Calculate calls; the owner invokes these around its native child scheduler.
@@ -69,4 +84,6 @@ private:
     void Finish(const std::string& reason,bool complete,bool valid=false);
 };
 RDK_LIB_TYPE QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& observation);
+// Compatibility/model-proof materialization; reads one sample at a time.
+RDK_LIB_TYPE QJsonObject NativeRecognitionTrialJsonInline(const NativeRecognitionTrialObservation& observation);
 }

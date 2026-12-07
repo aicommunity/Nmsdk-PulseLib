@@ -93,7 +93,7 @@ NativeThresholdProposal ProposeNativeThreshold(const std::vector<NativeRecogniti
             {"label",Text(q.label)},{"pattern_hash",Text(q.patternHash)},{"begin",o.begin},{"end",o.end},
             {"response_begin",begin},{"response_end",end},{"maximum_inside",Optional(inside)},
             {"maximum_outside",Optional(outside)},{"maximum_full",Optional(full)},
-            {"observation_sha256",NmsdkTools::CanonicalModelDataSha256(NativeRecognitionTrialJson(o))}});
+            {"observation_sha256",NmsdkTools::CanonicalModelDataSha256(NativeRecognitionTrialJsonInline(o))}});
     }
     Require(seen.size()==wanted.size() && targetMinimum && foilMaximum,"incomplete_calibration_characterization_set");
     const double lower=std::max({minimumThreshold,*foilMaximum,

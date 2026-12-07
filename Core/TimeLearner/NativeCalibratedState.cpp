@@ -51,7 +51,7 @@ QJsonObject Matrix(const NativeCalibrationMatrix& m)
 {
     QJsonArray requests,observations;
     for(const auto& q:m.requests)requests.append(Request(q));
-    for(const auto& o:m.observations)observations.append(NativeRecognitionTrialJson(o));
+    for(const auto& o:m.observations)observations.append(NativeRecognitionTrialJsonInline(o));
     return {{"requests",requests},{"observations",observations}};
 }
 NativeCalibrationMatrix ReadMatrix(const QJsonObject& object)
