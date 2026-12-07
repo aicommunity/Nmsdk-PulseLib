@@ -1,5 +1,6 @@
 #include "AxoneArborInterleavedTraining.h"
 #include "ModelIdentity.h"
+#include "NativeOperationChecks.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <algorithm>
