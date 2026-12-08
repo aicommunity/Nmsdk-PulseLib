@@ -190,9 +190,13 @@ std::string AxoneArborObservationStore::StoreWindow(const std::string& phase,uns
             loadable=loadable&&i<declared.requests.size()&&i<result.physical.receivers.size()&&
                 actual==Text(declared.requests[i].receiverId)&&i<result.observations.size()&&
                 result.observations[i].complete&&result.observations[i].valid;}
+        QString validationError;
+        if(loadable){try{for(unsigned i=0;i<declared.requests.size();++i)
+                ValidateNativeRecognitionObservation(declared.requests[i].trial,result.observations[i]);}
+            catch(const std::exception& error){loadable=false;validationError=QString::fromUtf8(error.what());}}
         const auto raw=Json({{"kind","axone_arbor_observation_window"},{"schema_version",1},{"phase",Text(phase)},
             {"ordinal",double(ordinal)},{"compression","qt_qcompress_zlib_v1"},{"store_header",s.header},
-            {"declaration",declared.record},{"calibration_loadable",loadable},{"members",members}});
+            {"declaration",declared.record},{"calibration_loadable",loadable},{"validation_error",validationError},{"members",members}});
         Need(raw.size()<=2*1024*1024&&std::uint64_t(raw.size())<=s.limits.maximumWindowBytes-windowBytes,"arbor_store_manifest_budget");
         s.Write(directory,"manifest.json",raw);const auto reference=Hash(raw);
         Need(!QFileInfo::exists(QDir(s.root).filePath(reference))&&QDir(s.root).rename(pending,reference),"arbor_store_publish_window");
