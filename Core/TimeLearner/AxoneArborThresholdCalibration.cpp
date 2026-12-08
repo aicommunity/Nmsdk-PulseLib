@@ -55,6 +55,31 @@ std::vector<std::vector<unsigned>> ProjectAxoneArborCalibration(const AxoneArbor
         c.trials[i].sampleId==c.foilSampleIds.at(i-targets.size()),"arbor_cal_global_phase_order");
     return out;
 }
+std::vector<AxoneArborRecognitionRecipient> DeclareAxoneArborCalibrationRequests(
+    const AxoneArborThresholdCalibrationConfig& c,const AxoneArborCalibrationPresentation& p,unsigned frequency){
+    ProjectAxoneArborCalibration(c);
+    Need(frequency>0 && p.ordinal<c.maximumGlobalPresentations && p.thresholds.size()==c.recipients.size(),
+        "arbor_cal_request_declaration_budget");
+    const unsigned pass=p.ordinal/unsigned(c.trials.size());
+    Need(pass<3 && p.purpose==std::vector<std::string>{"Characterization","Candidate","Confirmation"}.at(pass),
+        "arbor_cal_request_phase_order");
+    const auto& declared=c.trials.at(p.ordinal%c.trials.size());
+    Need(p.trial.sampleId==declared.sampleId && p.trial.isi==declared.isi &&
+        p.trial.sourceTicks==declared.sourceTicks && p.trial.endTick==declared.endTick,
+        "arbor_cal_request_not_from_design");
+    std::vector<AxoneArborRecognitionRecipient> out;
+    for(unsigned i=0;i<c.recipients.size();++i){const auto& r=c.recipients[i];NativeRecognitionTrialRequest t;
+        Need(std::isfinite(p.thresholds[i]) && p.thresholds[i]>0.,"arbor_cal_request_threshold");
+        t.runId=c.runId+"/"+p.purpose+"/"+r.receiverId;t.trialId="window"+std::to_string(p.ordinal);
+        t.sampleId=declared.sampleId;t.label=t.sampleId==r.targetSampleId?"target":"foil";t.patternHash=Pattern(declared);
+        t.pattern.Assign(int(declared.isi.size()),1,0.);
+        for(unsigned j=0;j<declared.isi.size();++j)t.pattern(int(j),0)=declared.isi[j];
+        t.duration=double(declared.endTick)/frequency;t.maximumSamples=std::size_t(declared.endTick)+1;
+        t.recordThresholdPotential=true;t.somaLayout=RecognitionSomaLayout::FullPhysicalReceiver;
+        out.push_back({r.receiverId,std::move(t)});
+    }
+    return out;
+}
 struct AxoneArborThresholdCalibration::Impl {
     struct Recipient {
         RDK::UEPtr<NPulseLTZoneCommon> zone;
@@ -176,12 +201,9 @@ void AxoneArborThresholdCalibration::Queue(){
         q.endTick=p.trial.endTick;q.maximumSamples=q.endTick+1;q.maximumScalarSamples=s.c.maximumWindowScalars;
         q.expectedTreeSha256=s.treeModel["sha256"].toString().toStdString();request.maximumNativeScalars=s.c.maximumWindowScalars;
         request.maximumNativeEvents=s.c.maximumWindowEvents;
-        for(unsigned i=0;i<s.recipients.size();++i){const auto& receiver=s.c.recipients[i];NativeRecognitionTrialRequest t;
-            q.expectedReceiverSha256.push_back(s.Receiver(i)["sha256"].toString().toStdString());t.runId=q.runId+"/"+receiver.receiverId;
-            t.trialId=q.trialId;t.sampleId=p.trial.sampleId;t.label=t.sampleId==receiver.targetSampleId?"target":"foil";t.patternHash=Pattern(p.trial);
-            t.pattern.Assign(int(q.sourceIsi.size()),1,0.);for(unsigned j=0;j<q.sourceIsi.size();++j)t.pattern(int(j),0)=q.sourceIsi[j];
-            t.duration=double(q.endTick)/s.b.network->GetTimeStep();t.maximumSamples=q.maximumSamples;t.recordThresholdPotential=true;
-            t.somaLayout=RecognitionSomaLayout::FullPhysicalReceiver;request.recipients.push_back({receiver.receiverId,std::move(t)});}
+        request.recipients=DeclareAxoneArborCalibrationRequests(s.c,p,s.frequency);
+        for(unsigned i=0;i<s.recipients.size();++i)
+            q.expectedReceiverSha256.push_back(s.Receiver(i)["sha256"].toString().toStdString());
         s.queued=request;s.sourceSeen=false;s.capture.Queue(s.b,std::move(request),[&s](const AxoneArborSample& sample,const std::vector<NativeRecognitionTrialSample>& frames){
             if(sample.source>.5 && !s.sourceSeen){s.sourceSeen=true;++s.actual;}if(s.c.onSample)s.c.onSample(sample,frames);});
     }catch(const std::exception& e){s.End(e.what());throw;}

@@ -45,6 +45,12 @@ struct AxoneArborCalibrationPresentation {
 // is [own target, common Cal foils in their original order], in receiver order.
 RDK_LIB_TYPE std::vector<std::vector<unsigned>> ProjectAxoneArborCalibration(
     const AxoneArborThresholdCalibrationConfig&);
+// Pure declaration for an external durable writer, BEFORE Queue/Calculate.
+// Uses the same request construction as Queue; never reconstructs an expected
+// request from an observation or its JSON. Other targets remain outside each
+// primary projection even though their global observations carry foil labels.
+RDK_LIB_TYPE std::vector<AxoneArborRecognitionRecipient> DeclareAxoneArborCalibrationRequests(
+    const AxoneArborThresholdCalibrationConfig&,const AxoneArborCalibrationPresentation&,unsigned frequency);
 
 // Joint outer-loop Cal only. A complete common-source window is calculated ONCE
 // for all recipients. Each recipient independently uses the existing native
