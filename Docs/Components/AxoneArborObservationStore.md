@@ -20,6 +20,12 @@ have SHA256 records. The manifest binds the store header, predeclared requests,
 phase/ordinal and all files. Its raw SHA256 becomes the published directory name
 and returned reference. No existing scientific file is overwritten.
 
+This preserves the complete returned joint-result structure. Terminal data in
+that structure are event intervals/peaks, not dense per-tick terminal traces.
+A scientific protocol requiring dense terminal samples must additionally record
+the existing onSample callback and bind its raw files in the experiment archive;
+the store cannot reconstruct such traces from terminal events.
+
 Normal partial/invalid captures are retained. The strict calibration load path
 rejects them. An I/O/budget failure leaves the writer faulted and preserves its
 unpublished staging; it does not retry or remove completed data. Root/source,

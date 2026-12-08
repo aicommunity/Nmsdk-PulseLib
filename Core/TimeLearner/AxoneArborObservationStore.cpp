@@ -147,7 +147,7 @@ void AxoneArborObservationStore::DeclareWindow(const std::string& phase,unsigned
     QJsonArray roster;std::set<std::string> ids;const auto first=Request(expected.front().trial);
     for(const auto& recipient:expected){Need(!recipient.receiverId.empty()&&ids.insert(recipient.receiverId).second,"arbor_store_duplicate_receiver");
         const auto request=Request(recipient.trial);
-        for(const auto* key:{"trial_id","pattern_hash","pattern_isi","duration_s","maximum_samples"})
+        for(const auto* key:{"trial_id","sample_id","pattern_hash","pattern_isi","duration_s","maximum_samples"})
             Need(request[key]==first[key],"arbor_store_not_one_common_packet");
         roster.append(QJsonObject{{"receiver_id",Text(recipient.receiverId)},{"request",request}});}
     const auto raw=Json({{"kind","axone_arbor_expected_window"},{"schema_version",1},{"phase",Text(phase)},
@@ -191,8 +191,10 @@ std::string AxoneArborObservationStore::StoreWindow(const std::string& phase,uns
                 actual==Text(declared.requests[i].receiverId)&&i<result.observations.size()&&
                 result.observations[i].complete&&result.observations[i].valid;}
         QString validationError;
-        if(loadable){try{for(unsigned i=0;i<declared.requests.size();++i)
-                ValidateNativeRecognitionObservation(declared.requests[i].trial,result.observations[i]);}
+        if(loadable){try{for(unsigned i=0;i<declared.requests.size();++i){
+                Need(result.observations[i].request.somaLayout==declared.requests[i].trial.somaLayout,
+                    "arbor_store_observed_soma_layout_changed");
+                ValidateNativeRecognitionObservation(declared.requests[i].trial,result.observations[i]);}}
             catch(const std::exception& error){loadable=false;validationError=QString::fromUtf8(error.what());}}
         const auto raw=Json({{"kind","axone_arbor_observation_window"},{"schema_version",1},{"phase",Text(phase)},
             {"ordinal",double(ordinal)},{"compression","qt_qcompress_zlib_v1"},{"store_header",s.header},
