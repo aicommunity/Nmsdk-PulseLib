@@ -36,4 +36,9 @@ reader must audit all archived windows and primary projections. Configs must be
 decoded/bound to the full 400-panel scientific manifest separately. Small M2
 engineering fixtures are not the M4/20kHz scientific series or a training proof.
 
-Status: new source; compilation and real runtime acceptance still required.
+Source syntax scope verified on .15 on 9 December 2026: both MSVC /Zs
+operations returned zero and a separate closed readback verified all 636
+source files. The original source Job remained negative because its VCTIP
+auxiliary timed out; that history is preserved. No fixture bodies or models
+ran. A new runtime, actual 27 engineering checks and the scientific M4 series
+are still required. See the root protocol P8NativeIndependentEvaluation429.
