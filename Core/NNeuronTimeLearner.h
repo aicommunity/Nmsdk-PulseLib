@@ -38,6 +38,7 @@ See file license.txt for more information
 #include <cstring>
 
 namespace NMSDK {
+namespace TimeLearner { class NativeRecognitionProofResolver; }
 namespace TimeLearner { class NativeMeasuredTrainingBoundary; }
 namespace TimeLearner { struct NativeTrainingExport; class NativeCompositeTrainingAttempt; struct NativeLearnerLifecycle; struct NativeRecognitionControl; class NativePostTuneOwnerBoundary; class NativeFinalizationBoundary; struct NativeRecognitionHold; class NativeOwnedPostTunePhase; struct NativePostTuneTransactionSpec; class NativeLiveFinalization; struct NativeLiveFinalizationSpec; }
 
@@ -854,7 +855,7 @@ public: // Methods
  std::optional<TimeLearner::NativeRecognitionTrialObservation> TakeNativeRecognitionTrialResult();
  void CancelNativeRecognitionTrial(const std::string& reason);
  QJsonObject ExportNativeRecognitionState(const std::string& implementationId);
- TimeLearner::NativeModelBuildResult ImportNativeRecognitionState(const QJsonObject& package,const std::string& implementationId);
+ TimeLearner::NativeModelBuildResult ImportNativeRecognitionState(const QJsonObject& package,const std::string& implementationId,TimeLearner::NativeRecognitionProofResolver* resolver=nullptr);
  TimeLearner::NativeModelBuildResult ImportNativeDiagnosticRecognitionState(const QJsonObject& package,const std::string& implementationId);
  // Complete physical recognition DATA, frozen without restoring training/calibration proof.
  TimeLearner::NativeModelBuildResult ImportNativePhysicalModelData(const QJsonObject& package,const std::string& implementationId);
@@ -863,7 +864,7 @@ public: // Methods
  // Explicit active-request import; ordinary frozen import keeps its old policy.
  TimeLearner::NativeModelBuildResult ImportNativeFinalizationState(const QJsonObject& package,const std::string& implementationId,
      const TimeLearner::NativeFinalizationBoundary& boundary);
- TimeLearner::NativeModelBuildResult ReplaceNativeRecognitionState(const QJsonObject& package,const std::string& implementationId);
+ TimeLearner::NativeModelBuildResult ReplaceNativeRecognitionState(const QJsonObject& package,const std::string& implementationId,TimeLearner::NativeRecognitionProofResolver* resolver=nullptr);
  QJsonObject NativeFinalizationIntent() const;
  /// Explicit phase on an installed recognition model; native ticks own Advance.
  void BeginNativePostTunePhase(const TimeLearner::NativePostTuneTransactionSpec& specification,const std::string& implementationId);
@@ -1025,7 +1026,7 @@ public: // Methods
 
 protected:
  TimeLearner::NativeModelBuildResult ImportNativeRecognitionStateWithBoundary(const QJsonObject& package,const std::string& implementationId,
-     const QJsonObject& boundary,bool diagnostic=false,bool physicalData=false);
+     const QJsonObject& boundary,bool diagnostic=false,bool physicalData=false,TimeLearner::NativeRecognitionProofResolver* resolver=nullptr);
  TimeLearner::NativeEditResult ApplyNativeParametersWithCapacitance(
      const std::vector<TimeLearner::InputParameters>& requested,const TimeLearner::NativeCapacitanceCorrection* capacitance);
  TimeLearner::ResistanceDomainAssessment AssessNativeResistanceDomainWithCapacitance(

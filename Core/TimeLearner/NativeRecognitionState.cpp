@@ -327,10 +327,11 @@ PreparedNativeRecognitionState::~PreparedNativeRecognitionState()
     if(dataset && !dataset->GetOwner()){dataset->BreakLinks();storage->ReturnObject(dataset);}
 }
 static std::unique_ptr<PreparedNativeRecognitionState> PrepareRecognitionPackage(const QJsonObject& package,
-    UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const std::string& implementation,bool diagnostic)
+    UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const std::string& implementation,bool diagnostic,
+    NativeRecognitionProofResolver* resolver=nullptr)
 {
     if(!diagnostic && package["kind"]==QJsonValue("timelearner_calibrated_recognition_state"))
-        return PrepareNativeCalibratedState(package,storage,environment,implementation);
+        return PrepareNativeCalibratedState(package,storage,environment,implementation,resolver);
     if(!diagnostic && package["kind"]==QJsonValue("timelearner_recognition_threshold_candidate"))
         return PrepareNativeThresholdCandidate(package,storage,environment,implementation);
     if(diagnostic && package["kind"]==QJsonValue("timelearner_diagnostic_threshold_candidate"))
@@ -367,8 +368,8 @@ static std::unique_ptr<PreparedNativeRecognitionState> PrepareRecognitionPackage
     result->conversionRecord=expected.record;return result;
 }
 std::unique_ptr<PreparedNativeRecognitionState> PrepareNativeRecognitionState(const QJsonObject& package,
-    UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const std::string& implementation)
-{return PrepareRecognitionPackage(package,storage,environment,implementation,false);}
+    UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const std::string& implementation,NativeRecognitionProofResolver* resolver)
+{return PrepareRecognitionPackage(package,storage,environment,implementation,false,resolver);}
 std::unique_ptr<PreparedNativeRecognitionState> PrepareNativeDiagnosticRecognitionState(const QJsonObject& package,
     UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,const std::string& implementation)
 {return PrepareRecognitionPackage(package,storage,environment,implementation,true);}

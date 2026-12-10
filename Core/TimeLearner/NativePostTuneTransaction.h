@@ -31,9 +31,11 @@ template<class Owner> class NativePostTuneTransaction {
 public:
     NativePostTuneTransaction(Owner& owner,NativePostTuneTransactionSpec specification,std::string implementationId)
         :owner(owner),spec(std::move(specification)),implementation(std::move(implementationId)),
-         scope(std::make_shared<NativeRecognitionTransactionScope<Owner>>(owner,implementation,"post_tune_transaction"))
+         scope(std::make_shared<NativeRecognitionTransactionScope<Owner>>(owner,implementation,"post_tune_transaction",spec.calibration.proofResolver))
     {
         Require(owner.IsNativeRecognitionTrialIdle(),"post_tune_requires_idle_recognition");
+        Require(!spec.calibration.proofStore || (spec.calibration.proofResolver && spec.calibration.recordingFactory),
+            "compact_proof_requires_reader_and_recording_factory");
         source=owner.ExportNativeRecognitionState(implementation);expected=source;
         Require(source["kind"]==QJsonValue("timelearner_recognition_state"),"post_tune_requires_base_recognition");
         baseSpec=DecodeNativeRecognitionSpec(source["conversion_spec"].toObject());
@@ -146,7 +148,7 @@ public:
         for(const auto& q:spec.calibration.trials)trials.append(EncodeNativeCalibrationRequest(q));
         for(const auto& b:spec.resistanceBounds)bounds.append(QJsonObject{{"minimum",b.minimum},{"maximum",b.maximum}});
         for(double t:spec.calibration.thresholds)thresholds.append(t);
-        for(const auto& r:records)rows.append(QJsonObject{{"candidate",r.candidate},{"matrix",EncodeNativeCalibrationMatrix(r.matrix)},{"measured_gap",r.gap}});
+        for(const auto& r:records)rows.append(QJsonObject{{"candidate",r.candidate},{"matrix",EncodeNativeCalibrationMatrix(r.matrix,spec.calibration.proofStore.get())},{"measured_gap",r.gap}});
         QJsonObject result{{"kind","native_post_tune_transaction"},{"schema_version",1},
             {"algorithm","bounded-coordinate-full-pattern-native-calibration-v1"},{"source_recognition",source},
             {"mode",ModeName(spec.mode)},{"metric",spec.metric==NativePostTuneMetric::Auto?"auto":spec.metric==NativePostTuneMetric::LTZone?"ltzone":"soma_sum"},
@@ -154,7 +156,7 @@ public:
             {"minimum_positive_gap",spec.minimumPositiveGap},{"search_passes",int(spec.searchPasses)},
             {"maximum_candidates",double(spec.maximumCandidates)},{"maximum_recorded_samples",double(spec.maximumRecordedSamples)},
             {"recorded_weight_samples",double(recordedSamples)},{"proposals",double(proposals)},{"search_termination",QString::fromStdString(searchTermination)},
-            {"trials",trials},{"candidates",rows},{"rejected_proposals",rejected},{"active_matrix",EncodeNativeCalibrationMatrix(current)},
+            {"trials",trials},{"candidates",rows},{"rejected_proposals",rejected},{"active_matrix",EncodeNativeCalibrationMatrix(current,spec.calibration.proofStore.get())},
             {"thresholds",thresholds},{"maximum_calibration_candidates",double(spec.calibration.maximumCandidates)},
             {"confirmation_specification",EncodeNativeThresholdConfirmationSpec(spec.calibration.confirmation)},
             {"selected_index",best?QJsonValue(double(*best)):QJsonValue(QJsonValue::Null)},
@@ -181,9 +183,13 @@ public:
             QJsonArray measured;
             for(const auto& r:records)measured.append(r.measurementCandidate);
             result["weight_measurement_candidates"]=measured;
-            result["final_model_matrix"]=EncodeNativeCalibrationMatrix(finalMatrix);
+            result["final_model_matrix"]=EncodeNativeCalibrationMatrix(finalMatrix,spec.calibration.proofStore.get());
             result["recorded_final_samples"]=double(finalRecordedSamples);
             result["final_threshold_responses_observed"]=finalVerified || status==NativePostTuneTransactionStatus::Calibrated;
+        }
+        if(spec.calibration.proofStore) {
+            result["source_report_schema"]=result["schema_version"];result["schema_version"]=4;
+            result["recording_representation"]="portable-recognition-content-v1";
         }
         result["sha256"]=NmsdkTools::CanonicalModelDataSha256(result);return result;
     }

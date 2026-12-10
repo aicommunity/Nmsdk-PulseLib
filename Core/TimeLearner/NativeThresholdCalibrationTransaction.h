@@ -18,6 +18,8 @@ struct NativeThresholdGridSpec {
     // transaction; all other fields are declared before any physical edit.
     std::vector<NativeRecognitionTrialRequest> trials;
     std::function<std::shared_ptr<NativeRecognitionRecording>(const NativeRecognitionTrialRequest&)> recordingFactory;
+    std::shared_ptr<NativeRecognitionProofStore> proofStore;
+    std::shared_ptr<NativeRecognitionProofResolver> proofResolver;
 };
 enum class NativeCalibrationTransactionStatus {
     Running,Calibrated,NonSeparable,BudgetExhausted,ConfirmationFailed,
@@ -34,9 +36,10 @@ public:
     NativeThresholdCalibrationTransaction(Owner& owner,NativeThresholdGridSpec specification,
         std::string implementationId,std::shared_ptr<NativeRecognitionTransactionScope<Owner>> sharedScope={})
         :owner(owner),spec(std::move(specification)),implementation(std::move(implementationId)),
-         scope(sharedScope?std::move(sharedScope):std::make_shared<NativeRecognitionTransactionScope<Owner>>(owner,implementation,"calibration_transaction"))
+         scope(sharedScope?std::move(sharedScope):std::make_shared<NativeRecognitionTransactionScope<Owner>>(owner,implementation,"calibration_transaction",spec.proofResolver))
     {
         Require(owner.IsNativeRecognitionTrialIdle(),"calibration_transaction_requires_idle_recognition");
+        Require(!spec.proofStore || (spec.proofResolver && spec.recordingFactory),"compact_proof_requires_reader_and_recording_factory");
         source=owner.ExportNativeRecognitionState(implementation);
         Require(source["kind"]==QJsonValue("timelearner_recognition_state"),"calibration_transaction_requires_base_recognition");
         expectedPackage=source;scope->CheckOwner(owner,implementation);scope->CheckPackage(source);Validate();
@@ -93,7 +96,7 @@ public:
                 confirmation=current;
                 if(!assessment.criterionMet){Restore(NativeCalibrationTransactionStatus::ConfirmationFailed,"fresh_confirmation_criterion_not_met");return;}
                 const auto complete=CreateNativeCalibratedState(records[*selected].candidate,spec.confirmation,
-                    records[*selected].matrix,confirmation,owner.GetStorage(),owner.GetEnvironment(),implementation);
+                    records[*selected].matrix,confirmation,owner.GetStorage(),owner.GetEnvironment(),implementation,spec.proofStore.get());
                 Install(complete);calibratedPackage=complete;status=NativeCalibrationTransactionStatus::Calibrated;return;
             }
             records.push_back({expectedPackage,std::move(current),std::move(assessment)});
@@ -131,8 +134,8 @@ public:
         for(const auto& q:spec.trials)trials.append(EncodeNativeCalibrationRequest(q));
         for(std::size_t i=0;i<records.size();++i)rows.append(QJsonObject{
             {"candidate_index",double(i)},{"candidate",records[i].candidate},
-            {"matrix",EncodeNativeCalibrationMatrix(records[i].matrix)},{"assessment",records[i].assessment.evidence}});
-        QJsonObject report{{"kind","native_threshold_calibration_transaction"},{"schema_version",1},
+            {"matrix",EncodeNativeCalibrationMatrix(records[i].matrix,spec.proofStore.get())},{"assessment",records[i].assessment.evidence}});
+        QJsonObject report{{"kind","native_threshold_calibration_transaction"},{"schema_version",spec.proofStore?2:1},
             {"algorithm","declared-grid-fresh-confirmation-native-driver-v1"},
             {"source_recognition_sha256",source["sha256"]},{"source_recognition",source},{"thresholds",thresholds},
             {"maximum_candidates",double(spec.maximumCandidates)},{"trials",trials},
@@ -142,8 +145,8 @@ public:
             {"data_partition_id",QString::fromStdString(spec.confirmation.dataPartitionId)},
             {"status",StatusName(status)},{"reason",QString::fromStdString(reason)},
             {"candidates",rows},{"selected_index",selected?QJsonValue(double(*selected)):QJsonValue(QJsonValue::Null)},
-            {"confirmation",EncodeNativeCalibrationMatrix(confirmation)},
-            {"active_matrix",EncodeNativeCalibrationMatrix(current)},
+            {"confirmation",EncodeNativeCalibrationMatrix(confirmation,spec.proofStore.get())},
+            {"active_matrix",EncodeNativeCalibrationMatrix(current,spec.proofStore.get())},
             {"criterion",QJsonObject{{"anchor",spec.confirmation.window.anchor==CalibrationAnchor::Onset?"onset":"last_stimulus"},
                 {"begin_offset",spec.confirmation.window.beginOffset},
                 {"end_offset",spec.confirmation.window.endOffset?QJsonValue(*spec.confirmation.window.endOffset):QJsonValue(QJsonValue::Null)},
