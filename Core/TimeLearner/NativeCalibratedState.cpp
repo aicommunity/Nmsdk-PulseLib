@@ -93,7 +93,15 @@ NativeCalibrationMatrix ReadMatrix(const QJsonObject& object,bool compact,Native
                 "recognition_proof_resolver_not_read_only");
         }
         auto observation=DecodeNativeRecognitionObservation(o,request);
-        if(compact)CheckNativeRecognitionContent(observation,o["samples_ref"].toObject());
+        if(compact) {
+            const auto binding=observation.request.recording;
+            const auto count=observation.recordedSampleCount;
+            resolver->RestoreRawContext(observation);
+            Require(observation.request.recording==binding && observation.recordedSampleCount==count &&
+                NativeRecognitionTrialJson(observation)==o,"recognition_raw_context_semantics_changed");
+            ValidateNativeRecognitionObservation(request,observation);
+            CheckNativeRecognitionContent(observation,o["samples_ref"].toObject());
+        }
         result.observations.push_back(std::move(observation));
     }
     Require(Matrix(result,compact)==object,"calibration_proof_matrix_encoding_mismatch");return result;
