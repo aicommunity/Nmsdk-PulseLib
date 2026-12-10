@@ -35,6 +35,9 @@ struct NativeRecognitionTrialObservation {
     std::vector<NativeRecognitionTrialSample> samples;
     std::size_t recordedSampleCount=0;
 };
+inline std::size_t NativeRecognitionSampleCount(const NativeRecognitionTrialObservation& observation) {
+    return observation.request.recording?observation.recordedSampleCount:observation.samples.size();
+}
 struct NativeRecognitionSampleReader {
     virtual ~NativeRecognitionSampleReader()=default;
     virtual bool Next(NativeRecognitionTrialSample& sample)=0;
@@ -66,7 +69,7 @@ class NativeRecognitionSampleCursor {
     bool closed=false;
 public:
     explicit NativeRecognitionSampleCursor(const NativeRecognitionTrialObservation& observation)
-        :observation(observation),count(observation.request.recording?observation.recordedSampleCount:observation.samples.size()) {
+        :observation(observation),count(NativeRecognitionSampleCount(observation)) {
         if(count>observation.request.maximumSamples)throw std::invalid_argument("invalid_calibration_observation_sample_count");
         if(observation.request.recording) {
             if(!observation.request.recording->openSamples)throw std::invalid_argument("missing_recorded_recognition_sample_reader");
@@ -132,6 +135,10 @@ private:
     void Finish(const std::string& reason,bool complete,bool valid=false);
 };
 RDK_LIB_TYPE QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& observation);
+// Metadata-only representation for a checked portable content reference. No
+// vector/sample materialization, even when the source observation is legacy.
+RDK_LIB_TYPE QJsonObject NativeRecognitionTrialJsonWithReference(
+    const NativeRecognitionTrialObservation& observation,const QJsonObject& reference);
 // Compatibility/model-proof materialization; reads one sample at a time.
 RDK_LIB_TYPE QJsonObject NativeRecognitionTrialJsonInline(const NativeRecognitionTrialObservation& observation);
 // Canonical identity of the legacy inline observation, without constructing its

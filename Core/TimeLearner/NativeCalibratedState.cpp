@@ -47,14 +47,24 @@ NativeRecognitionTrialRequest ReadRequest(const QJsonObject& object)
     q.pattern.Resize(pattern.size(),1);for(int i=0;i<pattern.size();++i)q.pattern(i,0)=Number(pattern[i]);
     Require(Request(q)==object,"calibration_proof_request_encoding_mismatch");return q;
 }
-QJsonObject Matrix(const NativeCalibrationMatrix& m)
+QJsonObject Matrix(const NativeCalibrationMatrix& m,bool compact=false,NativeRecognitionProofStore* store=nullptr)
 {
     QJsonArray requests,observations;
     for(const auto& q:m.requests)requests.append(Request(q));
-    for(const auto& o:m.observations)observations.append(NativeRecognitionTrialJsonInline(o));
-    return {{"requests",requests},{"observations",observations}};
+    for(const auto& o:m.observations) {
+        if(!compact)observations.append(NativeRecognitionTrialJsonInline(o));
+        else {
+            Require(store || bool(o.request.recording),"missing_recognition_proof_content_store");
+            const auto reference=store?store->Store(o):o.request.recording->reference;
+            CheckNativeRecognitionContent(o,reference);
+            observations.append(NativeRecognitionTrialJsonWithReference(o,reference));
+        }
+    }
+    QJsonObject result{{"requests",requests},{"observations",observations}};
+    if(compact){result["kind"]="native_calibration_matrix";result["schema_version"]=2;}
+    return result;
 }
-NativeCalibrationMatrix ReadMatrix(const QJsonObject& object)
+NativeCalibrationMatrix ReadMatrix(const QJsonObject& object,bool compact,NativeRecognitionProofResolver* resolver)
 {
     const auto requests=Array(object["requests"]),observations=Array(object["observations"]);
     Require(requests.size()>=2 && requests.size()<=10000 && observations.size()==requests.size(),
@@ -70,9 +80,23 @@ NativeCalibrationMatrix ReadMatrix(const QJsonObject& object)
     {
         const auto o=Object(value);const auto found=indices.find({String(o["run_id"]),String(o["trial_id"])});
         Require(found!=indices.end(),"unexpected_calibration_proof_observation");
-        result.observations.push_back(DecodeNativeRecognitionObservation(o,result.requests[found->second]));
+        auto request=result.requests[found->second];
+        if(compact) {
+            Require(resolver && o["schema_version"]==QJsonValue(3) && o["samples_ref"].isObject(),
+                "missing_recognition_proof_resolver");
+            const auto reference=o["samples_ref"].toObject();NativeRecognitionReferenceContentId(reference);
+            request.recording=resolver->Bind(reference,request,o);
+            Require(bool(request.recording) && bool(request.recording->openSamples) &&
+                request.recording->reference==reference,"unbound_recognition_proof_content");
+            Require(!request.recording->onPrepared && !request.recording->onSample &&
+                !request.recording->onSampleHistoryView && !request.recording->onObservation,
+                "recognition_proof_resolver_not_read_only");
+        }
+        auto observation=DecodeNativeRecognitionObservation(o,request);
+        if(compact)CheckNativeRecognitionContent(observation,o["samples_ref"].toObject());
+        result.observations.push_back(std::move(observation));
     }
-    Require(Matrix(result)==object,"calibration_proof_matrix_encoding_mismatch");return result;
+    Require(Matrix(result,compact)==object,"calibration_proof_matrix_encoding_mismatch");return result;
 }
 QJsonObject Spec(const NativeThresholdConfirmationSpec& s)
 {
@@ -96,7 +120,7 @@ NativeThresholdConfirmationSpec ReadSpec(const QJsonObject& object)
 }
 QJsonObject Proof(const QJsonObject& candidate,const NativeThresholdConfirmationSpec& spec,
     const NativeCalibrationMatrix& search,const NativeCalibrationMatrix& confirmation,
-    const PreparedNativeRecognitionState& model)
+    const PreparedNativeRecognitionState& model,bool compact=false,NativeRecognitionProofStore* store=nullptr)
 {
     ReadSpec(Spec(spec));
     Require(search.requests.size()>=2 && search.requests.size()<=10000 &&
@@ -140,10 +164,10 @@ QJsonObject Proof(const QJsonObject& candidate,const NativeThresholdConfirmation
         confirmation.observations.front().frequencyHz==model.configuration.model.frequencyHz &&
         NativeRecognitionSomaChannels(search.observations.front())==NativeRecognitionSomaChannels(confirmation.observations.front()),
         "native_confirmation_physical_context_changed");
-    return Signed({{"kind","native_selected_threshold_confirmation"},{"schema_version",1},
-        {"algorithm","selected-candidate-fresh-confirmation-v1"},{"specification",Spec(spec)},
+    return Signed({{"kind","native_selected_threshold_confirmation"},{"schema_version",compact?2:1},
+        {"algorithm",compact?"selected-candidate-fresh-confirmation-v2":"selected-candidate-fresh-confirmation-v1"},{"specification",Spec(spec)},
         {"candidate_sha256",candidate["sha256"]},{"model_revision",candidate["model_revision"]},
-        {"search",Matrix(search)},{"confirmation",Matrix(confirmation)},
+        {"search",Matrix(search,compact,store)},{"confirmation",Matrix(confirmation,compact,store)},
         {"search_assessment",first.evidence},{"confirmation_assessment",fresh.evidence},
         {"calibrated",true},{"grid_selection_verified",false},{"execution_attested",false},
         {"statistical_independence_verified",false},{"evaluation_verdict",QJsonValue(QJsonValue::Null)}});
@@ -154,7 +178,7 @@ QJsonObject Package(const QJsonObject& candidate,const QJsonObject& proof)
     calibration["status"]="calibrated";calibration["protocol"]=Object(proof["specification"])["protocol"];
     calibration["confirmation_sha256"]=proof["sha256"];metadata["calibration"]=calibration;
     archive["metadata"]=metadata;archive=Signed(archive);
-    return Signed({{"kind","timelearner_calibrated_recognition_state"},{"schema_version",1},{"dynamic_checkpoint",false},
+    return Signed({{"kind","timelearner_calibrated_recognition_state"},{"schema_version",proof["schema_version"]},{"dynamic_checkpoint",false},
         {"state_kind","recognition"},{"implementation_id",candidate["implementation_id"]},
         {"source_candidate",candidate},{"calibration_proof",proof},{"threshold",candidate["threshold"]},
         {"model_revision",candidate["model_revision"]},{"recognition_certificate",QJsonValue(QJsonValue::Null)},
@@ -170,26 +194,34 @@ void CheckThresholdRole(PreparedNativeRecognitionState& model,const QJsonObject&
 }
 }
 QJsonObject EncodeNativeCalibrationRequest(const NativeRecognitionTrialRequest& request){return Request(request);}
-QJsonObject EncodeNativeCalibrationMatrix(const NativeCalibrationMatrix& matrix){return Matrix(matrix);}
+QJsonObject EncodeNativeCalibrationMatrix(const NativeCalibrationMatrix& matrix,NativeRecognitionProofStore* store)
+{return Matrix(matrix,store!=nullptr,store);}
+NativeCalibrationMatrix DecodeNativeCalibrationMatrix(const QJsonObject& matrix,NativeRecognitionProofResolver* resolver)
+{return ReadMatrix(matrix,matrix["schema_version"]==QJsonValue(2),resolver);}
 NativeRecognitionTrialRequest DecodeNativeCalibrationRequest(const QJsonObject& request){return ReadRequest(request);}
 QJsonObject EncodeNativeThresholdConfirmationSpec(const NativeThresholdConfirmationSpec& specification){return Spec(specification);}
 NativeThresholdConfirmationSpec DecodeNativeThresholdConfirmationSpec(const QJsonObject& specification){return ReadSpec(specification);}
 QJsonObject CreateNativeCalibratedState(const QJsonObject& candidate,const NativeThresholdConfirmationSpec& spec,
     const NativeCalibrationMatrix& search,const NativeCalibrationMatrix& confirmation,
-    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementation)
+    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementation,
+    NativeRecognitionProofStore* store)
 {
     auto model=PrepareNativeThresholdCandidate(candidate,storage,environment,implementation);
     CheckThresholdRole(*model,candidate);
-    return Package(candidate,Proof(candidate,spec,search,confirmation,*model));
+    return Package(candidate,Proof(candidate,spec,search,confirmation,*model,store!=nullptr,store));
 }
 std::unique_ptr<PreparedNativeRecognitionState> PrepareNativeCalibratedState(const QJsonObject& package,
-    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementation)
+    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementation,
+    NativeRecognitionProofResolver* resolver)
 {
     const auto candidate=Object(package["source_candidate"]),proof=Object(package["calibration_proof"]);
+    const bool compact=proof["schema_version"]==QJsonValue(2);
+    Require(proof["schema_version"]==QJsonValue(1) || compact,"unsupported_calibration_proof_schema");
+    Require(!compact || resolver,"missing_recognition_proof_resolver");
     auto prepared=PrepareNativeThresholdCandidate(candidate,storage,environment,implementation);
     CheckThresholdRole(*prepared,candidate);
     const auto expected=Package(candidate,Proof(candidate,ReadSpec(Object(proof["specification"])),
-        ReadMatrix(Object(proof["search"])),ReadMatrix(Object(proof["confirmation"])),*prepared));
+        ReadMatrix(Object(proof["search"]),compact,resolver),ReadMatrix(Object(proof["confirmation"]),compact,resolver),*prepared,compact));
     Require(package==expected,"native_calibrated_state_derivation_mismatch");
     auto generator=prepared->dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
     prepared->neuron->BreakLinks();storage->ReturnObject(prepared->neuron);prepared->neuron=0;

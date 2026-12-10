@@ -69,8 +69,10 @@ public:
                 waiting=false;current.observations.push_back(std::move(*o));
                 ValidateNativeRecognitionObservation(q,current.observations.back());
                 Require(current.observations.back().modelBefore==expected["model_revision"].toString().toStdString(),"post_tune_observation_revision_changed");
-                recordedSamples+=current.observations.back().samples.size();
-                Require(recordedSamples<=spec.maximumRecordedSamples,"post_tune_recording_budget_exceeded");
+                const auto count=NativeRecognitionSampleCount(current.observations.back());
+                Require(recordedSamples<=spec.maximumRecordedSamples && count<=spec.maximumRecordedSamples-recordedSamples,
+                    "post_tune_recording_budget_exceeded");
+                recordedSamples+=count;
             }
             scope->CheckPackage(expected);
             if(installed && current.observations.size()==spec.calibration.trials.size())
@@ -357,8 +359,12 @@ private:
             auto observation=owner.TakeNativeRecognitionTrialResult();if(!observation)return;
             waiting=false;ValidateNativeRecognitionObservation(q,*observation);
             Require(observation->modelBefore==expected["model_revision"].toString().toStdString(),"post_tune_final_observation_revision_changed");
-            finalRecordedSamples+=observation->samples.size();
-            Require(finalRecordedSamples<=spec.maximumRecordedSamples-recordedSamples,"post_tune_final_recording_budget_exceeded");
+            const auto count=NativeRecognitionSampleCount(*observation);
+            Require(recordedSamples<=spec.maximumRecordedSamples &&
+                finalRecordedSamples<=spec.maximumRecordedSamples-recordedSamples &&
+                count<=spec.maximumRecordedSamples-recordedSamples-finalRecordedSamples,
+                "post_tune_final_recording_budget_exceeded");
+            finalRecordedSamples+=count;
             current.observations.push_back(std::move(*observation));
         }
         scope->CheckPackage(expected);

@@ -311,14 +311,15 @@ static QJsonObject RecognitionSampleJson(const NativeRecognitionTrialSample& s,b
     if(threshold)frame["lt_potential"]=s.thresholdPotential;
     return frame;
 }
-static QJsonObject EncodeRecognitionTrial(const NativeRecognitionTrialObservation& o,bool referenced)
+static QJsonObject EncodeRecognitionTrial(const NativeRecognitionTrialObservation& o,bool referenced,
+    const QJsonObject* explicitReference=nullptr)
 {
     QJsonArray pattern;for(int i=0;i<o.request.pattern.GetRows();++i)pattern.append(o.request.pattern(i,0));
     QJsonArray samples;const auto append=[&](const NativeRecognitionTrialSample& s)
     {
         samples.append(RecognitionSampleJson(s,o.request.recordThresholdPotential));
     };
-    if(!o.request.recording || !referenced) {
+    if(!explicitReference && (!o.request.recording || !referenced)) {
         NativeRecognitionSampleCursor cursor(o);while(const auto* sample=cursor.Next())append(*sample);
     }
     QJsonArray relativeStimuli,relativeSpikes;
@@ -349,14 +350,16 @@ static QJsonObject EncodeRecognitionTrial(const NativeRecognitionTrialObservatio
             {"class",QString::fromStdString(o.thresholdPotentialClass)},
             {"sample_phase","native_after_children"},{"units","model_units_SI_unverified"}});
     }
-    if(o.request.recording && referenced) {
+    if(explicitReference || (o.request.recording && referenced)) {
         result["schema_version"]=3;result["source_observation_schema"]=o.request.recordThresholdPotential?2:1;
-        result.remove("samples");result["sample_count"]=double(o.recordedSampleCount);
-        result["samples_ref"]=o.request.recording->reference;
+        result.remove("samples");result["sample_count"]=double(o.request.recording?o.recordedSampleCount:o.samples.size());
+        result["samples_ref"]=explicitReference?*explicitReference:o.request.recording->reference;
     }
     return result;
 }
 QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& o){return EncodeRecognitionTrial(o,true);}
+QJsonObject NativeRecognitionTrialJsonWithReference(const NativeRecognitionTrialObservation& o,const QJsonObject& reference)
+{Require(!reference.isEmpty(),"recognition_content_reference_required");return EncodeRecognitionTrial(o,true,&reference);}
 QJsonObject NativeRecognitionTrialJsonInline(const NativeRecognitionTrialObservation& o){return EncodeRecognitionTrial(o,false);}
 QString NativeRecognitionTrialSha256(const NativeRecognitionTrialObservation& o)
 {
