@@ -110,7 +110,7 @@ QJsonObject Proof(const QJsonObject& candidate,const NativeThresholdConfirmation
     const std::size_t channels=model.configuration.model.branch?1:model.parameters.size();
     for(const auto* matrix:{&search,&confirmation})for(const auto& o:matrix->observations)
     {
-        Require(!o.samples.empty() && o.samples.front().somaPotentials.size()==channels,
+        Require(NativeRecognitionSomaChannels(o)==channels,
             "native_confirmation_soma_binding_mismatch");
         if(o.request.recordThresholdPotential)Require(o.thresholdPotentialPath==path+".Potential" &&
             o.thresholdPotentialClass==zone->GetCompClassName(),"native_confirmation_threshold_binding_mismatch");
@@ -138,7 +138,7 @@ QJsonObject Proof(const QJsonObject& candidate,const NativeThresholdConfirmation
     Require(Detail::After(confirmationBegin,searchEnd),"native_confirmation_reused_or_overlapping_measurements");
     Require(search.observations.front().frequencyHz==model.configuration.model.frequencyHz &&
         confirmation.observations.front().frequencyHz==model.configuration.model.frequencyHz &&
-        search.observations.front().samples.front().somaPotentials.size()==confirmation.observations.front().samples.front().somaPotentials.size(),
+        NativeRecognitionSomaChannels(search.observations.front())==NativeRecognitionSomaChannels(confirmation.observations.front()),
         "native_confirmation_physical_context_changed");
     return Signed({{"kind","native_selected_threshold_confirmation"},{"schema_version",1},
         {"algorithm","selected-candidate-fresh-confirmation-v1"},{"specification",Spec(spec)},

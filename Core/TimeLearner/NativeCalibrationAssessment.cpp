@@ -61,8 +61,9 @@ NativeCalibrationAssessment AssessNativeThresholdResponses(
         const Key key{o.request.runId,o.request.trialId};const auto found=wanted.find(key);
         Require(found!=wanted.end() && actual.emplace(key,&o).second,"unexpected_native_calibration_assessment_trial");
         ValidateNativeRecognitionObservation(*found->second,o);
-        if(revision.empty()){revision=o.modelBefore;frequency=o.frequencyHz;channels=o.samples.front().somaPotentials.size();}
-        Require(o.modelBefore==revision && o.frequencyHz==*frequency && o.samples.front().somaPotentials.size()==*channels,
+        const auto actualChannels=NativeRecognitionSomaChannels(o);
+        if(revision.empty()){revision=o.modelBefore;frequency=o.frequencyHz;channels=actualChannels;}
+        Require(o.modelBefore==revision && o.frequencyHz==*frequency && actualChannels==*channels,
             "native_calibration_assessment_model_changed");
     }
     NativeCalibrationAssessment result;Counts pooled;std::map<RecognitionResetPolicy,Counts> byPolicy;
@@ -91,7 +92,7 @@ NativeCalibrationAssessment AssessNativeThresholdResponses(
             {"spike_count",double(o.spikeTimes.size())},{"inside_spikes",Numbers(inside)},
             {"early_spikes",Numbers(early)},{"late_spikes",Numbers(late)},
             {"classification",target?(hit?"TP":"FN"):(hit?"FP":"TN")},{"target_violation",targetViolation},
-            {"observation_sha256",NmsdkTools::CanonicalModelDataSha256(NativeRecognitionTrialJsonInline(o))}});
+            {"observation_sha256",NativeRecognitionTrialSha256(o)}});
     }
     result.criterionMet=result.targetViolations==0 && result.foilResponses==0;
     QJsonArray trials;for(const auto& [key,row]:records)trials.append(row);

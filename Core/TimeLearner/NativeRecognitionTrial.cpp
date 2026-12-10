@@ -304,23 +304,23 @@ void NativeRecognitionTrialExecutor::Cancel(const std::string& reason)
 std::optional<NativeRecognitionTrialObservation> NativeRecognitionTrialExecutor::TakeResult()
 { auto value=std::move(result);result.reset();return value; }
 
+static QJsonObject RecognitionSampleJson(const NativeRecognitionTrialSample& s,bool threshold)
+{
+    QJsonObject frame{{"time",s.time},{"stimulus",s.stimulus},{"lt_output",s.ltOutput},
+        {"soma",Numbers(s.somaPotentials)},{"stimulus_history",Numbers(s.stimulusHistory)},{"spike_history",Numbers(s.spikeHistory)}};
+    if(threshold)frame["lt_potential"]=s.thresholdPotential;
+    return frame;
+}
 static QJsonObject EncodeRecognitionTrial(const NativeRecognitionTrialObservation& o,bool referenced)
 {
     QJsonArray pattern;for(int i=0;i<o.request.pattern.GetRows();++i)pattern.append(o.request.pattern(i,0));
     QJsonArray samples;const auto append=[&](const NativeRecognitionTrialSample& s)
     {
-        QJsonObject frame{
-        {"time",s.time},{"stimulus",s.stimulus},{"lt_output",s.ltOutput},
-        {"soma",Numbers(s.somaPotentials)},{"stimulus_history",Numbers(s.stimulusHistory)},{"spike_history",Numbers(s.spikeHistory)}};
-        if(o.request.recordThresholdPotential)frame["lt_potential"]=s.thresholdPotential;
-        samples.append(frame);
+        samples.append(RecognitionSampleJson(s,o.request.recordThresholdPotential));
     };
-    if(o.request.recording && !referenced) {
-        const auto reader=o.request.recording->openSamples();
-        Require(bool(reader),"missing_recorded_recognition_sample_reader");NativeRecognitionTrialSample sample;
-        std::size_t count=0;while(reader->Next(sample)){append(sample);++count;}
-        Require(count==o.recordedSampleCount,"recorded_recognition_sample_count_changed");
-    } else for(const auto& s:o.samples)append(s);
+    if(!o.request.recording || !referenced) {
+        NativeRecognitionSampleCursor cursor(o);while(const auto* sample=cursor.Next())append(*sample);
+    }
     QJsonArray relativeStimuli,relativeSpikes;
     if(!o.stimulusTimes.empty())
     {
@@ -358,4 +358,17 @@ static QJsonObject EncodeRecognitionTrial(const NativeRecognitionTrialObservatio
 }
 QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& o){return EncodeRecognitionTrial(o,true);}
 QJsonObject NativeRecognitionTrialJsonInline(const NativeRecognitionTrialObservation& o){return EncodeRecognitionTrial(o,false);}
+QString NativeRecognitionTrialSha256(const NativeRecognitionTrialObservation& o)
+{
+    if(!o.request.recording)return NmsdkTools::CanonicalModelDataSha256(EncodeRecognitionTrial(o,false));
+    auto metadata=EncodeRecognitionTrial(o,true);
+    metadata["schema_version"]=o.request.recordThresholdPotential?2:1;
+    metadata.remove("source_observation_schema");metadata.remove("samples_ref");metadata.remove("sample_count");
+    metadata["samples"]=QJsonArray{};NativeRecognitionSampleCursor cursor(o);
+    const auto hash=NmsdkTools::CanonicalModelDataArraySha256(metadata,"samples",o.recordedSampleCount,[&]()->QJsonValue {
+        const auto* sample=cursor.Next();Require(bool(sample),"recorded_recognition_samples_truncated");
+        return RecognitionSampleJson(*sample,o.request.recordThresholdPotential);
+    });
+    Require(!cursor.Next(),"recorded_recognition_extra_samples");return hash;
+}
 }

@@ -80,19 +80,14 @@ void ValidateNativeRecognitionObservation(const NativeRecognitionTrialRequest& q
         double(sampleCount-1)==std::round(ticks),"incomplete_calibration_observation_grid");
     if(q.recordThresholdPotential)Require(!o.thresholdPotentialPath.empty() && !o.thresholdPotentialClass.empty(),
         "missing_calibration_threshold_potential_source");
-    std::unique_ptr<NativeRecognitionSampleReader> source;
-    if(o.request.recording) {
-        Require(bool(o.request.recording->openSamples),"missing_recorded_recognition_sample_reader");
-        source=o.request.recording->openSamples();Require(bool(source),"missing_recorded_recognition_sample_reader");
-    }
+    NativeRecognitionSampleCursor cursor(o);
     std::size_t channels=0;double firstTime=0.,lastTime=0.;
     std::optional<double> stimulusWatermark,spikeWatermark,previous;
     std::vector<double> stimuli,spikes;
     for(std::size_t i=0;i<sampleCount;++i)
     {
-        NativeRecognitionTrialSample current;
-        if(source)Require(source->Next(current),"recorded_recognition_samples_truncated");
-        const auto& sample=source?current:o.samples[i];
+        const auto* next=cursor.Next();Require(bool(next),"recorded_recognition_samples_truncated");
+        const auto& sample=*next;
         if(i==0){channels=sample.somaPotentials.size();firstTime=sample.time;Require(channels>0,"missing_calibration_soma_channels");}
         lastTime=sample.time;
         Require(Detail::Finite(sample.time) && EqualTime(sample.time,o.begin+double(i)/o.frequencyHz) &&
@@ -106,7 +101,7 @@ void ValidateNativeRecognitionObservation(const NativeRecognitionTrialRequest& q
         History(sample.stimulusHistory,sample.time,o.begin,stimulusWatermark,stimuli);
         History(sample.spikeHistory,sample.time,o.begin,spikeWatermark,spikes);
     }
-    if(source){NativeRecognitionTrialSample extra;Require(!source->Next(extra),"recorded_recognition_extra_samples");}
+    Require(!cursor.Next(),"recorded_recognition_extra_samples");
     Require(EqualTime(firstTime,o.begin) && EqualTime(lastTime,o.end),
         "incomplete_calibration_observation_window");
     Require(stimuli==o.stimulusTimes && spikes==o.spikeTimes,"calibration_observation_events_disagree_with_frames");

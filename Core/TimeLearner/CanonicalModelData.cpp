@@ -61,4 +61,22 @@ QString CanonicalModelDataSha256(const QJsonValue& data)
     return QString::fromLatin1(canonical.result().toHex());
 }
 
+QString CanonicalModelDataArraySha256(const QJsonObject& data,const QString& key,
+    std::size_t count,const std::function<QJsonValue()>& next)
+{
+    if(!data.contains(key) || !data[key].isArray() || !data[key].toArray().isEmpty() || !next ||
+       count>9007199254740991ULL)throw std::invalid_argument("invalid_streamed_identity_array");
+    QCryptographicHash canonical(QCryptographicHash::Sha256);
+    canonical.addData("o",1);Frame(canonical,QByteArray::number(data.size()));
+    for(auto i=data.begin();i!=data.end();++i) {
+        Frame(canonical,i.key().toUtf8());
+        if(i.key()!=key)Canonical(canonical,i.value());
+        else {
+            canonical.addData("a",1);Frame(canonical,QByteArray::number(qulonglong(count)));
+            for(std::size_t n=0;n<count;++n)Canonical(canonical,next());
+        }
+    }
+    return QString::fromLatin1(canonical.result().toHex());
+}
+
 }
