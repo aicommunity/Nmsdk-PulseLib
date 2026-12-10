@@ -188,7 +188,8 @@ public:
             result["final_threshold_responses_observed"]=finalVerified || status==NativePostTuneTransactionStatus::Calibrated;
         }
         if(spec.calibration.proofStore) {
-            result["source_report_schema"]=result["schema_version"];result["schema_version"]=4;
+            const QJsonValue sourceSchema=result["schema_version"];
+            result["source_report_schema"]=sourceSchema;result["schema_version"]=4;
             result["recording_representation"]="portable-recognition-content-v1";
         }
         result["sha256"]=NmsdkTools::CanonicalModelDataSha256(result);return result;
