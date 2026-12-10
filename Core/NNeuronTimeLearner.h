@@ -863,7 +863,7 @@ public: // Methods
  bool HasNativePhysicalModelData() const;
  // Explicit active-request import; ordinary frozen import keeps its old policy.
  TimeLearner::NativeModelBuildResult ImportNativeFinalizationState(const QJsonObject& package,const std::string& implementationId,
-     const TimeLearner::NativeFinalizationBoundary& boundary);
+     const TimeLearner::NativeFinalizationBoundary& boundary,TimeLearner::NativeRecognitionProofResolver* resolver=nullptr);
  TimeLearner::NativeModelBuildResult ReplaceNativeRecognitionState(const QJsonObject& package,const std::string& implementationId,TimeLearner::NativeRecognitionProofResolver* resolver=nullptr);
  QJsonObject NativeFinalizationIntent() const;
  /// Explicit phase on an installed recognition model; native ticks own Advance.

@@ -5150,11 +5150,11 @@ TimeLearner::NativeModelBuildResult NNeuronTimeLearnerBranch::ImportNativeRecogn
  return ImportNativeRecognitionStateWithBoundary(package,implementationId,{},false,false,resolver);
 }
 TimeLearner::NativeModelBuildResult NNeuronTimeLearnerBranch::ImportNativeFinalizationState(const QJsonObject& package,const std::string& implementationId,
- const TimeLearner::NativeFinalizationBoundary& boundary)
+ const TimeLearner::NativeFinalizationBoundary& boundary,TimeLearner::NativeRecognitionProofResolver* resolver)
 {
  try{TimeLearner::ValidateNativeFinalizationEntry(*this,boundary,implementationId);}
  catch(const std::exception& error){TimeLearner::NativeModelBuildResult result;result.reason=error.what();return result;}
- return ImportNativeRecognitionStateWithBoundary(package,implementationId,boundary.Document());
+ return ImportNativeRecognitionStateWithBoundary(package,implementationId,boundary.Document(),false,false,resolver);
 }
 TimeLearner::NativeModelBuildResult NNeuronTimeLearnerBranch::ReplaceNativeRecognitionState(const QJsonObject& package,const std::string& implementationId,TimeLearner::NativeRecognitionProofResolver* resolver)
 {
