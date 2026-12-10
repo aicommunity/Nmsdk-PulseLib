@@ -58,6 +58,9 @@ struct NativeRecognitionRecording {
                        const NativeRecognitionEventHistoryView&)> onSampleHistoryView;
     std::function<void(const NativeRecognitionTrialObservation&)> onObservation;
     std::function<std::unique_ptr<NativeRecognitionSampleReader>()> openSamples;
+    // Ephemeral output-session ownership, never serialized or hashed as physics.
+    // Read-only imported proof bindings leave this empty.
+    std::weak_ptr<const void> sinkIdentity;
 };
 // One traversal contract for legacy vectors and explicitly bound recorded
 // observations. A short/extra stream is never an ordinary end of observation.
