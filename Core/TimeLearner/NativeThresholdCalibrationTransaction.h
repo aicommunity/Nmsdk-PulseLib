@@ -18,6 +18,8 @@ struct NativeThresholdGridSpec {
     // transaction; all other fields are declared before any physical edit.
     std::vector<NativeRecognitionTrialRequest> trials;
     std::function<std::shared_ptr<NativeRecognitionRecording>(const NativeRecognitionTrialRequest&)> recordingFactory;
+    // Optional bounded recording validation; excluded from serialized physics.
+    std::function<void(const NativeRecognitionTrialObservation&)> observationCapture;
     std::shared_ptr<NativeRecognitionProofStore> proofStore;
     std::shared_ptr<NativeRecognitionProofResolver> proofResolver;
 };
@@ -67,6 +69,7 @@ public:
                 const auto& request=current.requests.back();
                 current.observations.push_back(std::move(*observation));
                 const auto& observed=current.observations.back();
+                if(spec.observationCapture)spec.observationCapture(observed);
                 ValidateNativeRecognitionObservation(request,observed);
                 Require(observed.modelBefore==expectedPackage["model_revision"].toString().toStdString(),
                     "calibration_transaction_observation_model_changed");
@@ -248,6 +251,7 @@ private:
         {
             Require(!current.requests.empty(),"calibration_transaction_trial_ownership_changed");
             current.observations.push_back(scope->CancelOwned(current.requests.back(),"calibration_transaction_cancel"));waiting=false;
+            if(spec.observationCapture)spec.observationCapture(current.observations.back());
         }
         Install(source);sourceRestored=true;status=terminal;reason=why;
     }

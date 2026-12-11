@@ -69,6 +69,7 @@ public:
                 const auto& q=current.requests.back();scope->CheckTrialOwnership(q.runId,q.trialId);
                 auto o=owner.TakeNativeRecognitionTrialResult();if(!o)return;
                 waiting=false;current.observations.push_back(std::move(*o));
+                if(spec.calibration.observationCapture)spec.calibration.observationCapture(current.observations.back());
                 ValidateNativeRecognitionObservation(q,current.observations.back());
                 Require(current.observations.back().modelBefore==expected["model_revision"].toString().toStdString(),"post_tune_observation_revision_changed");
                 const auto count=NativeRecognitionSampleCount(current.observations.back());
@@ -364,7 +365,9 @@ private:
         {
             const auto& q=current.requests.back();scope->CheckTrialOwnership(q.runId,q.trialId);
             auto observation=owner.TakeNativeRecognitionTrialResult();if(!observation)return;
-            waiting=false;ValidateNativeRecognitionObservation(q,*observation);
+            waiting=false;
+            if(spec.calibration.observationCapture)spec.calibration.observationCapture(*observation);
+            ValidateNativeRecognitionObservation(q,*observation);
             Require(observation->modelBefore==expected["model_revision"].toString().toStdString(),"post_tune_final_observation_revision_changed");
             const auto count=NativeRecognitionSampleCount(*observation);
             Require(recordedSamples<=spec.maximumRecordedSamples &&
@@ -407,7 +410,10 @@ private:
     void Restore(NativePostTuneTransactionStatus terminal,const std::string& why)
     {
         scope->CheckRollback(expected);
-        if(waiting){current.observations.push_back(scope->CancelOwned(current.requests.back(),"post_tune_cancel"));waiting=false;}
+        if(waiting){
+            current.observations.push_back(scope->CancelOwned(current.requests.back(),"post_tune_cancel"));waiting=false;
+            if(spec.calibration.observationCapture)spec.calibration.observationCapture(current.observations.back());
+        }
         scope->Install(source,expected);sourceRestored=true;status=terminal;reason=why;
     }
     std::size_t ObservationSampleBound(const NativeRecognitionTrialRequest& q) const
