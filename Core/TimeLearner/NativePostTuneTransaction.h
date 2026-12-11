@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeThresholdCalibrationTransaction.h"
 #include <limits>
+#include <stdexcept>
 
 namespace NMSDK::TimeLearner {
 enum class NativePostTuneMetric { Auto, LTZone, SomaSum };
@@ -22,6 +23,31 @@ struct NativePostTuneTransactionSpec {
 enum class NativePostTuneTransactionStatus {
     Running,Calibrated,SearchUnresolved,BudgetExhausted,Cancelled,Failed,RecoveryRequired,WeightsSelected
 };
+
+inline double MeasureNativePostTuneGap(const NativeCalibrationMatrix& matrix,bool thresholdPotential)
+{
+    const auto require=[](bool value,const char* reason){if(!value)throw std::invalid_argument(reason);};
+    require(matrix.requests.size()==matrix.observations.size(),"post_tune_matrix_shape");
+    double target=std::numeric_limits<double>::infinity(),foil=-std::numeric_limits<double>::infinity();
+    for(std::size_t i=0;i<matrix.observations.size();++i)
+    {
+        double peak=-std::numeric_limits<double>::infinity();
+        NativeRecognitionSampleCursor cursor(matrix.observations[i]);
+        while(const auto* sample=cursor.Next())
+        {
+            double value=0.;
+            if(thresholdPotential)value=sample->thresholdPotential;
+            else {
+                require(!sample->somaPotentials.empty(),"missing_post_tune_soma");
+                for(double soma:sample->somaPotentials)value+=soma;
+            }
+            require(Detail::Finite(value),"nonfinite_post_tune_metric");peak=std::max(peak,value);
+        }
+        require(Detail::Finite(peak),"missing_post_tune_peak");
+        if(matrix.requests[i].label=="target")target=std::min(target,peak);else foil=std::max(foil,peak);
+    }
+    require(Detail::Finite(target-foil),"invalid_post_tune_gap");return target-foil;
+}
 
 // Full-pattern weight search with explicit fixed-threshold finalization or the REAL threshold grid and
 // fresh confirmation. Advance runs between native ticks; never Calculate here.
@@ -308,20 +334,7 @@ private:
     }
     double MeasureGap(const NativeCalibrationMatrix& matrix) const
     {
-        double target=std::numeric_limits<double>::infinity(),foil=-std::numeric_limits<double>::infinity();
-        for(std::size_t i=0;i<matrix.observations.size();++i)
-        {
-            const auto& o=matrix.observations[i];double peak=-std::numeric_limits<double>::infinity();
-            for(const auto& sample:o.samples)
-            {
-                double v=0.;if(LtzMetric())v=sample.thresholdPotential;
-                else {Require(!sample.somaPotentials.empty(),"missing_post_tune_soma");for(double s:sample.somaPotentials)v+=s;}
-                Require(Detail::Finite(v),"nonfinite_post_tune_metric");peak=std::max(peak,v);
-            }
-            Require(Detail::Finite(peak),"missing_post_tune_peak");
-            if(matrix.requests[i].label=="target")target=std::min(target,peak);else foil=std::max(foil,peak);
-        }
-        Require(Detail::Finite(target-foil),"invalid_post_tune_gap");return target-foil;
+        return MeasureNativePostTuneGap(matrix,LtzMetric());
     }
     void FinishWeights()
     {
