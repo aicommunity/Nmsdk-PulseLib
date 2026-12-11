@@ -8,6 +8,7 @@ struct NativeCompositeArchiveDocument {
     QJsonObject document;
     MatchedOmissionPrimary primary;
 };
+enum class NativeCompositePrimaryStorage {PlainMirrors,CompressedPackage};
 class CompositePortableTrainingProof;
 class NativeCompositeTrainingAttempt;
 // Closed portable data, not a live lease or a claim that execution happened.
@@ -54,7 +55,11 @@ NativeCompositeArchiveDocument EncodeNativeCandidateWindowServiceArchive(const N
 // neither a persistent service cache nor restored execution authority.
 std::pair<NativeCompositeArchiveDocument,DecodedNativeCompositeArchive>
 EncodeAndValidateNativeCandidateWindowServiceArchive(const NativeTrainingService&,
-    const QString& primaryPrefix="composite-measurements");
+    const QString& primaryPrefix="composite-measurements",
+    NativeCompositePrimaryStorage storage=NativeCompositePrimaryStorage::PlainMirrors);
+// CompressedPackage retains exact self-contained zlib-rfc1950-base64-v1 blobs
+// and freshly replays them, but leaves first.primary empty. PlainMirrors keeps
+// the historical public CSV mirror API. Compression changes no primary hash.
 // Explicit archive2 export of protocol5 factory history at a group boundary.
 // It does not enable the service, search/final admission or certificates.
 NativeCompositeArchiveDocument EncodeNativeCandidateWindowTrainingArchive(const NativeCompositeTrainingAttempt&,

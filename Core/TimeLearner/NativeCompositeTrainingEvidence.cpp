@@ -1,4 +1,5 @@
 #include "NativeCompositeTrainingEvidence.h"
+#include "NativeCompositePrimaryBlob.h"
 #include "CompositeTrainingDeclarations.h"
 #include "CompositeSourceValidation.h"
 #include "CandidateWindowLogicalContext.h"
@@ -479,7 +480,10 @@ NativeCompositeArchiveDocument EncodeNativeCandidateWindowServiceArchive(const N
     return std::move(checked.first);
 }
 std::pair<NativeCompositeArchiveDocument,DecodedNativeCompositeArchive>
-EncodeAndValidateNativeCandidateWindowServiceArchive(const NativeTrainingService& service,const QString& prefix) {
+EncodeAndValidateNativeCandidateWindowServiceArchive(const NativeTrainingService& service,const QString& prefix,
+    NativeCompositePrimaryStorage storage) {
+    const bool compressed=storage==NativeCompositePrimaryStorage::CompressedPackage;
+    Require(compressed || storage==NativeCompositePrimaryStorage::PlainMirrors,"composite_archive_primary_storage");
     SafePath(prefix);const auto& p=service.Plan().protocol;ValidateCandidateWindowMeasurementContract(p);const auto& source=service.CompositeSourceBinding();
     Require(!source.isEmpty(),"composite_archive_missing_initial_source");const auto origin=Hash(source).toStdString();CheckSource(p,source,origin);
     const auto& records=service.CompositeMeasurements();const auto& references=service.CompositeReferenceGroupIds();const auto finals=service.CompositeFinalGroupIds();
@@ -494,8 +498,8 @@ EncodeAndValidateNativeCandidateWindowServiceArchive(const NativeTrainingService
             const auto name=i==0?QString("full-before.csv"):i+1==p.inputs.size()+2?QString("full-after.csv"):QString("omit-%1.csv").arg(qulonglong(i-1));
             const auto path=prefix+QString("/group-%1/").arg(qulonglong(index+1),6,10,QLatin1Char('0'))+name;SafePath(path);
             Require(folded.insert(path.toCaseFolded()).second,"composite_archive_colliding_path");const auto bytes=EncodeCompositeRawPrimary(r.rawTrials[i]);
-            paths.push_back(path);primary.emplace(path,bytes);output.primary.emplace(path,bytes);
-            const auto sha=BytesHash(bytes);const QJsonObject blob{{"bytes",Count(std::size_t(bytes.size()))},{"base64",QString::fromLatin1(bytes.toBase64())}};
+            paths.push_back(path);primary.emplace(path,bytes);if(!compressed)output.primary.emplace(path,bytes);
+            const auto sha=BytesHash(bytes);const auto blob=EncodeNativeCompositePrimaryBlob(bytes,compressed);
             Require(!blobs.contains(sha) || blobs[sha]==QJsonValue(blob),"composite_archive_blob_collision");blobs[sha]=blob;
         }
         encoded.append(EncodeRecord(p,source,r,paths,primary));
@@ -514,7 +518,9 @@ EncodeAndValidateNativeCandidateWindowServiceArchive(const NativeTrainingService
         {"maximum_total_primary_bytes",Count(service.Plan().composite->maximumTotalPrimaryBytes)},{"current_attempt_id",Text(service.Configuration().runId)},
         {"records",encoded},{"reference_group_ids",Strings(references)},{"final_group_ids",Strings(finals)},{"counters",counters},{"primary_blobs",blobs}};
     output.document["artifact_document_sha256"]=Hash(output.document);
-    auto checked=DecodeNativeCompositeTrainingArchive(output.document,[&](const QString& path){return output.primary.at(path);});
+    std::function<QByteArray(const QString&)> resolver;
+    if(!compressed)resolver=[&](const QString& path){return output.primary.at(path);};
+    auto checked=DecodeNativeCompositeTrainingArchive(output.document,resolver);
     return {std::move(output),std::move(checked)};
 }
 
@@ -575,11 +581,12 @@ DecodedNativeCompositeArchive DecodeNativeCompositeTrainingArchive(const QJsonOb
     Require(!decoded.ownerFamilyBinding.empty() && !decoded.currentAttemptId.empty(),"composite_archive_missing_owner_attempt");
     CheckSource(decoded.protocol,decoded.sourceBinding,decoded.sourceOrigin);const auto cap=Count(object["maximum_total_primary_bytes"]);Require(cap>0,"composite_archive_primary_budget");
     decoded.referenceGroups=Strings(object["reference_group_ids"]);decoded.finalGroups=Strings(object["final_group_ids"]);
-    const auto& p=decoded.protocol;const auto blobs=Object(object["primary_blobs"]);std::map<QString,QByteArray> decodedBlobs;
+    const auto& p=decoded.protocol;const auto blobs=Object(object["primary_blobs"]);
     std::size_t stored=0;for(auto i=blobs.begin();i!=blobs.end();++i) {
-        const auto blob=Object(i.value());Keys(blob,"bytes base64");const auto encoded=QString::fromStdString(Text(blob["base64"])).toLatin1();const auto bytes=QByteArray::fromBase64(encoded);
-        Require(bytes.toBase64()==encoded && Count(blob["bytes"])==std::size_t(bytes.size()) && BytesHash(bytes)==i.key(),"composite_archive_blob_bytes");
-        stored=Add(stored,bytes.size());Require(stored<=cap,"composite_archive_blob_budget");decodedBlobs.emplace(i.key(),bytes);
+        const auto blob=Object(i.value());const auto declared=NativeCompositePrimaryBlobBytes(blob);
+        stored=Add(stored,declared);Require(stored<=cap,"composite_archive_blob_budget");
+        const auto bytes=DecodeNativeCompositePrimaryBlob(blob,cap);
+        Require(BytesHash(bytes)==i.key(),"composite_archive_blob_bytes");
     }
     QJsonArray rebuiltRecords;std::set<QString> pathsUsed,folded,blobUsed;std::set<std::string> groups,trials,proofs;
     std::map<std::string,QJsonObject> attemptCaps;std::map<std::string,Totals> attempts;
@@ -622,10 +629,12 @@ DecodedNativeCompositeArchive DecodeNativeCompositeTrainingArchive(const QJsonOb
         for(const auto& rawValue:Array(o["raw_trials"])) {
             const auto raw=Object(rawValue);const auto ref=Object(raw["primary_ref"]);Keys(ref,"relative_path bytes sha256");const auto path=QString::fromStdString(Text(ref["relative_path"]));SafePath(path);
             Require(pathsUsed.insert(path).second && folded.insert(path.toCaseFolded()).second,"composite_archive_reused_or_colliding_path");
-            const auto sha=QString::fromStdString(Text(ref["sha256"]));const auto found=decodedBlobs.find(sha);
-            Require(found!=decodedBlobs.end() && Count(ref["bytes"])==std::size_t(found->second.size()),"composite_archive_missing_primary_blob");
-            if(resolver)Require(resolver(path)==found->second,"composite_archive_external_primary_mismatch");
-            blobUsed.insert(sha);paths.push_back(path);primary.emplace(path,found->second);r.rawTrials.push_back(ReadRaw(raw,found->second));
+            const auto sha=QString::fromStdString(Text(ref["sha256"]));const auto found=blobs.constFind(sha);
+            Require(found!=blobs.constEnd(),"composite_archive_missing_primary_blob");
+            const auto bytes=DecodeNativeCompositePrimaryBlob(Object(found.value()),cap);
+            Require(Count(ref["bytes"])==std::size_t(bytes.size()) && BytesHash(bytes)==sha,"composite_archive_missing_primary_blob");
+            if(resolver)Require(resolver(path)==bytes,"composite_archive_external_primary_mismatch");
+            blobUsed.insert(sha);paths.push_back(path);primary.emplace(path,bytes);r.rawTrials.push_back(ReadRaw(raw,bytes));
         }
         std::vector<NativeProbeResult> packets;for(const auto& packet:Array(o["native_packets"]))packets.push_back(DecodeNativeProbeEvidence(Object(packet)));
         const bool complete=Boolean(o["complete_group"]);Require(complete==o["native_group"].isObject(),"composite_archive_complete_group_binding");
@@ -666,7 +675,7 @@ DecodedNativeCompositeArchive DecodeNativeCompositeTrainingArchive(const QJsonOb
             total.samples<=r.attemptLimits.maximumTotalSamples,"composite_archive_attempt_counter_budget");
         rebuiltRecords.append(rebuilt);decoded.records.push_back(std::move(r));
     }
-    Require(blobUsed.size()==decodedBlobs.size(),"composite_archive_extra_primary_blob");CheckAcceptedSets(p,decoded.sourceBinding,decoded.records,
+    Require(blobUsed.size()==std::size_t(blobs.size()),"composite_archive_extra_primary_blob");CheckAcceptedSets(p,decoded.sourceBinding,decoded.records,
         decoded.referenceGroups,decoded.finalGroups,decoded.currentAttemptId);
     if(windowMode)CheckCandidateWindowPrimaryHistory(decoded.records,decoded.referenceGroups,decoded.currentAttemptId,cap);
     const auto counters=Counters(decoded.records,decoded.currentAttemptId);Require(Object(counters["archive"])["primary_bytes"].toDouble()<=double(cap),"composite_archive_total_primary_budget");

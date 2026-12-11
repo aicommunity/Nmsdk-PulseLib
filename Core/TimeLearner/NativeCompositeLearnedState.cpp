@@ -241,7 +241,8 @@ template<unsigned Protocol,unsigned Summary> QJsonObject CompositeSummary(const 
             // and validated these deliveries at this immutable finished boundary.
             summary["recovery_ledger"]=*checkedRecoveryLedger;
         } else {
-            const auto archive=EncodeAndValidateNativeCandidateWindowServiceArchive(service);
+            const auto archive=EncodeAndValidateNativeCandidateWindowServiceArchive(service,
+                "composite-measurements",NativeCompositePrimaryStorage::CompressedPackage);
             summary["recovery_ledger"]=EncodeCandidateWindowRecoveryLedger(service.CandidateWindowRecoveryDeliveries(),
                 archive.second,service.CandidateWindowRecoveryDeliveryLogIntact());
         }
@@ -407,7 +408,8 @@ QJsonObject NativeCandidateWindowStateFactory::ExportImpl(RDK::UNet& owner,const
     CheckConfiguration(c,source);CheckDataset(c,dataset,source);
     Require(QJsonValue(EncodeNativeModelSpec(declaration))==source["model_spec"],"composite_package_source_declaration_changed");
     const auto runtime=EncodeCandidateWindowRuntimePlan(service.Plan());auto plan=CandidateWindowPlan(c,service.Plan().protocol,runtime);
-    auto checkedArchive=EncodeAndValidateNativeCandidateWindowServiceArchive(service);
+    auto checkedArchive=EncodeAndValidateNativeCandidateWindowServiceArchive(service,
+        "composite-measurements",NativeCompositePrimaryStorage::CompressedPackage);
     auto& archive=checkedArchive.first;
     auto proof=CandidateWindowPortableTrainingProof::Replay(std::move(checkedArchive.second),plan.search.tolerances,revision,epoch);
     QJsonObject recoveryLedger;
