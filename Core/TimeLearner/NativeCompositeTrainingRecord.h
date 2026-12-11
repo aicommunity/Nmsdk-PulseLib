@@ -2,6 +2,7 @@
 #include "NativeDeclaredWindowBasinAssignment.h"
 #include "CandidateWindowTrainingBoundary.h"
 #include <QByteArray>
+#include <QVector>
 
 namespace NMSDK::TimeLearner {
 struct CompositeAttemptLimits {
@@ -17,7 +18,9 @@ struct NativeCandidateWindowAttemptDeclaration {
 struct NativeCompositeRawTrial {
     PreparedVerificationProbe prepared;
     ProbeSpec actual;
-    std::vector<NativeProbeSample> samples;
+    // Closed history/warm-reset snapshots share their sample payload. Mutable
+    // access detaches, retaining the previous value semantics and CSV bytes.
+    QVector<NativeProbeSample> samples;
     std::optional<NativeProbeResult> packet;
 };
 struct NativeCompositeTrainingPolicy {

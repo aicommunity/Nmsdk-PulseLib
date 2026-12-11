@@ -435,9 +435,16 @@ void NativeTrainingService::ArchiveComposite(const std::shared_ptr<NativeComposi
     std::set<std::string> required;for(const auto& [trial,id]:record.nativeTrialWitnessIds)required.insert(id);
     std::erase_if(record.capacitanceWitnesses,[&](const auto& entry){return !required.count(entry.first);});
     auto found=std::find_if(compositeRecords.begin(),compositeRecords.end(),[&](const auto& r){return r.groupId==record.groupId;});
+    const auto previousBytes=found==compositeRecords.end()?0:CompositeRecordPrimaryBytes(*found);
+    const auto nextBytes=CompositeRecordPrimaryBytes(record);
+    Require(previousBytes<=compositePrimaryBytes,"native_composite_primary_accounting_changed");
+    const auto retainedBytes=compositePrimaryBytes-previousBytes;
+    Require(nextBytes<=std::numeric_limits<std::size_t>::max()-retainedBytes,"native_composite_primary_accounting_overflow");
     if(found==compositeRecords.end())compositeRecords.push_back(std::move(record));
     else {record.consumed=found->consumed;record.trainingRequestedAtConsume=found->trainingRequestedAtConsume;*found=std::move(record);}
-    compositePrimaryBytes=0;for(const auto& r:compositeRecords)compositePrimaryBytes+=CompositeRecordPrimaryBytes(r);
+    // Earlier raw records are immutable; only consumption flags can change.
+    // Re-encoding every preceding CSV here makes a long run quadratic.
+    compositePrimaryBytes=retainedBytes+nextBytes;
     compositeNativeProbes=actor->IssuedNativeProbes();compositeGroups=actor->IssuedGroups();compositeSampledFrames=actor->RetainedSamples();
     compositeHarvested=true;
 }
