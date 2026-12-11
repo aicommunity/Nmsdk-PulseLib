@@ -167,8 +167,10 @@ void CheckLogical(const VerificationProtocol& p,const NativeCompositeMeasurement
     Require(l.trialId.starts_with(actualPrefix) && Decimal(l.trialId.substr(actualPrefix.size())),"composite_archive_trial_namespace");
     Require(r.groupId.starts_with(l.trialId+"/composite/") && Decimal(r.groupId.substr(l.trialId.size()+11)),"composite_archive_group_namespace");
 }
-QJsonArray Events(const NativeCompositeRawTrial& raw){QJsonArray out;for(std::size_t i=0;i<raw.samples.size();++i)for(const auto& e:raw.samples[i].newStimuli)
-    out.append(QJsonObject{{"id",Text(e.id)},{"time",Number(e.time)},{"frame_index",Count(i)}});return out;}
+QJsonArray Events(const NativeCompositeRawTrial& raw){QJsonArray out;
+    raw.samples.ForEachStimulus([&](std::size_t i,const auto& e){
+        out.append(QJsonObject{{"id",Text(e.id)},{"time",Number(e.time)},{"frame_index",Count(i)}});
+    });return out;}
 NativeCompositeRawTrial ReadRaw(const QJsonObject& o,const QByteArray& bytes) {
     Keys(o,"native_trial_id prepared_context actual_specification primary_ref actual_stimuli");NativeCompositeRawTrial raw;
     raw.prepared=DecodeNativeProbePreparation(Object(o["prepared_context"]));raw.actual=DecodeNativeProbeSpecification(Object(o["actual_specification"]));
@@ -185,8 +187,8 @@ NativeCompositeRawTrial ReadRaw(const QJsonObject& o,const QByteArray& bytes) {
     std::size_t ordinal=0;for(const auto& value:Array(o["actual_stimuli"])) {
         const auto event=Object(value);Keys(event,"id time frame_index");const auto index=Count(event["frame_index"]);const auto time=Number(event["time"]);
         Require(index<raw.samples.size() && ordinal<raw.actual.expectedStimulusIds.size() && Text(event["id"])==raw.actual.expectedStimulusIds[ordinal++] &&
-            time<=raw.samples[index].time && (!index || time>raw.samples[index-1].time),"composite_archive_actual_event_frame");
-        raw.samples[index].newStimuli.push_back({Text(event["id"]),time});
+            time<=raw.samples.Value(index).time && (!index || time>raw.samples.Value(index-1).time),"composite_archive_actual_event_frame");
+        raw.samples.AddStimulus(index,{Text(event["id"]),time});
     }
     Require(EncodeCompositeRawPrimary(raw)==bytes && Events(raw)==Array(o["actual_stimuli"]),"composite_archive_noncanonical_csv");return raw;
 }
