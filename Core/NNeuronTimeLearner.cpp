@@ -4397,23 +4397,23 @@ QJsonObject NNeuronTimeLearner::ExportNativeRecognitionState(const std::string& 
 {
  return TimeLearner::NativeRecognitionControl::ExportNativeRecognitionState(*this,implementationId);
 }
-TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ImportNativeRecognitionState(const QJsonObject& package,const std::string& implementationId)
+TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ImportNativeRecognitionState(const QJsonObject& package,const std::string& implementationId,TimeLearner::NativeRecognitionProofResolver* resolver)
 {
- return ImportNativeRecognitionStateWithBoundary(package,implementationId,{});
+ return ImportNativeRecognitionStateWithBoundary(package,implementationId,{},false,false,resolver);
 }
 TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ImportNativeFinalizationState(const QJsonObject& package,const std::string& implementationId,
- const TimeLearner::NativeFinalizationBoundary& boundary)
+ const TimeLearner::NativeFinalizationBoundary& boundary,TimeLearner::NativeRecognitionProofResolver* resolver)
 {
  try{TimeLearner::ValidateNativeFinalizationEntry(*this,boundary,implementationId);}
  catch(const std::exception& error){TimeLearner::NativeModelBuildResult result;result.reason=error.what();return result;}
- return ImportNativeRecognitionStateWithBoundary(package,implementationId,boundary.Document());
+ return ImportNativeRecognitionStateWithBoundary(package,implementationId,boundary.Document(),false,false,resolver);
 }
-TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ReplaceNativeRecognitionState(const QJsonObject& package,const std::string& implementationId)
+TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ReplaceNativeRecognitionState(const QJsonObject& package,const std::string& implementationId,TimeLearner::NativeRecognitionProofResolver* resolver)
 {
  if(!NativeRecognition){TimeLearner::NativeModelBuildResult result;result.reason="native_recognition_replacement_requires_hold";return result;}
  // Copy before replacement destroys the old hold.
  const auto boundary=NativeRecognition->finalizationBoundary;
- return ImportNativeRecognitionStateWithBoundary(package,implementationId,boundary);
+ return ImportNativeRecognitionStateWithBoundary(package,implementationId,boundary,false,false,resolver);
 }
 void NNeuronTimeLearner::BeginNativePostTunePhase(const TimeLearner::NativePostTuneTransactionSpec& spec,const std::string& implementation)
 {
@@ -4472,7 +4472,7 @@ bool NNeuronTimeLearner::HasNativePhysicalModelData() const
  return NativeRecognition && NativeRecognition->physicalDataOnly;
 }
 TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ImportNativeRecognitionStateWithBoundary(const QJsonObject& package,const std::string& implementationId,
- const QJsonObject& boundary,bool diagnostic,bool physicalData)
+ const QJsonObject& boundary,bool diagnostic,bool physicalData,TimeLearner::NativeRecognitionProofResolver* resolver)
 {
  if(NativePostTunePhase && !NativePostTunePhase->Done() && !NativePostTunePhaseDepth)
  {TimeLearner::NativeModelBuildResult result;result.reason="native_owned_post_tune_owns_model";return result;}
@@ -4481,7 +4481,7 @@ TimeLearner::NativeModelBuildResult NNeuronTimeLearner::ImportNativeRecognitionS
   TimeLearner::InstallNativePhysicalModelData(*this,false,package,implementationId,NativeTrainingOwned,NativeModelDeclaration,
    NativeConfiguredPlan,NativeConfiguredText,NativeProbeControl,NativeTrainingControl,NativeEditFailure,NativeRecognition):
   TimeLearner::InstallNativeRecognitionState(*this,false,package,implementationId,NativeTrainingOwned,NativeModelDeclaration,
-   NativeConfiguredPlan,NativeConfiguredText,NativeProbeControl,NativeTrainingControl,NativeEditFailure,NativeRecognition,boundary,diagnostic);
+   NativeConfiguredPlan,NativeConfiguredText,NativeProbeControl,NativeTrainingControl,NativeEditFailure,NativeRecognition,boundary,diagnostic,resolver);
  Dataset=GetComponentL<NDatasetMatrix>("DatasetMatrix",true);Neuron=GetComponentL<NPulseNeuron>("Neuron",true);
  if(result.status==TimeLearner::NativeModelBuildStatus::Adopted)
  {
