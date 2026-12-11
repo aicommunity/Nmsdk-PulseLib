@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeThresholdCalibrationTransaction.h"
 #include <limits>
+#include <stdexcept>
 
 namespace NMSDK::TimeLearner {
 enum class NativePostTuneMetric { Auto, LTZone, SomaSum };
@@ -23,6 +24,31 @@ enum class NativePostTuneTransactionStatus {
     Running,Calibrated,SearchUnresolved,BudgetExhausted,Cancelled,Failed,RecoveryRequired,WeightsSelected
 };
 
+inline double MeasureNativePostTuneGap(const NativeCalibrationMatrix& matrix,bool thresholdPotential)
+{
+    const auto require=[](bool value,const char* reason){if(!value)throw std::invalid_argument(reason);};
+    require(matrix.requests.size()==matrix.observations.size(),"post_tune_matrix_shape");
+    double target=std::numeric_limits<double>::infinity(),foil=-std::numeric_limits<double>::infinity();
+    for(std::size_t i=0;i<matrix.observations.size();++i)
+    {
+        double peak=-std::numeric_limits<double>::infinity();
+        NativeRecognitionSampleCursor cursor(matrix.observations[i]);
+        while(const auto* sample=cursor.Next())
+        {
+            double value=0.;
+            if(thresholdPotential)value=sample->thresholdPotential;
+            else {
+                require(!sample->somaPotentials.empty(),"missing_post_tune_soma");
+                for(double soma:sample->somaPotentials)value+=soma;
+            }
+            require(Detail::Finite(value),"nonfinite_post_tune_metric");peak=std::max(peak,value);
+        }
+        require(Detail::Finite(peak),"missing_post_tune_peak");
+        if(matrix.requests[i].label=="target")target=std::min(target,peak);else foil=std::max(foil,peak);
+    }
+    require(Detail::Finite(target-foil),"invalid_post_tune_gap");return target-foil;
+}
+
 // Full-pattern weight search with explicit fixed-threshold finalization or the REAL threshold grid and
 // fresh confirmation. Advance runs between native ticks; never Calculate here.
 // The same guarded scope is handed to calibration, so an identical foreign
@@ -31,9 +57,11 @@ template<class Owner> class NativePostTuneTransaction {
 public:
     NativePostTuneTransaction(Owner& owner,NativePostTuneTransactionSpec specification,std::string implementationId)
         :owner(owner),spec(std::move(specification)),implementation(std::move(implementationId)),
-         scope(std::make_shared<NativeRecognitionTransactionScope<Owner>>(owner,implementation,"post_tune_transaction"))
+         scope(std::make_shared<NativeRecognitionTransactionScope<Owner>>(owner,implementation,"post_tune_transaction",spec.calibration.proofResolver))
     {
         Require(owner.IsNativeRecognitionTrialIdle(),"post_tune_requires_idle_recognition");
+        Require(!spec.calibration.proofStore || (spec.calibration.proofResolver && spec.calibration.recordingFactory),
+            "compact_proof_requires_reader_and_recording_factory");
         source=owner.ExportNativeRecognitionState(implementation);expected=source;
         Require(source["kind"]==QJsonValue("timelearner_recognition_state"),"post_tune_requires_base_recognition");
         baseSpec=DecodeNativeRecognitionSpec(source["conversion_spec"].toObject());
@@ -67,10 +95,13 @@ public:
                 const auto& q=current.requests.back();scope->CheckTrialOwnership(q.runId,q.trialId);
                 auto o=owner.TakeNativeRecognitionTrialResult();if(!o)return;
                 waiting=false;current.observations.push_back(std::move(*o));
+                if(spec.calibration.observationCapture)spec.calibration.observationCapture(current.observations.back());
                 ValidateNativeRecognitionObservation(q,current.observations.back());
                 Require(current.observations.back().modelBefore==expected["model_revision"].toString().toStdString(),"post_tune_observation_revision_changed");
-                recordedSamples+=current.observations.back().samples.size();
-                Require(recordedSamples<=spec.maximumRecordedSamples,"post_tune_recording_budget_exceeded");
+                const auto count=NativeRecognitionSampleCount(current.observations.back());
+                Require(recordedSamples<=spec.maximumRecordedSamples && count<=spec.maximumRecordedSamples-recordedSamples,
+                    "post_tune_recording_budget_exceeded");
+                recordedSamples+=count;
             }
             scope->CheckPackage(expected);
             if(installed && current.observations.size()==spec.calibration.trials.size())
@@ -103,6 +134,7 @@ public:
             if(ObservationSampleBound(q)>spec.maximumRecordedSamples-recordedSamples)
             {Restore(NativePostTuneTransactionStatus::BudgetExhausted,"weight_observation_budget");return;}
             q.runId=spec.calibration.confirmation.attemptId+"/weights/"+std::to_string(records.size());
+            if(spec.calibration.recordingFactory)q.recording=spec.calibration.recordingFactory(q);
             owner.QueueNativeRecognitionTrial(q);current.requests.push_back(std::move(q));waiting=true;
         }
         catch(const std::exception& error){Fail(error.what());}
@@ -143,7 +175,7 @@ public:
         for(const auto& q:spec.calibration.trials)trials.append(EncodeNativeCalibrationRequest(q));
         for(const auto& b:spec.resistanceBounds)bounds.append(QJsonObject{{"minimum",b.minimum},{"maximum",b.maximum}});
         for(double t:spec.calibration.thresholds)thresholds.append(t);
-        for(const auto& r:records)rows.append(QJsonObject{{"candidate",r.candidate},{"matrix",EncodeNativeCalibrationMatrix(r.matrix)},{"measured_gap",r.gap}});
+        for(const auto& r:records)rows.append(QJsonObject{{"candidate",r.candidate},{"matrix",EncodeNativeCalibrationMatrix(r.matrix,spec.calibration.proofStore.get())},{"measured_gap",r.gap}});
         QJsonObject result{{"kind","native_post_tune_transaction"},{"schema_version",1},
             {"algorithm","bounded-coordinate-full-pattern-native-calibration-v1"},{"source_recognition",source},
             {"mode",ModeName(spec.mode)},{"metric",spec.metric==NativePostTuneMetric::Auto?"auto":spec.metric==NativePostTuneMetric::LTZone?"ltzone":"soma_sum"},
@@ -151,7 +183,7 @@ public:
             {"minimum_positive_gap",spec.minimumPositiveGap},{"search_passes",int(spec.searchPasses)},
             {"maximum_candidates",double(spec.maximumCandidates)},{"maximum_recorded_samples",double(spec.maximumRecordedSamples)},
             {"recorded_weight_samples",double(recordedSamples)},{"proposals",double(proposals)},{"search_termination",QString::fromStdString(searchTermination)},
-            {"trials",trials},{"candidates",rows},{"rejected_proposals",rejected},{"active_matrix",EncodeNativeCalibrationMatrix(current)},
+            {"trials",trials},{"candidates",rows},{"rejected_proposals",rejected},{"active_matrix",EncodeNativeCalibrationMatrix(current,spec.calibration.proofStore.get())},
             {"thresholds",thresholds},{"maximum_calibration_candidates",double(spec.calibration.maximumCandidates)},
             {"confirmation_specification",EncodeNativeThresholdConfirmationSpec(spec.calibration.confirmation)},
             {"selected_index",best?QJsonValue(double(*best)):QJsonValue(QJsonValue::Null)},
@@ -178,9 +210,14 @@ public:
             QJsonArray measured;
             for(const auto& r:records)measured.append(r.measurementCandidate);
             result["weight_measurement_candidates"]=measured;
-            result["final_model_matrix"]=EncodeNativeCalibrationMatrix(finalMatrix);
+            result["final_model_matrix"]=EncodeNativeCalibrationMatrix(finalMatrix,spec.calibration.proofStore.get());
             result["recorded_final_samples"]=double(finalRecordedSamples);
             result["final_threshold_responses_observed"]=finalVerified || status==NativePostTuneTransactionStatus::Calibrated;
+        }
+        if(spec.calibration.proofStore) {
+            const QJsonValue sourceSchema=result["schema_version"];
+            result["source_report_schema"]=sourceSchema;result["schema_version"]=4;
+            result["recording_representation"]="portable-recognition-content-v1";
         }
         result["sha256"]=NmsdkTools::CanonicalModelDataSha256(result);return result;
     }
@@ -297,20 +334,7 @@ private:
     }
     double MeasureGap(const NativeCalibrationMatrix& matrix) const
     {
-        double target=std::numeric_limits<double>::infinity(),foil=-std::numeric_limits<double>::infinity();
-        for(std::size_t i=0;i<matrix.observations.size();++i)
-        {
-            const auto& o=matrix.observations[i];double peak=-std::numeric_limits<double>::infinity();
-            for(const auto& sample:o.samples)
-            {
-                double v=0.;if(LtzMetric())v=sample.thresholdPotential;
-                else {Require(!sample.somaPotentials.empty(),"missing_post_tune_soma");for(double s:sample.somaPotentials)v+=s;}
-                Require(Detail::Finite(v),"nonfinite_post_tune_metric");peak=std::max(peak,v);
-            }
-            Require(Detail::Finite(peak),"missing_post_tune_peak");
-            if(matrix.requests[i].label=="target")target=std::min(target,peak);else foil=std::max(foil,peak);
-        }
-        Require(Detail::Finite(target-foil),"invalid_post_tune_gap");return target-foil;
+        return MeasureNativePostTuneGap(matrix,LtzMetric());
     }
     void FinishWeights()
     {
@@ -354,10 +378,16 @@ private:
         {
             const auto& q=current.requests.back();scope->CheckTrialOwnership(q.runId,q.trialId);
             auto observation=owner.TakeNativeRecognitionTrialResult();if(!observation)return;
-            waiting=false;ValidateNativeRecognitionObservation(q,*observation);
+            waiting=false;
+            if(spec.calibration.observationCapture)spec.calibration.observationCapture(*observation);
+            ValidateNativeRecognitionObservation(q,*observation);
             Require(observation->modelBefore==expected["model_revision"].toString().toStdString(),"post_tune_final_observation_revision_changed");
-            finalRecordedSamples+=observation->samples.size();
-            Require(finalRecordedSamples<=spec.maximumRecordedSamples-recordedSamples,"post_tune_final_recording_budget_exceeded");
+            const auto count=NativeRecognitionSampleCount(*observation);
+            Require(recordedSamples<=spec.maximumRecordedSamples &&
+                finalRecordedSamples<=spec.maximumRecordedSamples-recordedSamples &&
+                count<=spec.maximumRecordedSamples-recordedSamples-finalRecordedSamples,
+                "post_tune_final_recording_budget_exceeded");
+            finalRecordedSamples+=count;
             current.observations.push_back(std::move(*observation));
         }
         scope->CheckPackage(expected);
@@ -370,6 +400,7 @@ private:
         if(ObservationSampleBound(q)>spec.maximumRecordedSamples-recordedSamples-finalRecordedSamples)
         {Restore(NativePostTuneTransactionStatus::BudgetExhausted,"final_model_observation_budget");return;}
         q.runId=spec.calibration.confirmation.attemptId+"/final-model";
+        if(spec.calibration.recordingFactory)q.recording=spec.calibration.recordingFactory(q);
         owner.QueueNativeRecognitionTrial(q);current.requests.push_back(std::move(q));waiting=true;
     }
     void AdvanceCalibration()
@@ -392,7 +423,10 @@ private:
     void Restore(NativePostTuneTransactionStatus terminal,const std::string& why)
     {
         scope->CheckRollback(expected);
-        if(waiting){current.observations.push_back(scope->CancelOwned(current.requests.back(),"post_tune_cancel"));waiting=false;}
+        if(waiting){
+            current.observations.push_back(scope->CancelOwned(current.requests.back(),"post_tune_cancel"));waiting=false;
+            if(spec.calibration.observationCapture)spec.calibration.observationCapture(current.observations.back());
+        }
         scope->Install(source,expected);sourceRestored=true;status=terminal;reason=why;
     }
     std::size_t ObservationSampleBound(const NativeRecognitionTrialRequest& q) const
