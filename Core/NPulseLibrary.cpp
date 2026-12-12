@@ -15,6 +15,7 @@ See file license.txt for more information
 
 #include "NPulseLibrary.h"
 #include "NArticleNeuron.h"
+#include "NPulseGridChannels.h"
 
 namespace NMSDK {   
 
@@ -64,10 +65,44 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  {
  UContainer *cont;
 
+ cont=new NPulseChannelGrid;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelGrid",cont);
+ cont=new NPulseChannelIaFGrid;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelIaFGrid",cont);
+ cont=new NPulseLTZoneIaFGrid;
+ cont->SetName("PulseLTZone");
+ cont->Default();
+ UploadClass("NPulseLTZoneIaFGrid",cont);
+
  cont=new NArticleNeuron;
  cont->SetName("ArticleNeuron");
  cont->Default();
  UploadClass("NArticleNeuron",cont);
+
+ // Editable initial settings. The 2015 relay uses a filtered, zero-based
+ // potential. Historical experiments provide their own physical parameters.
+ auto article2015=new NArticleNeuron;
+ article2015->Default();
+ article2015->SetName("Article2015");
+ article2015->ModelVariant=1;
+ article2015->UseGeneratorInertia=true;
+ article2015->PositiveRestPotential=1.;
+ article2015->ThresholdOn=.0117;
+ article2015->ThresholdOff=0.;
+ article2015->Build();
+ UploadClass("NArticleNeuron2015",article2015);
+
+ auto article2022=new NArticleNeuron;
+ article2022->Default();
+ article2022->SetName("Article2022");
+ article2022->UsePresynapticInhibition=true;
+ article2022->UseGeneratorInertia=true;
+ article2022->Build();
+ UploadClass("NArticleNeuron2022Table",article2022);
 
  cont=new NNet;
  cont->SetName("Net");

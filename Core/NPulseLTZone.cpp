@@ -212,7 +212,8 @@ bool NPulseLTZone::SetLTZIntegtation(const bool &value)
 // Флаг включения стабилизации длительности импульса
 bool NPulseLTZone::SetUseSpikeStabilizer(const bool &value)
 {
- TimeConstant.SetDataDirect(0.00144); // Force change time constant
+ // Preserve explicit integration time when stabilization is disabled.
+ if(value) TimeConstant.SetDataDirect(0.00144);
  return true;
 }
 // --------------------------
@@ -289,6 +290,8 @@ bool NPulseLTZone::ACalculate2(void)
   double timeConstantVal = TimeConstant.GetData();
   double thresholdVal = Threshold.GetData();
   double neuralPotentialVal = NeuralPotential.GetData();
+  // The disabled stabilizer bypasses its clamp, not the membrane input.
+  input=neuralPotentialVal;
   if(UseSpikeStabilizer.GetData())
   {
    input=(Output(0,0)>0)?-thresholdVal:neuralPotentialVal;

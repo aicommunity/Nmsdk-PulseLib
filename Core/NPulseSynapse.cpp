@@ -217,6 +217,9 @@ bool NPulseSynapse::AReset(void)
  if(!NPulseSynapseCommon::AReset())
   return false;
 
+ // The scheduler can change frequency without rebuilding a ready synapse.
+ VSecretionTC=SecretionTC*TimeStep;
+ VDissociationTC=DissociationTC*TimeStep;
  PulseCounter=0;
 
  return true;

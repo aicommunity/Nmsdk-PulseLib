@@ -1,0 +1,64 @@
+// Standalone tests. Build with C++17 or newer. Assertions stay active in Release.
+#include "../Core/Article2022.h"
+#include <iostream>
+#include <stdexcept>
+using namespace NMSDK::Article2022;
+static void check(bool ok,const char *label) {
+    if(!ok) throw std::runtime_error(label);
+    std::cout << "PASS " << label << '\n';
+}
+int main() {
+    Parameters p;
+    Neuron a,b;
+    p.Mode=1;
+    double pulse=1.,zero=0.;
+    check(a.reset(p),"init");
+    for(int i=0;i<100;++i)a.step(1.e-5,&pulse,1);
+    check(std::abs(a.rho()-(1.-std::exp(-1.)))<1.e-10,"secretion");
+    for(int i=0;i<500;++i)a.step(1.e-5,&zero,1);
+    check(std::abs(a.rho()-(1.-std::exp(-1.))*std::exp(-1.))<1.e-10,"decay");
+    p.Nsyn=3;p.Ns=6;p.Nd=7;
+    a.reset(p);
+    p.SynapseSites={1,1,1};
+    check(b.reset(p),"six soma, seven dendrite segments");
+    double x[3];
+    for(int i=0;i<1600;++i) {
+        double u=(i<8 || (i>=40 && i<48))?1.:0.;
+        x[0]=x[1]=x[2]=u;
+        if(!a.step(.000125,&u,1) || !b.step(.000125,x,3) || std::abs(a.voltage()-b.voltage())>1.e-13)
+            throw std::runtime_error("parallel synapses");
+    }
+    check(true,"separate and synchronous inputs, two pulses");
+    p.SynapseSites={1,-2,10};
+    b.reset(p);x[0]=0.;x[1]=1.;x[2]=0.;b.step(.000125,x,3);
+    check(b.conductance(14)>0 && !b.conductance(0),"inhibitory address");
+    check(!b.step(.000125,x,1),"incorrect input width rejected");
+    p.SynapseSites={14,0,-1};
+    check(!b.reset(p),"invalid sites rejected");
+    p=Parameters{};p.MembraneCapacity=0;check(!a.reset(p),"zero capacitance rejected");
+    p=Parameters{};p.ThresholdOff=p.ThresholdOn;check(!a.reset(p),"threshold order");
+    p=Parameters{};p.Nd=0;p.UsePresynapticInhibition=true;
+    a.reset(p);
+    for(int i=0;i<100;++i)a.step(.00001,&pulse,1);
+    check(std::abs(a.conductance(0)*2.e7-4*a.rho()*(1-a.rho()))<1e-12,"inhibition");
+    p=Parameters{};p.Substeps=4;a.reset(p);
+    p.Substeps=1;b.reset(p);
+    a.step(.0005,&pulse,1);
+    for(int i=0;i<4;++i)b.step(.000125,&pulse,1);
+    check(std::abs(a.voltage()-b.voltage())<1.e-13,"substeps");
+    p=Parameters{};p.Mode=2;p.EnableSpikeGeneration=false;
+    a.reset(p);
+    for(int i=0;i<100;++i)a.step(.0001,&zero,1);
+    check(std::abs(a.voltage()+.07+.03*std::exp(-1.))<1.e-10,"IaF passive recovery");
+    p=Parameters{};p.Mode=1;p.Nsyn=2;
+    a.reset(p);
+    for(int i=0;i<3000;++i)a.step(.0001,&pulse,1);
+    check(std::abs(a.voltage()-.43)<1.e-10,"constant conductance asymptote");
+    p=Parameters{};a.reset(p);
+    int spikes=0;
+    for(int i=0;i<1600;++i){
+        a.step(.000125,i<8?&pulse:&zero,1);
+        spikes+=a.eventCount;
+    }
+    check(spikes>0 && !a.level(),"relay feedback and recovery");
+}

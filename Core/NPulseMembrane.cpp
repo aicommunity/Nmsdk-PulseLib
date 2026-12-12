@@ -324,6 +324,20 @@ bool NPulseMembrane::ADefault(void)
 // после настройки параметров
 // Автоматически вызывает метод Reset() и выставляет Ready в true
 // в случае успешной сборки
+static void initMembraneChildren(NPulseMembrane &part)
+{
+ // Structural edits and XML loading can replace children after Init() has
+ // already visited this membrane. Ready does not imply InitFlag. Respect
+ // deliberately disabled components and never reset a running sibling.
+ if(!part.IsInit() || !part.GetActivity()) return;
+ for(int i=0;i<part.GetNumComponents();++i)
+ {
+  auto child=part.GetComponentByIndex(i);
+  if(child && child->GetActivity() && !child->IsInit())
+   child->Init();
+ }
+}
+
 bool NPulseMembrane::ABuild(void)
 {
  if(!Storage)
@@ -418,6 +432,7 @@ bool NPulseMembrane::ABuild(void)
 
  if(!NPulseMembraneCommon::ABuild())
   return false;
+ initMembraneChildren(*this);
  return true;
 }
 
@@ -426,6 +441,7 @@ bool NPulseMembrane::AReset(void)
 {
  if(!NPulseMembraneCommon::AReset())
   return false;
+ initMembraneChildren(*this);
  return true;
 }
 

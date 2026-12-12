@@ -1,94 +1,185 @@
 #pragma once
 
-#include <array>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <vector>
 
+// Standalone reference (dimensionless CSNM potential) for the single-chain experiments. No Rdk objects,
+// global state, or calls to PulseLib's channel/synapse implementations.
 namespace NMSDK::Article2022 {
+struct Parameters {
+    int Ns=1, Nd=0, Nsyn=1, Mode=0, ModelVariant=0, IntegrationMethod=0, Substeps=1;
+    bool UseAveragePotential=true, UsePresynapticInhibition=false, UseGeneratorInertia=false;
+    bool EnableSpikeGeneration=true, UseInitialPotential=false, LocateEvents=true;
+    double Gain=1., SecretionTC=.001, DissociationTC=.005, SynapseResistance=2e7;
+    double SynapseEMF=-.07, SynapseWeight=1., InhibitionCoeff=1., PulseAmplitude=1.;
+    double MembraneResistance=1e7, FeedbackResistance=1e7, MembraneCapacity=1e-9;
+    double PositiveRestPotential=.93, NegativeRestPotential=-1., InitialPotential=-.07;
+    double ThresholdOn=-.055, ThresholdOff=-.1, GeneratorTimeConstant=.005;
+    double FeedbackCoefficient=2., OutputAmplitude=1.;
+    double IaFTauM=.01, IaFCm=250e-12, IaFRestPotential=-.07, IaFResetPotential=-.1;
+    double IaFThreshold=-.055, IaFRestCurrent=0.;
+    // Empty = Nsyn identical synchronous inputs. Otherwise one signed address
+    // per input. 1..Nd run from tip towards soma, Nd+1..Nd+Ns are soma.
+    // Negative addresses excite the opposing (positive) ionic mechanism.
+    std::vector<int> SynapseSites;
 
-// SI units. Equations (2), (3), (5)-(7), doi:10.18500/0869-6632-2022-30-3-299-310.
-// Only one of Ns independent somatic segments receives the dendritic chain.
-// Identical synchronous synapses are represented by their total conductance.
-struct Neuron {
-    int ns = 1, nd = 0, synapses = 1;
-    bool iaf = false, subthreshold = false;
-    double gain = 1;
-    // rho, ion contributions relative to rest along the chain, common feedback
-    using State = std::array<double, 6>;
-    State state{};
-    bool firing = false;
-    static constexpr double rest = -0.07, on = -0.055, off = -0.1;
-
-    bool valid() const {
-        return ns >= 1 && ns <= 4 && nd >= 0 && nd <= 3 &&
-               synapses >= 1 && synapses <= 10 && std::isfinite(gain) && gain >= 0 && gain <= 1;
+    const char *error() const {
+        if(Ns<1 || Nd<0 || Nsyn<1 || Ns>65536 || Nd>65536 || Nsyn>65536)
+            return "invalid Ns, Nd or Nsyn";
+        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>1 ||
+           IntegrationMethod<0 || IntegrationMethod>1 || Substeps<1 || Substeps>65536)
+            return "invalid mode, numerical method or substeps";
+        if(Mode==2 && (Ns!=1 || Nd!=0)) return "IaF requires Ns=1, Nd=0";
+        if(!SynapseSites.empty() && SynapseSites.size()!=size_t(Nsyn)) return "SynapseSites size must equal Nsyn";
+        for(int i:SynapseSites)
+            if(!i || i>Ns+Nd || i<-(Ns+Nd)) return "invalid synapse address";
+        for(double x:{SecretionTC,DissociationTC,SynapseResistance,PulseAmplitude,MembraneResistance,
+                      FeedbackResistance,MembraneCapacity,GeneratorTimeConstant,OutputAmplitude,IaFTauM,IaFCm})
+            if(!std::isfinite(x) || x<=0) return "time constants, capacitances, amplitudes and resistances must be positive";
+        for(double x:{Gain,SynapseEMF,SynapseWeight,InhibitionCoeff,PositiveRestPotential,
+                      NegativeRestPotential,InitialPotential,ThresholdOn,ThresholdOff,FeedbackCoefficient,
+                      IaFRestPotential,IaFResetPotential,IaFThreshold,IaFRestCurrent})
+            if(!std::isfinite(x)) return "nonfinite parameter";
+        if(Gain<0 || SynapseWeight<0 || FeedbackCoefficient<0 ||
+           (UsePresynapticInhibition && InhibitionCoeff<.5)) return "invalid gain, weight or inhibition coefficient";
+        if(ThresholdOn<=ThresholdOff || IaFThreshold<=IaFResetPotential) return "invalid threshold ordering";
+        return nullptr;
     }
+};
 
+class Neuron {
+    using State=std::vector<double>;
+    Parameters p;
+    // Negative and positive channel deviations, transmitter fractions, relay filter.
+    int n=0, m=0;
+    State y,work,k1,k2,k3,k4,next,g;
+    bool firing=false;
+    double rest=0;
     double voltage(const State &s) const {
-        return rest + s[1+nd] / ns + s[5];
+        if(p.Mode==2) return rest+s[0];
+        double sum=0;
+        for(int i=p.Nd;i<n;++i) sum+=s[i]+s[i+n];
+        return (p.UseAveragePotential?rest:rest*p.Ns)+sum/(p.UseAveragePotential?p.Ns:1);
     }
-
-    State rate(const State &s, double input) const {
-        State f{};
-        f[0] = (input - s[0]) / (input > 0 ? 0.001 : 0.005);
-        const double g = gain * synapses * s[0] / 2e7;
-        if (iaf) {
-            f[1] = -s[1] / 0.01 + 0.07 * g / 250e-12;
-            return f;
+    double drive(const State &s) const {
+        return p.Mode!=2 && p.UseGeneratorInertia ? s.back() : voltage(s);
+    }
+    void conductances(const State &s) {
+        std::fill(g.begin(),g.end(),0.);
+        for(int i=0;i<m;++i) {
+            double r=s[2*n+i];
+            if(p.UsePresynapticInhibition) {
+                double k=p.InhibitionCoeff;
+                r=std::max(0.,4*k*r*(1-k*r));
+            }
+            int site=p.SynapseSites.empty()?1:p.SynapseSites[i];
+            g[std::abs(site)-1+(site<0?n:0)]+=p.Gain*p.SynapseWeight*(p.SynapseSites.empty()?p.Nsyn:1)*r/p.SynapseResistance;
         }
-        constexpr double tau = 1e7 * 1e-9;
-        // The negative mechanism has resting contribution -1 V.
-        // The positive one (+0.93 V) is unaffected by excitatory conductance.
-        const double a = g * 1e7;
-        const double feedback = firing ? 2.0 : 0.0;
-        f[1] = (a - (1+a)*s[1] - (nd == 0 ? feedback : 0)) * (1+a) / tau;
-        for (int i=1; i<=nd; ++i)
-            f[i+1] = (s[i] - s[i+1] - (i == nd ? feedback : 0)) / tau;
-        // Positive channel and negative channels of the remaining soma.
-        f[5] = (-feedback * (2.0 - 1.0/ns) - s[5]) / tau;
-        return f;
     }
-
-    State advance(double dt, double input) const {
-        auto shifted = [&](const State &f, double h) {
-            State y = state;
-            for (unsigned i=0; i<y.size(); ++i) y[i] += h*f[i];
-            return y;
+    void rate(const State &s, const double *input, State &f) {
+        for(int i=0;i<m;++i)
+            f[2*n+i]=(input[i]/p.PulseAmplitude-s[2*n+i])/(input[i]>0?p.SecretionTC:p.DissociationTC);
+        conductances(s);
+        if(p.Mode==2) {
+            f[0]=-s[0]/p.IaFTauM+(p.IaFRestCurrent-p.SynapseEMF*(g[0]-g[1]))/p.IaFCm;
+            f[1]=0;
+            f.back()=0;
+            return;
+        }
+        // Eq. (6), Bakhshiev & Demcheva, 2022. Only the first soma segment
+        // receives the chain. Recharge acts on BOTH mechanisms of every soma.
+        for(int j=0;j<2;++j) for(int i=0;i<n;++i) {
+            const int a=j*n+i;
+            const bool recharge=firing && i>=p.Nd;
+            double R=recharge?p.FeedbackResistance:p.MembraneResistance;
+            double v0=j?p.PositiveRestPotential:p.NegativeRestPotential;
+            double target=(i>0 && i<=p.Nd)?s[a-1]:0.;
+            if(recharge) target-=p.FeedbackCoefficient*p.OutputAmplitude;
+            const double b=g[a]*R;
+            f[a]=(target-b*v0-(1+b)*s[a])*(1+b)/(R*p.MembraneCapacity);
+        }
+        f.back()=p.UseGeneratorInertia?(voltage(s)-s.back())/p.GeneratorTimeConstant:0.;
+    }
+    void advance(double h,const double *input) {
+        auto shifted=[&](const State &f,double dh) {
+            for(size_t i=0;i<y.size();++i) work[i]=y[i]+dh*f[i];
         };
-        auto k1 = rate(state,input);
-        auto k2 = rate(shifted(k1,dt/2),input);
-        auto k3 = rate(shifted(k2,dt/2),input);
-        auto k4 = rate(shifted(k3,dt),input);
-        State y = state;
-        for (unsigned i=0; i<y.size(); ++i)
-            y[i] += dt*(k1[i]+2*k2[i]+2*k3[i]+k4[i])/6;
-        return y;
-    }
-
-    // Return first upward crossing within this interval in seconds, or -1.
-    double step(double dt, double input) {
-        double elapsed = 0, spike = -1;
-        while (elapsed < dt) {
-            double lo = 0, hi = dt-elapsed;
-            const auto next = advance(hi,input);
-            auto crossed = [&](const State &s) {
-                return firing ? voltage(s) <= off : voltage(s) >= on;
-            };
-            if (subthreshold || !crossed(next)) {
-                state = next;
-                break;
-            }
-            // Resolve relay switching inside a step (feedback can last < 0.5 ms).
-            for (int j=0; j<32; ++j) {
-                const double mid = (lo+hi)/2;
-                if (crossed(advance(mid,input))) hi=mid; else lo=mid;
-            }
-            state = advance(hi,input);
-            elapsed += hi;
-            if (!firing && spike < 0) spike = elapsed;
-            if (iaf) state[1] = off-rest;
-            else firing = !firing;
+        rate(y,input,k1);
+        if(p.IntegrationMethod==1) {
+            for(size_t i=0;i<y.size();++i) next[i]=y[i]+h*k1[i];
+            return;
         }
-        return spike;
+        shifted(k1,h*.5);rate(work,input,k2);
+        shifted(k2,h*.5);rate(work,input,k3);
+        shifted(k3,h);rate(work,input,k4);
+        for(size_t i=0;i<y.size();++i) next[i]=y[i]+h*(k1[i]+2*k2[i]+2*k3[i]+k4[i])/6;
+    }
+public:
+    double first=-1;
+    int eventCount=0;
+    bool reset(const Parameters &cfg) {
+        if(cfg.error()) return false;
+        p=cfg;
+        n=p.Ns+p.Nd;
+        m=p.SynapseSites.empty()?1:p.Nsyn;
+        y.assign(2*n+m+1,0.);
+        work=k1=k2=k3=k4=next=y;
+        g.assign(2*n,0.);
+        rest=p.Mode==2?p.IaFRestPotential:p.PositiveRestPotential+p.NegativeRestPotential;
+        // Exact nominal baseline for the published legacy pair of contributions.
+        if(p.Mode!=2 && p.PositiveRestPotential==.93 && p.NegativeRestPotential==-1.) rest=-.07;
+        double init=p.UseInitialPotential?p.InitialPotential:
+            p.Mode==2?p.IaFResetPotential:p.Mode==3?p.ThresholdOff:rest;
+        for(int i=p.Nd;i<n;++i)y[i]=init-rest;
+        y.back()=p.ModelVariant==1?0.:voltage(y);
+        firing=false;first=-1;eventCount=0;
+        return true;
+    }
+    int inputs() const {return m;}
+    double voltage() const {return voltage(y);}
+    double generator() const {return drive(y);}
+    double level() const {return (p.Mode==2?eventCount>0:firing)?p.OutputAmplitude:0.;}
+    double rho(int i=0) const {return y[2*n+i];}
+    double channel(int i) const {
+        return y[i]+(i<n?p.NegativeRestPotential:p.PositiveRestPotential);
+    }
+    double conductance(int i) const {return g[i];}
+    bool step(double dt,const double *input,int width) {
+        if(m==0 || !input || width!=m || !std::isfinite(dt) || dt<=0) return false;
+        for(int i=0;i<m;++i)if(!std::isfinite(input[i]) || input[i]<0 || input[i]>p.PulseAmplitude) return false;
+        first=-1;eventCount=0;
+        for(int sub=0;sub<p.Substeps;++sub) {
+            double t=0,span=dt/p.Substeps;
+            int switches=0;
+            while(t<span) {
+                double lo=0,hi=span-t;
+                advance(hi,input);
+                auto crossed=[&] {
+                    return firing?drive(next)<=p.ThresholdOff:drive(next)>=(p.Mode==2?p.IaFThreshold:p.ThresholdOn);
+                };
+                if(p.Mode==1 || !p.EnableSpikeGeneration || !crossed()) {y.swap(next);break;}
+                if(++switches>256) return false;
+                if(p.LocateEvents) {
+                    for(int j=0;j<32;++j) {
+                        double mid=(lo+hi)*.5;advance(mid,input);
+                        if(crossed()) hi=mid; else lo=mid;
+                    }
+                    advance(hi,input);
+                }
+                y.swap(next);t+=hi;
+                if(!firing) {
+                    if(first<0) first=sub*span+t;
+                    ++eventCount;
+                }
+                if(p.Mode==2)y[0]=p.IaFResetPotential-rest;
+                else firing=!firing;
+            }
+        }
+        for(double v:y)if(!std::isfinite(v))return false;
+        conductances(y);
+        return true;
     }
 };
 } // namespace NMSDK::Article2022
