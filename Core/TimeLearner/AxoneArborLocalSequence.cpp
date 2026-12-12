@@ -153,6 +153,9 @@ AxoneArborLocalSequence::AxoneArborLocalSequence(std::string runId,const AxoneAr
             c.learningPresentations>=1&&c.maximumPresentations>=2*c.sourceIsi.size()+c.learningPresentations&&
             c.endTick>0&&c.endTick<=200000&&item.feedbackDelaySeconds.size()==receiver->paths.size(),
             "arbor_local_sequence_configuration_disagrees");
+        ValidateAxoneLocalDiagnosticScope(c);
+        Need(!c.diagnosticReferenceOnly || (s.items.size()==1 && s.bindings.receivers.size()==1),
+            "arbor_local_sequence_diagnostic_single_receiver_required");
         Need(c.feedbackMode==AxoneLocalFeedbackMode::PhysicalTeacher||c.feedbackMode==AxoneLocalFeedbackMode::ReceiverActivity,
             "arbor_local_sequence_unknown_feedback_mode");
         for(double delay:item.feedbackDelaySeconds)
@@ -190,7 +193,7 @@ void AxoneArborLocalSequence::StartNextReceiver(){
             teacher->StateGeneration=2;teacher->Delay=teacher->TimeGeneration.GetData()+1.;teacher->LoopSamples=false;teacher->AdvanceSampleAfterBurst=false;
             auto generator=teacher->GetComponentL<NPulseGeneratorTransit>("Generator1",true);Need(bool(generator),"arbor_local_sequence_missing_teacher_generator");
             const auto source=s.bindings.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
-            generator->Amplitude=1.;generator->PulseLength=source->PulseLength.GetData();generator->FrequencyDeviation=0.;
+            generator->Amplitude=item.training.teacherAmplitude;generator->PulseLength=source->PulseLength.GetData();generator->FrequencyDeviation=0.;
             generator->UseTransitSignal=false;generator->UsePatternOutput=false;teacher->Init();teacher->Reset();
             s.temporaryIdentity.back()=teacher->ObserveIdentity();s.feedbackOriginPath=teacher->GetName()+".Generator1";
         }
