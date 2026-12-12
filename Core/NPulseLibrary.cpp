@@ -14,6 +14,7 @@ See file license.txt for more information
 #define NPULSE_LIBRARY_CPP
 
 #include "NPulseLibrary.h"
+#include "NArticleNeuron.h"
 
 namespace NMSDK {   
 
@@ -62,6 +63,11 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
 
  {
  UContainer *cont;
+
+ cont=new NArticleNeuron;
+ cont->SetName("ArticleNeuron");
+ cont->Default();
+ UploadClass("NArticleNeuron",cont);
 
  cont=new NNet;
  cont->SetName("Net");
