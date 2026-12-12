@@ -3,6 +3,8 @@
 #include "AxoneLocalTimingRule.h"
 #include "../NAxoneDelay.h"
 #include <optional>
+#include <cmath>
+#include <stdexcept>
 #include "AxonePeerContinuation.h"
 
 namespace NMSDK::TimeLearner {
@@ -55,7 +57,17 @@ struct AxoneLocalTrainingConfig {
     bool feedbackRevisionObservers=true;
     VerificationTolerances tolerances;
     std::function<void(const AxoneLocalSample&)> onSample;
+    // Explicit single-reference intervention, never a training program.
+    // Appended fields preserve existing aggregate initializers and defaults.
+    bool diagnosticReferenceOnly=false;
+    double teacherAmplitude=1.;
 };
+inline void ValidateAxoneLocalDiagnosticScope(const AxoneLocalTrainingConfig& config){
+    if(!std::isfinite(config.teacherAmplitude) ||
+        (config.teacherAmplitude!=1. && !(config.diagnosticReferenceOnly && config.teacherAmplitude==0.)) ||
+        (config.diagnosticReferenceOnly && config.feedbackMode!=AxoneLocalFeedbackMode::PhysicalTeacher))
+        throw std::invalid_argument("axone_local_invalid_diagnostic_teacher_scope");
+}
 struct AxoneLocalAuthority {
     // NNeuronAxoneTimeLearner holds the existing private-terminal leases.
     std::function<void()> checkCurrent;

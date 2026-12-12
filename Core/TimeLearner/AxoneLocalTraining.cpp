@@ -117,7 +117,7 @@ struct AxoneLocalTraining::Impl {
             data->MaxSpikesPerFeature.GetData()==1 && data->MatrixData.GetRows()==1 && data->MatrixData.GetCols()==1 &&
             data->MatrixData(0,0)==config.teacherFirstIsi && data->Generators.size()==1 && data->Generators[0]==teacher.Get(),"axone_local_teacher_pattern_changed");
         Need(data->StateGeneration.GetData()==2 && !data->LoopSamples.GetData() && !data->AdvanceSampleAfterBurst.GetData() &&
-            data->Delay.GetData()>double(config.endTick+2)/Frequency() && teacher->Amplitude.GetData()==1. &&
+            data->Delay.GetData()>double(config.endTick+2)/Frequency() && teacher->Amplitude.GetData()==config.teacherAmplitude &&
             teacher->PulseLength.GetData()>=1./Frequency() && teacher->FrequencyDeviation.GetData()==0. && teacher->Delay.GetData()==0. &&
             !teacher->UsePatternOutput.GetData() && !teacher->UseTransitSignal.GetData(),"axone_local_teacher_controls_changed");
         const double expected=!data->ResetDelay.GetData() && data->GetOneShotEndTime(0)>0.?1./teacher->PulseLength.GetData():0.;
@@ -201,6 +201,7 @@ struct AxoneLocalTraining::Impl {
         }
     }
     void Apply(){
+        Need(!config.diagnosticReferenceOnly,"axone_local_diagnostic_delay_updates_forbidden");
         const auto before=CurrentTicks();const auto beforeRevision=revision;const auto beforeEpoch=epoch;
         const auto beforeLatent=latentTicks;auto candidate=before;auto latent=latentTicks;QJsonArray clipped;
         for(std::size_t i=0;i+1<candidate.size();++i){const double proposed=latent[i]+increments[i]*Frequency();
@@ -230,6 +231,8 @@ AxoneLocalTraining::AxoneLocalTraining(std::string runId,const AxoneNativeProbeB
         s.delays.size()==count && feedback.routes.size()==count && c.rules.size()==count && c.sourceIsi.size()==count &&
         c.protocol.schemaVersion==3 && c.protocol.routing==ProbeRouting::AxoneFullBurst && c.protocol.inputs.size()==count,
         "axone_local_explicit_full_packet_bindings_required");
+    ValidateAxoneLocalDiagnosticScope(c);
+    Need(!c.diagnosticReferenceOnly || !feedback.cohort,"axone_local_diagnostic_cohort_not_supported");
     Need(s.Frequency()>0 && 1000000u%s.Frequency()==0,"axone_local_unsupported_native_clock");
     Need(c.maximumPresentations>=2*count+1 && c.maximumPresentations<=2048 && c.learningPresentations>=1 &&
         c.learningPresentations<=c.maximumPresentations-2*count && c.endTick>0 && c.endTick<=200000 &&
@@ -305,6 +308,9 @@ std::optional<AxoneLocalPresentation> AxoneLocalTraining::Next(){
     auto& s=*implementation;Need(!s.probe.Running(),"axone_local_close_current_window_first");
     const auto publicRequest=[](const AxoneLocalPresentation& value){auto copy=value;copy.request.onSample={};return copy;};
     if(s.terminal)return {};if(s.pending)return publicRequest(*s.pending);
+    if(s.config.diagnosticReferenceOnly && s.requested){
+        s.End("DiagnosticReferenceOnly","diagnostic_single_reference_boundary");return {};
+    }
     try{
         s.Check(true);Need(s.requested<s.config.maximumPresentations,"axone_local_presentation_budget_overrun");
         AxoneLocalPresentation p;p.purpose=s.state;p.inputIndex=s.state=="CapturingReferences"?s.referenceIndex:s.state=="FinalVerification"?s.finalIndex:0;
@@ -337,6 +343,20 @@ bool AxoneLocalTraining::Observe(){return implementation->probe.Observe();}
 AxoneNativeProbeResult AxoneLocalTraining::Finish(){
     auto& s=*implementation;Need(s.pending && s.probe.Running(),"axone_local_running_window_required");
     auto result=s.probe.Finish();const auto p=*s.pending;s.pending.reset();
+    if(s.config.diagnosticReferenceOnly){
+        try{
+            s.Check(true);s.AuxCheck(true,true);
+            Need(p.purpose=="CapturingReferences" && p.inputIndex==0 && s.requested==1 && result.captureComplete,
+                "axone_local_diagnostic_complete_first_reference_required");
+            ++s.rawCompleted;
+            if(result.packetPreserved && result.evidence.observation.valid)++s.completed;
+            s.trialJournal.append(QJsonObject{{"kind","diagnostic_reference_capture"},{"purpose",Text(p.purpose)},
+                {"input_index",int(p.inputIndex)},{"capture_complete",result.captureComplete},
+                {"packet_preserved",result.packetPreserved},{"local_updates_allowed",false}});
+            s.End("DiagnosticReferenceOnly",result.packetPreserved?"":"diagnostic_packet_not_preserved");
+        }catch(const std::exception& error){s.End("InvalidObservation",error.what());}
+        return result;
+    }
     try{
         s.Check(true);s.AuxCheck(true,true);Need(result.captureComplete && result.packetPreserved,"axone_local_complete_physical_packet_required");s.FeedbackCoverage();++s.rawCompleted;
         const bool valid=result.evidence.observation.valid;
@@ -371,7 +391,7 @@ void AxoneLocalTraining::Stop(const std::string& reason){auto& s=*implementation
 bool AxoneLocalTraining::Running()const{return implementation->probe.Running();}
 bool AxoneLocalTraining::Terminal()const{return implementation->terminal;}
 bool AxoneLocalTraining::IsTrained()const{
-    const auto& s=*implementation;if(!s.terminal || s.state!="Exact" || !s.references || !s.certificate)return false;
+    const auto& s=*implementation;if(s.config.diagnosticReferenceOnly || !s.terminal || s.state!="Exact" || !s.references || !s.certificate)return false;
     try{s.Check();return s.certificate->Exact() && s.certificate->Matches(s.revision,*s.references,s.config.tolerances,ModelStateKind::LearnedSolo,s.epoch);}
     catch(const std::exception&){return false;}
 }
@@ -423,6 +443,10 @@ QJsonObject AxoneLocalTraining::Report()const{
         {"normalization","frozen_receiving_banks"},{"rule_input_policy","actual_terminal_and_delivered_feedback_edges_only"},
         {"trace_reset_policy","fresh_traces_per_reset_presentation_fractional_delay_retained"},
         {"classification_evaluated",false},{"portable_training_proof",false},{"verification_protocol",EncodeVerificationProtocol(s.config.protocol)}};
+    if(s.config.diagnosticReferenceOnly){
+        result["diagnostic_reference_only"]=true;result["declared_teacher_amplitude"]=s.config.teacherAmplitude;
+        result["local_updates_allowed"]=false;result["training_credential_allowed"]=false;
+    }
     result["retained_receiver_count"]=int(s.retainedReceivers.size());
     result["physical_feedback_cohort_admission_used"]=bool(s.feedback.cohort);
     result["retained_receivers_checked_every_sample"]=true;
