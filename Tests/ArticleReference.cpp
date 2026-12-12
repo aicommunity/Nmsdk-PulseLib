@@ -125,4 +125,33 @@ int main() {
     check(a.channel(0)>a.channel(1) && a.channel(1)==-1. &&
           a.channel(0)==b.channel(1) && a.voltage()==b.voltage() && a.voltage()>-.07,
           "N02 isolated tips and symmetric merge");
+    p.DendriteFeedbackDepth=1;
+    check(!a.reset(p),"reject feedback depth in a branching cell");
+    p=Parameters{};p.Nd=3;p.ModelVariant=1;p.DendriteFeedbackDepth=4;
+    check(!a.reset(p),"reject feedback beyond the distal tip");
+    p.DendriteFeedbackDepth=0;p.SomaResistance=-1.;
+    check(!a.reset(p),"reject negative soma resistance");
+    p.SomaResistance=0.;p.AdditionalSomaNegativeOffset=-.01;
+    check(!a.reset(p),"reject unused additional source");
+    p.AdditionalSomaNegativeOffset=0.;
+    p.NegativeRestPotential=-.99;p.PositiveRestPotential=1.;
+    p.ThresholdOn=.001;p.ThresholdOff=0.;p.FeedbackResistance=1.e8;
+    p.FeedbackCoefficient=1.7;p.UseGeneratorInertia=p.ZeroInitialChannels=true;
+    auto autonomous=[&](){
+        if(!a.reset(p)) throw std::runtime_error("pacemaker configuration");
+        int count=0;
+        for(int i=0;i<4000;++i) {
+            if(!a.step(.000125,&zero,1)) throw std::runtime_error("pacemaker integration");
+            count+=a.eventCount;
+        }
+        return count;
+    };
+    for(int count:{28,18,13,11}) {
+        check(autonomous()==count,"N02 autonomous discharge count by feedback depth");
+        ++p.DendriteFeedbackDepth;
+    }
+    p.DendriteFeedbackDepth=0;p.SomaResistance=1.e8;
+    check(autonomous()==4,"N02 slow pacemaker");
+    p.SomaResistance=0.;p.Ns=4;p.FeedbackCoefficient=.9;p.AdditionalSomaNegativeOffset=-.01;
+    check(autonomous()==16,"N02 four soma sections with independent sources");
 }

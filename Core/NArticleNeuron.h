@@ -68,6 +68,9 @@ public:
     UProperty<double,NArticleNeuron,ptPubParameter> IaFResetPotential{"IaFResetPotential",this,&NArticleNeuron::changed<double>};
     UProperty<double,NArticleNeuron,ptPubParameter> IaFThreshold{"IaFThreshold",this,&NArticleNeuron::changed<double>};
     UProperty<double,NArticleNeuron,ptPubParameter> IaFRestCurrent{"IaFRestCurrent",this,&NArticleNeuron::changed<double>};
+    UProperty<int,NArticleNeuron,ptPubParameter> DendriteFeedbackDepth{"DendriteFeedbackDepth",this,&NArticleNeuron::changed<int>};
+    UProperty<double,NArticleNeuron,ptPubParameter> SomaResistance{"SomaResistance",this,&NArticleNeuron::changed<double>};
+    UProperty<double,NArticleNeuron,ptPubParameter> AdditionalSomaNegativeOffset{"AdditionalSomaNegativeOffset",this,&NArticleNeuron::changed<double>};
     UProperty<double,NArticleNeuron,ptPubParameter> DendriteCapacity{"DendriteCapacity",this,&NArticleNeuron::changed<double>};
     UProperty<std::vector<double>,NArticleNeuron,ptPubParameter> MaskInhibitionCoefficients{"MaskInhibitionCoefficients",this,&NArticleNeuron::changed<std::vector<double>>};
     UProperty<double,NArticleNeuron,ptPubState> DendriteTau{"DendriteTau",this};
@@ -131,6 +134,9 @@ public:
         values.IaFResetPotential=IaFResetPotential.GetData();
         values.IaFThreshold=IaFThreshold.GetData();
         values.IaFRestCurrent=IaFRestCurrent.GetData();
+        values.DendriteFeedbackDepth=DendriteFeedbackDepth.GetData();
+        values.SomaResistance=SomaResistance.GetData();
+        values.AdditionalSomaNegativeOffset=AdditionalSomaNegativeOffset.GetData();
         values.DendriteCapacity=DendriteCapacity.GetData();
         values.MaskInhibitionCoefficients=MaskInhibitionCoefficients.GetData();
         values.SynapseSites=SynapseSites.GetData();
@@ -178,6 +184,9 @@ protected:
         IaFResetPotential=defaults.IaFResetPotential;
         IaFThreshold=defaults.IaFThreshold;
         IaFRestCurrent=defaults.IaFRestCurrent;
+        DendriteFeedbackDepth=defaults.DendriteFeedbackDepth;
+        SomaResistance=defaults.SomaResistance;
+        AdditionalSomaNegativeOffset=defaults.AdditionalSomaNegativeOffset;
         DendriteCapacity=defaults.DendriteCapacity;
         MaskInhibitionCoefficients=defaults.MaskInhibitionCoefficients;
         SynapseSites=defaults.SynapseSites;
@@ -199,7 +208,7 @@ protected:
         Conductance.Assign(1,2*(active.Ns+active.Nd),0.);
         Transmitter.Assign(1,cell.inputs(),0.);
         DendriteTau=active.Nd?active.MembraneResistance*active.capacity(0):0.;
-        MembraneTau=active.Mode==2?active.IaFTauM:active.MembraneResistance*active.MembraneCapacity;
+        MembraneTau=active.Mode==2?active.IaFTauM:active.resistance(active.Nd)*active.MembraneCapacity;
         ConfigurationValid=true;
         configured=true;
         publish();

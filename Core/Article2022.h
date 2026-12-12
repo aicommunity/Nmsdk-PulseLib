@@ -29,6 +29,12 @@ struct Parameters {
     // input. The scalar paper parameter retains its lower bound of 0.5.
     std::vector<double> MaskInhibitionCoefficients;
     double DendriteCapacity=0.; // zero inherits MembraneCapacity
+    // N02 Pacemaker Cells: count from the soma towards the tip.
+    int DendriteFeedbackDepth=0;
+    double SomaResistance=0., AdditionalSomaNegativeOffset=0.;
+    double resistance(int i) const {
+        return i>=Nd && SomaResistance>0 ? SomaResistance : MembraneResistance;
+    }
     double capacity(int i) const {
         return i<Nd && DendriteCapacity>0 ? DendriteCapacity : MembraneCapacity;
     }
@@ -48,6 +54,11 @@ struct Parameters {
         if(Mode==2 && (Ns!=1 || Nd!=0)) return "IaF requires Ns=1, Nd=0";
         if(!SynapseSites.empty() && SynapseSites.size()!=size_t(Nsyn)) return "SynapseSites size must equal Nsyn";
         if(!std::isfinite(DendriteCapacity) || DendriteCapacity<0) return "invalid dendrite capacitance";
+        if(DendriteFeedbackDepth<0 || DendriteFeedbackDepth>Nd || (DendriteFeedbackDepth && ModelVariant>=2))
+            return "feedback depth must select proximal sections of a linear dendrite";
+        if(!std::isfinite(SomaResistance) || SomaResistance<0 || !std::isfinite(AdditionalSomaNegativeOffset)
+           || (Ns==1 && AdditionalSomaNegativeOffset!=0) || (Mode==2 && SomaResistance!=0))
+            return "invalid soma resistance or additional soma source";
         if(!MaskInhibitionCoefficients.empty()) {
             if(!UsePresynapticInhibition || MaskInhibitionCoefficients.size()!=size_t(Nsyn)
                || (Nsyn>1 && SynapseSites.empty()))
@@ -114,8 +125,8 @@ class Neuron {
         // receives the chain. Recharge acts on BOTH mechanisms of every soma.
         for(int j=0;j<2;++j) for(int i=0;i<n;++i) {
             const int a=j*n+i;
-            const bool recharge=firing && i>=p.Nd;
-            double R=recharge && p.ModelVariant!=2?p.FeedbackResistance:p.MembraneResistance;
+            const bool recharge=firing && i>=p.Nd-p.DendriteFeedbackDepth;
+            double R=recharge && p.ModelVariant!=2?p.FeedbackResistance:p.resistance(i);
             double v0=j?p.PositiveRestPotential:p.NegativeRestPotential;
             double target=(i>0 && i<=p.Nd)?s[a-1]:0.;
             if(p.ModelVariant==2) {
@@ -130,6 +141,7 @@ class Neuron {
                 if(i==1) target=0.;
                 if(i==2) target=.5*(s[a-1]+s[a-2]);
             }
+            if(j==0 && i>p.Nd) target=p.AdditionalSomaNegativeOffset;
             if(recharge) target-=p.FeedbackCoefficient*p.OutputAmplitude;
             const double b=g[a]*R;
             f[a]=(target-b*v0-(1+b)*s[a])*(1+b)/(R*p.capacity(i));
@@ -175,7 +187,8 @@ public:
             }
             if(p.UseInitialPotential)
                 for(int i=p.Nd;i<n;++i) y[i]+=init;
-        } else for(int i=p.Nd;i<n;++i)y[i]=init-rest;
+        } else for(int i=p.Nd;i<n;++i)
+            y[i]=init-rest+(!p.UseInitialPotential && p.Mode!=3 && i>p.Nd?p.AdditionalSomaNegativeOffset:0.);
         y.back()=p.ModelVariant!=0?0.:voltage(y);
         firing=false;first=-1;eventCount=0;
         return true;

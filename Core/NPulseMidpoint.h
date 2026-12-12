@@ -106,7 +106,7 @@ protected:
     }
 };
 
-// Relay with optional first-order filter. Only the soma receives feedback. On a threshold
+// Relay with optional first-order filter. Use actual generator inputs to distinguish soma from feedback-only branches. On a threshold
 // crossing, ask each real soma channel to finish the remainder of the
 // interval with the new feedback. No extra UNet tick or synapse update.
 class NPulseLTZoneMidpoint final : public NPulseLTZoneThreshold {
@@ -161,7 +161,13 @@ protected:
         if(crossed(Potential.GetData())) {
             auto neuron=dynamic_pointer_cast<NPulseNeuron>(Owner);
             if(!neuron || !(TimeStep>0)) return false;
-            std::vector<Part> body;
+            std::vector<Part> body,branches;
+            std::vector<UCItem> sources;
+            GetCItem("Inputs",sources);
+            auto drivesRelay=[&](NPulseChannelMidpoint *channel) {
+                for(const auto &src:sources) if(src.Item==channel) return true;
+                return false;
+            };
             for(size_t i=0;i<neuron->GetNumMembranes();++i) {
                 auto p=neuron->GetMembrane(i);
                 if(!p || !p->InputFeedbackSignal.IsConnected()) continue;
@@ -169,7 +175,9 @@ protected:
                 auto a=dynamic_cast<NPulseChannelMidpoint*>(p->GetChannel(0));
                 auto b=dynamic_cast<NPulseChannelMidpoint*>(p->GetChannel(1));
                 if(!a || !b) return false;
-                body.push_back({p,a,b});
+                const bool soma=drivesRelay(a);
+                if(soma!=drivesRelay(b)) return false;
+                (soma?body:branches).push_back({p,a,b});
             }
             if(body.empty() || 2*body.size()!=Inputs->size() || NumChannelsInGroup.GetData()!=2) return false;
             const double scale=UseAveragePotential.GetData()?1./body.size():1.;
@@ -190,13 +198,15 @@ protected:
                 x0=potential(hi);
                 high=!high;
                 double sum=0.;
-                for(auto &p:body) {
+                const auto update=[&](Part &p) {
                     const double fb=high?PulseAmplitude.GetData()*p.membrane->FeedbackGain.GetData():0.;
                     const double value=p.a->applySwitch(hi,fb)+p.b->applySwitch(hi,fb);
                     p.membrane->SumPotential(0,0)=value;
                     p.membrane->Feedback=fb;
-                    sum+=value;
-                }
+                    return value;
+                };
+                for(auto &p:body) sum+=update(p);
+                for(auto &p:branches) update(p);
                 SwitchOffset(0,high?0:1)=hi/TimeStep;
                 NeuralPotential=sum*scale;
                 Potential=filtered(1.-hi,x0,NeuralPotential.GetData(),z0);
