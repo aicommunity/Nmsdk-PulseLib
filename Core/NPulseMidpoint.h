@@ -106,23 +106,46 @@ protected:
     }
 };
 
-// Instantaneous relay. Only the soma receives feedback. On a threshold
+// Relay with optional first-order filter. Only the soma receives feedback. On a threshold
 // crossing, ask each real soma channel to finish the remainder of the
 // interval with the new feedback. No extra UNet tick or synapse update.
 class NPulseLTZoneMidpoint final : public NPulseLTZoneThreshold {
     bool high=false;
+    double previousBody=0.;
+    bool validFilter() const {
+        return TimeConstant.GetData()>=0. && std::isfinite(TimeConstant.GetData());
+    }
+    // Exact first-order response to linear drive over a fraction of a tick.
+    double filtered(double fraction,double x0,double x1,double z0) const {
+        if(TimeConstant.GetData()==0.) return x1;
+        if(fraction==0.) return z0;
+        const double r=fraction/TimeStep/TimeConstant.GetData();
+        const double a=-std::expm1(-r);
+        const double b=r<1.e-4?r*(.5-r*(1./6.-r/24.)):1.-a/r;
+        return z0+(x0-z0)*a+(x1-x0)*b;
+    }
     struct Part {
         NPulseMembrane *membrane;
         NPulseChannelMidpoint *a,*b;
     };
 public:
+    UProperty<double,NPulseLTZoneMidpoint,ptPubParameter> TimeConstant{"TimeConstant",this};
     UProperty<MDMatrix<double>,NPulseLTZoneMidpoint,ptOutput | ptPubState> SwitchOffset{"SwitchOffset",this};
     NPulseLTZoneMidpoint *New() override { return new NPulseLTZoneMidpoint; }
     bool CheckPulseOn() override {return high;}
     bool CheckPulseOff() override {return !high;}
 protected:
+    bool ADefault() override {
+        if(!NPulseLTZoneThreshold::ADefault()) return false;
+        TimeConstant=0.;
+        return true;
+    }
+    bool ABuild() override {
+        return validFilter() && NPulseLTZoneThreshold::ABuild();
+    }
     bool AReset() override {
-        if(!NPulseLTZoneThreshold::AReset()) return false;
+        if(!validFilter() || !NPulseLTZoneThreshold::AReset()) return false;
+        previousBody=0.;
         high=false;
         SwitchOffset.Assign(1,2,-1.);
         return true;
@@ -131,7 +154,9 @@ protected:
         // Columns store separate on/off events, even for an entire
         // short pulse that occurs between two observations.
         SwitchOffset(0,0)=SwitchOffset(0,1)=-1.;
-        if(!(Threshold.GetData()>ThresholdOff.GetData())) return false;
+        if(!(Threshold.GetData()>ThresholdOff.GetData() && TimeStep>0) || !validFilter()) return false;
+        double x0=previousBody,z0=PrePotential.GetData();
+        Potential=filtered(1.,x0,NeuralPotential.GetData(),z0);
         const auto crossed=[&](double v){return high?v<ThresholdOff.GetData():v>=Threshold.GetData();};
         if(crossed(Potential.GetData())) {
             auto neuron=dynamic_pointer_cast<NPulseNeuron>(Owner);
@@ -155,11 +180,14 @@ protected:
             };
             double begin=0.;
             for(int edge=0;edge<2;++edge) {
-                double lo=begin,hi=crossed(potential(begin))?begin:1.;
+                const auto drive=[&](double f){return filtered(f-begin,x0,potential(f),z0);};
+                double lo=begin,hi=crossed(drive(begin))?begin:1.;
                 for(int j=0;j<32 && hi>lo;++j) {
                     const double mid=(lo+hi)*.5;
-                    if(crossed(potential(mid))) hi=mid; else lo=mid;
+                    if(crossed(drive(mid))) hi=mid; else lo=mid;
                 }
+                z0=drive(hi);
+                x0=potential(hi);
                 high=!high;
                 double sum=0.;
                 for(auto &p:body) {
@@ -171,7 +199,7 @@ protected:
                 }
                 SwitchOffset(0,high?0:1)=hi/TimeStep;
                 NeuralPotential=sum*scale;
-                Potential=NeuralPotential.GetData();
+                Potential=filtered(1.-hi,x0,NeuralPotential.GetData(),z0);
                 if(!crossed(Potential.GetData())) break;
                 // Two more transitions would exceed the two-column output.
                 if(edge==1) return false;
@@ -180,6 +208,8 @@ protected:
                 begin=hi;
             }
         }
+        previousBody=NeuralPotential.GetData();
+        PrePotential=Potential.GetData();
         return NPulseLTZoneThreshold::ACalculate2();
     }
 };
