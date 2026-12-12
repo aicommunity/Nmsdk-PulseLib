@@ -45,6 +45,9 @@ struct Identity {
     std::shared_ptr<const VerificationProtocol> protocol;
     std::weak_ptr<const LiveLease> lease;
     std::string ownerScope,sourceOrigin,candidateWitnessId,candidateBindingJson;
+    // Frozen when this group is queued. Renewing the owner's live lease after
+    // an edit must not relabel an already closed historical measurement.
+    std::string liveAttemptBinding;
     std::string runId,trialId,groupId,baseRevision,effectiveRevision;
     std::size_t generation=0,inputIndex=0,channel=0,modelEpoch=0;
     CompositeMeasurementPurpose purpose=CompositeMeasurementPurpose::Reference;

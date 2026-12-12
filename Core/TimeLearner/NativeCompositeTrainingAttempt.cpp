@@ -407,6 +407,7 @@ void NativeCompositeTrainingAttempt::StartMeasurement(const VerificationRequest&
     rawDeliveryCursor=0;interruptedRawPackets.clear();ownedRawRun.clear();ownedRawTrial.clear();
     beforeNativeQueue=std::move(onQueue);afterNativeResult=std::move(onResult);
     auto id=std::make_shared<CompositeTrainingDetail::Identity>();id->protocol=protocol;id->lease=lease;
+    id->liveAttemptBinding=liveAttemptBinding;
     QJsonObject candidate;id->ownerScope=ownerScope;id->sourceOrigin=sourceOrigin;id->candidateWitnessId=CheckBoundary(&candidate,&id->capacitance);
     id->candidateBindingJson=QJsonDocument(candidate).toJson(QJsonDocument::Compact).toStdString();id->generation=generation;
     id->runId=logical.runId;id->trialId=logical.trialId;id->groupId=logical.trialId+"/composite/"+
@@ -592,7 +593,7 @@ void NativeCompositeTrainingAttempt::CloseGroup() {
         const double originTime=full.events.at(origin).time;
         const auto proof=protocol->schemaVersion==5?CandidateWindowTrainingSemanticProofId(*protocol,Record()):
             CompositeTrainingSemanticProofId(*protocol,CompositeSemanticProofContent{sourceOrigin,
-                activeIdentity->candidateWitnessId,liveAttemptBinding,limits,result.maximumModelSeconds,result.maximumWallSeconds,
+                activeIdentity->candidateWitnessId,activeIdentity->liveAttemptBinding,limits,result.maximumModelSeconds,result.maximumWallSeconds,
                 activeIdentity->trialId,activeIdentity->groupId,activeIdentity->purpose,result,peak});
         // Native wall budget includes replay/selection/hash work. This is a
         // live steady-clock check, not an elapsed-time claim decoded from old
@@ -713,7 +714,7 @@ void NativeCompositeTrainingAttempt::RestartOwned(CompositeAttemptLimits value,d
 NativeCompositeMeasurementRecord NativeCompositeTrainingAttempt::Record() const {
     Require(bool(group) && bool(activeIdentity),"composite_measurement_not_started");
     NativeCompositeMeasurementRecord r;r.logical=logical;r.purpose=purpose;r.sourceOrigin=sourceOrigin;r.groupId=activeIdentity->groupId;
-    r.ownerFamilyBinding=ownerScope;r.liveAttemptBinding=liveAttemptBinding;r.candidateBindingJson=activeIdentity->candidateBindingJson;
+    r.ownerFamilyBinding=ownerScope;r.liveAttemptBinding=activeIdentity->liveAttemptBinding;r.candidateBindingJson=activeIdentity->candidateBindingJson;
     r.semanticProofId=measurement?measurement->SemanticProofId():std::string{};r.reason=rejection;
     r.groupState=group->State();r.group=group->Result();r.rawTrials=rawTrials;r.selection=selection;r.attemptLimits=limits;
     r.issuedNativeProbes=group->IssuedNativeProbes();r.sampledFrames=activeSamples;
