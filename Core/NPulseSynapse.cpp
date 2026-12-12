@@ -33,7 +33,8 @@ NPulseSynapse::NPulseSynapse(void)
   InhibitionCoeff("InhibitionCoeff",this,&NPulseSynapse::SetInhibitionCoeff),
   TypicalPulseDuration("TypicalPulseDuration",this,&NPulseSynapse::SetTypicalPulseDuration),
   UsePulseSignal("UsePulseSignal",this,&NPulseSynapse::SetUsePulseSignal),
-  UsePresynapticInhibition("UsePresynapticInhibition",this,&NPulseSynapse::SetUsePresynapticInhibition)
+  UsePresynapticInhibition("UsePresynapticInhibition",this,&NPulseSynapse::SetUsePresynapticInhibition),
+  UseClippedInhibition("UseClippedInhibition",this)
 {
  VSecretionTC=1;
  VDissociationTC=1;
@@ -179,6 +180,7 @@ bool NPulseSynapse::ADefault(void)
  Resistance=1.0e9;
 
  UsePresynapticInhibition=false;
+ UseClippedInhibition=false;
  UsePulseSignal=true;
 
  PulseCounter=0;
@@ -275,7 +277,7 @@ bool NPulseSynapse::ACalculate2(void)
   if(r > 0.0 && inhibitionCoeffVal > 0.0)
    OutputConstData=4.0*inhibitionCoeffVal/r;
   Output(0,0)=PresynapticInhibitionConductance(
-   OutputConstData, inhibitionCoeffVal, preOutputNewVal, input>0);
+   OutputConstData, inhibitionCoeffVal, preOutputNewVal, input>0, UseClippedInhibition.GetData());
  }
  else
   Output(0,0)=OutputConstData*preOutputNewVal;

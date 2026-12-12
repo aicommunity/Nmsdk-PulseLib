@@ -24,6 +24,13 @@ struct Parameters {
     // per input. 1..Nd run from tip towards soma, Nd+1..Nd+Ns are soma.
     // Negative addresses excite the opposing (positive) ionic mechanism.
     std::vector<int> SynapseSites;
+    // Explicit NeuroMatlab mask overrides, e.g. N05 uses 0.2 on the motor
+    // input. The scalar paper parameter retains its lower bound of 0.5.
+    std::vector<double> MaskInhibitionCoefficients;
+    double DendriteCapacity=0.; // zero inherits MembraneCapacity
+    double capacity(int i) const {
+        return i<Nd && DendriteCapacity>0 ? DendriteCapacity : MembraneCapacity;
+    }
 
     const char *error() const {
         if(Ns<1 || Nd<0 || Nsyn<1 || Ns>65536 || Nd>65536 || Nsyn>65536)
@@ -33,6 +40,14 @@ struct Parameters {
             return "invalid mode, numerical method or substeps";
         if(Mode==2 && (Ns!=1 || Nd!=0)) return "IaF requires Ns=1, Nd=0";
         if(!SynapseSites.empty() && SynapseSites.size()!=size_t(Nsyn)) return "SynapseSites size must equal Nsyn";
+        if(!std::isfinite(DendriteCapacity) || DendriteCapacity<0) return "invalid dendrite capacitance";
+        if(!MaskInhibitionCoefficients.empty()) {
+            if(!UsePresynapticInhibition || MaskInhibitionCoefficients.size()!=size_t(Nsyn)
+               || (Nsyn>1 && SynapseSites.empty()))
+                return "mask coefficients require inhibition and one explicit site per input";
+            for(double k:MaskInhibitionCoefficients)
+                if(!std::isfinite(k) || k<=0) return "invalid mask inhibition coefficient";
+        }
         for(int i:SynapseSites)
             if(!i || i>Ns+Nd || i<-(Ns+Nd)) return "invalid synapse address";
         for(double x:{SecretionTC,DissociationTC,SynapseResistance,PulseAmplitude,MembraneResistance,
@@ -71,7 +86,7 @@ class Neuron {
         for(int i=0;i<m;++i) {
             double r=s[2*n+i];
             if(p.UsePresynapticInhibition) {
-                double k=p.InhibitionCoeff;
+                double k=p.MaskInhibitionCoefficients.empty()?p.InhibitionCoeff:p.MaskInhibitionCoefficients[i];
                 r=std::max(0.,4*k*r*(1-k*r));
             }
             int site=p.SynapseSites.empty()?1:p.SynapseSites[i];
@@ -98,7 +113,7 @@ class Neuron {
             double target=(i>0 && i<=p.Nd)?s[a-1]:0.;
             if(recharge) target-=p.FeedbackCoefficient*p.OutputAmplitude;
             const double b=g[a]*R;
-            f[a]=(target-b*v0-(1+b)*s[a])*(1+b)/(R*p.MembraneCapacity);
+            f[a]=(target-b*v0-(1+b)*s[a])*(1+b)/(R*p.capacity(i));
         }
         f.back()=p.UseGeneratorInertia?(voltage(s)-s.back())/p.GeneratorTimeConstant:0.;
     }

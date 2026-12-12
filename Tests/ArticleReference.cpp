@@ -41,6 +41,25 @@ int main() {
     a.reset(p);
     for(int i=0;i<100;++i)a.step(.00001,&pulse,1);
     check(std::abs(a.conductance(0)*2.e7-4*a.rho()*(1-a.rho()))<1e-12,"inhibition");
+    p.InhibitionCoeff=.2;
+    check(!a.reset(p),"scalar paper range retained");
+    p.InhibitionCoeff=2;p.MaskInhibitionCoefficients={.2,2.};
+    check(!a.reset(p),"mask count mismatch");
+    p.Nsyn=2;p.SynapseSites={1,-1};
+    check(a.reset(p),"N05 distinct mask coefficients");
+    double pair[]={1.,1.};
+    for(int i=0;i<100;++i)a.step(.00001,pair,2);
+    check(std::abs(a.conductance(0)*2.e7-.8*a.rho()*(1-.2*a.rho()))<1e-12 &&
+          a.conductance(1)==0.,"N05 return conductance clipped independently");
+    p.MaskInhibitionCoefficients[0]=0.;
+    check(!a.reset(p),"invalid mask rejected");
+    p=Parameters{};p.Nd=1;p.Mode=1;p.MembraneCapacity=1e-7;
+    a.reset(p);
+    p.DendriteCapacity=1e-9;b.reset(p);
+    for(int i=0;i<100;++i){a.step(.00001,&pulse,1);b.step(.00001,&pulse,1);}
+    check(b.channel(0)>a.channel(0) && b.voltage()>a.voltage(),"N03 separate dendrite capacitance");
+    p.DendriteCapacity=-1.;
+    check(!b.reset(p),"negative dendrite capacitance rejected");
     p=Parameters{};p.Substeps=4;a.reset(p);
     p.Substeps=1;b.reset(p);
     a.step(.0005,&pulse,1);

@@ -66,6 +66,9 @@ public:
     UProperty<double,NArticleNeuron,ptPubParameter> IaFResetPotential{"IaFResetPotential",this,&NArticleNeuron::changed<double>};
     UProperty<double,NArticleNeuron,ptPubParameter> IaFThreshold{"IaFThreshold",this,&NArticleNeuron::changed<double>};
     UProperty<double,NArticleNeuron,ptPubParameter> IaFRestCurrent{"IaFRestCurrent",this,&NArticleNeuron::changed<double>};
+    UProperty<double,NArticleNeuron,ptPubParameter> DendriteCapacity{"DendriteCapacity",this,&NArticleNeuron::changed<double>};
+    UProperty<std::vector<double>,NArticleNeuron,ptPubParameter> MaskInhibitionCoefficients{"MaskInhibitionCoefficients",this,&NArticleNeuron::changed<std::vector<double>>};
+    UProperty<double,NArticleNeuron,ptPubState> DendriteTau{"DendriteTau",this};
     UProperty<std::vector<int>,NArticleNeuron,ptPubParameter> SynapseSites{"SynapseSites",this,&NArticleNeuron::changed<std::vector<int>>};
 
     UProperty<MDMatrix<double>,NArticleNeuron,ptInput | ptPubState> Input{"Input",this};
@@ -124,6 +127,8 @@ public:
         values.IaFResetPotential=IaFResetPotential.GetData();
         values.IaFThreshold=IaFThreshold.GetData();
         values.IaFRestCurrent=IaFRestCurrent.GetData();
+        values.DendriteCapacity=DendriteCapacity.GetData();
+        values.MaskInhibitionCoefficients=MaskInhibitionCoefficients.GetData();
         values.SynapseSites=SynapseSites.GetData();
         return values;
     }
@@ -168,6 +173,8 @@ protected:
         IaFResetPotential=defaults.IaFResetPotential;
         IaFThreshold=defaults.IaFThreshold;
         IaFRestCurrent=defaults.IaFRestCurrent;
+        DendriteCapacity=defaults.DendriteCapacity;
+        MaskInhibitionCoefficients=defaults.MaskInhibitionCoefficients;
         SynapseSites=defaults.SynapseSites;
         return true;
     }
@@ -185,6 +192,7 @@ protected:
         Channels.Assign(1,2*(active.Ns+active.Nd),0.);
         Conductance.Assign(1,2*(active.Ns+active.Nd),0.);
         Transmitter.Assign(1,cell.inputs(),0.);
+        DendriteTau=active.Nd?active.MembraneResistance*active.capacity(0):0.;
         MembraneTau=active.Mode==2?active.IaFTauM:active.MembraneResistance*active.MembraneCapacity;
         ConfigurationValid=true;
         configured=true;
