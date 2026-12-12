@@ -1478,6 +1478,21 @@ UploadClass("NOdeSolver",cont);
 
 #endif
 
+ // The historical 1x4 and 4x4 prototypes set only the scalar length.
+ // Keep them available for projects that inherit their original topology.
+ // Mode 2 reads one dendrite length per soma compartment.
+ auto registerDendrites = [&](const char *name,int soma) {
+  auto cell=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  cell->LTMembraneClassName="";
+  cell->StructureBuildMode=2;
+  cell->NumSomaMembraneParts=soma;
+  cell->NumDendriteMembranePartsVec=std::vector<int>(soma,3);
+  if(cell->Build())
+   UploadClass(name,cell);
+ };
+ registerDendrites("NPNeuron1x4Dendrites",1);
+ registerDendrites("NPNeuron4x4Dendrites",4);
+
  return;
 
  // Создаем самый мелкий нейрон
