@@ -5,6 +5,18 @@
 #include "NPulseMembrane.h"
 
 namespace NMSDK {
+// Keep the ordinary sequential PulseLib update. Only the initial state
+// changes, matching the two zero-valued integrators in the SLX compartment.
+class NPulseChannelZeroStart final : public NPulseChannel {
+public:
+    NPulseChannelZeroStart *New() override { return new NPulseChannelZeroStart; }
+protected:
+    bool AReset() override {
+        if(!NPulseChannel::AReset()) return false;
+        Output(0,0)=0.;
+        return true;
+    }
+};
 // Optional single-chain variant of eq. (6) in Bakhshiev & Demcheva, 2022.
 // A membrane visits its synapses before its channels. The upstream segment
 // also runs first. Cache both values to implement *simultaneous* forward Euler.

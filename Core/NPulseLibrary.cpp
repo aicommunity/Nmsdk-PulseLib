@@ -66,6 +66,10 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  {
  UContainer *cont;
 
+ cont=new NPulseChannelZeroStart;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelZeroStart",cont);
  cont=new NPulseChannelV01;
  cont->SetName("Channel");
  cont->Default();

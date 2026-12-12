@@ -40,6 +40,7 @@ public:
     UProperty<bool,NArticleNeuron,ptPubParameter> UsePresynapticInhibition{"UsePresynapticInhibition",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> UseGeneratorInertia{"UseGeneratorInertia",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> EnableSpikeGeneration{"EnableSpikeGeneration",this,&NArticleNeuron::changed<bool>};
+    UProperty<bool,NArticleNeuron,ptPubParameter> ZeroInitialChannels{"ZeroInitialChannels",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> UseInitialPotential{"UseInitialPotential",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> LocateEvents{"LocateEvents",this,&NArticleNeuron::changed<bool>};
     UProperty<double,NArticleNeuron,ptPubParameter> Gain{"Gain",this,&NArticleNeuron::changed<double>};
@@ -102,6 +103,7 @@ public:
         values.UsePresynapticInhibition=UsePresynapticInhibition.GetData();
         values.UseGeneratorInertia=UseGeneratorInertia.GetData();
         values.EnableSpikeGeneration=EnableSpikeGeneration.GetData();
+        values.ZeroInitialChannels=ZeroInitialChannels.GetData();
         values.UseInitialPotential=UseInitialPotential.GetData();
         values.LocateEvents=LocateEvents.GetData();
         values.Gain=Gain.GetData();
@@ -148,6 +150,7 @@ protected:
         UsePresynapticInhibition=defaults.UsePresynapticInhibition;
         UseGeneratorInertia=defaults.UseGeneratorInertia;
         EnableSpikeGeneration=defaults.EnableSpikeGeneration;
+        ZeroInitialChannels=defaults.ZeroInitialChannels;
         UseInitialPotential=defaults.UseInitialPotential;
         LocateEvents=defaults.LocateEvents;
         Gain=defaults.Gain;

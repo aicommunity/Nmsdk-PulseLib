@@ -12,6 +12,7 @@ struct Parameters {
     int Ns=1, Nd=0, Nsyn=1, Mode=0, ModelVariant=0, IntegrationMethod=0, Substeps=1;
     bool UseAveragePotential=true, UsePresynapticInhibition=false, UseGeneratorInertia=false;
     bool EnableSpikeGeneration=true, UseInitialPotential=false, LocateEvents=true;
+    bool ZeroInitialChannels=false;
     double Gain=1., SecretionTC=.001, DissociationTC=.005, SynapseResistance=2e7;
     double SynapseEMF=-.07, SynapseWeight=1., InhibitionCoeff=1., PulseAmplitude=1.;
     double MembraneResistance=1e7, FeedbackResistance=1e7, MembraneCapacity=1e-9;
@@ -40,6 +41,8 @@ struct Parameters {
             return "invalid mode, numerical method or substeps";
         if(ModelVariant==2 && (Nd!=4 || Ns>2 || Mode>1))
             return "N01 v0.1 requires four dendritic sections, one or two soma sections and mode 0 or 1";
+        if(ZeroInitialChannels && (Mode==2 || UseInitialPotential))
+            return "zero channel initialization requires a segmented cell without an explicit initial potential";
         if(Mode==2 && (Ns!=1 || Nd!=0)) return "IaF requires Ns=1, Nd=0";
         if(!SynapseSites.empty() && SynapseSites.size()!=size_t(Nsyn)) return "SynapseSites size must equal Nsyn";
         if(!std::isfinite(DendriteCapacity) || DendriteCapacity<0) return "invalid dendrite capacitance";
@@ -156,8 +159,8 @@ public:
         if(p.Mode!=2 && p.PositiveRestPotential==.93 && p.NegativeRestPotential==-1.) rest=-.07;
         double init=p.UseInitialPotential?p.InitialPotential:
             p.Mode==2?p.IaFResetPotential:p.Mode==3?p.ThresholdOff:rest;
-        if(p.ModelVariant==2) {
-            // The MDL initializes each integrator, not just their sum, at zero.
+        if(p.ModelVariant==2 || p.ZeroInitialChannels) {
+            // NeuroMatlab initializes each ionic integrator at zero.
             for(int i=0;i<n;++i) {
                 y[i]=-p.NegativeRestPotential;
                 y[n+i]=-p.PositiveRestPotential;

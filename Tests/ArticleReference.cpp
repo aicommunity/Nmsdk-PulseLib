@@ -80,6 +80,19 @@ int main() {
         spikes+=a.eventCount;
     }
     check(spikes>0 && !a.level(),"relay feedback and recovery");
+    p=Parameters{};p.Nd=3;p.ZeroInitialChannels=true;
+    check(a.reset(p) && std::abs(a.voltage())<1.e-14 && !a.channel(0) && !a.channel(7),
+          "zero initial ion contributions in dendrite and soma");
+    spikes=0;
+    for(int i=0;i<16000;++i) {
+        if(!a.step(1./32000,&zero,1)) throw std::runtime_error("initial response");
+        spikes+=a.eventCount;
+    }
+    check(spikes==5 && std::abs(a.voltage()+.07)<1.e-10,"SLX spontaneous startup and relaxation");
+    p.UseInitialPotential=true;
+    check(!a.reset(p),"reject conflicting initial conditions");
+    p=Parameters{};p.Mode=2;p.ZeroInitialChannels=true;
+    check(!a.reset(p),"IaF does not have two ionic states");
     p=Parameters{};p.ModelVariant=2;
     check(!a.reset(p),"N01 rejects a linear dendrite");
     p.Nd=4;p.PositiveRestPotential=100.;p.NegativeRestPotential=-100.;
