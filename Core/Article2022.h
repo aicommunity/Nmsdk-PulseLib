@@ -42,9 +42,13 @@ struct Parameters {
     const char *error() const {
         if(Ns<1 || Nd<0 || Nsyn<1 || Ns>65536 || Nd>65536 || Nsyn>65536)
             return "invalid Ns, Nd or Nsyn";
-        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>3 ||
+        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>5 ||
            IntegrationMethod<0 || IntegrationMethod>1 || Substeps<1 || Substeps>65536)
             return "invalid mode, numerical method or substeps";
+        if(ModelVariant==5 && (Ns!=1 || Nd>1 || Mode>1 || !ZeroInitialChannels))
+            return "N02 electric coupling requires one soma, zero or one dendrite and zero ionic integrators";
+        if(ModelVariant==4 && (Ns!=1 || Nd!=2 || Mode>1 || !ZeroInitialChannels))
+            return "N02 multistate membrane requires two coupled sections, one soma and zero ionic integrators";
         if(ModelVariant==3 && (Nd!=4 || Ns!=1 || Mode>1))
             return "N02 branching cell requires four dendritic sections, one soma and mode 0 or 1";
         if(ModelVariant==2 && (Nd!=4 || Ns>2 || Mode>1))
@@ -89,7 +93,8 @@ class Neuron {
     int n=0, m=0;
     State y,work,k1,k2,k3,k4,next,g;
     bool firing=false;
-    double rest=0;
+    double rest=0.;
+    double electric[2]={0.,0.};
     double voltage(const State &s) const {
         if(p.Mode==2) return rest+s[0];
         double sum=0;
@@ -141,6 +146,15 @@ class Neuron {
                 if(i==1) target=0.;
                 if(i==2) target=.5*(s[a-1]+s[a-2]);
             }
+            if(p.ModelVariant==4) {
+                // N02 Multistate Membrane. A receives the opposite channel
+                // of B. B receives the like channel of A. Both also receive
+                // their own constant source. Soma receives the pair mean.
+                if(i==0) target=s[(1-j)*n+1]+(j?p.NegativeRestPotential:p.PositiveRestPotential);
+                if(i==1) target=s[j*n]+v0;
+                if(i==2) target=.5*(s[j*n]+s[j*n+1]);
+            }
+            if(p.ModelVariant==5 && i==0) target=.5*(electric[j]-v0);
             if(j==0 && i>p.Nd) target=p.AdditionalSomaNegativeOffset;
             if(recharge) target-=p.FeedbackCoefficient*p.OutputAmplitude;
             const double b=g[a]*R;
@@ -202,7 +216,10 @@ public:
         return y[i]+(i<n?p.NegativeRestPotential:p.PositiveRestPotential);
     }
     double conductance(int i) const {return g[i];}
-    bool step(double dt,const double *input,int width) {
+    bool step(double dt,const double *input,int width,double negative=0.,double positive=0.) {
+        if(!std::isfinite(negative) || !std::isfinite(positive)) return false;
+        if(p.ModelVariant!=5 && (negative!=0. || positive!=0.)) return false;
+        electric[0]=negative;electric[1]=positive;
         if(m==0 || !input || width!=m || !std::isfinite(dt) || dt<=0) return false;
         for(int i=0;i<m;++i)if(!std::isfinite(input[i]) || input[i]<0 || input[i]>p.PulseAmplitude) return false;
         first=-1;eventCount=0;

@@ -23,6 +23,8 @@ class NArticleNeuron final : public UNet {
         ConfigurationValid=false;
         Output.Assign(1,3,0.);
         Output(0,2)=-1;
+        NegativeOutput.Assign(1,1,0.);
+        PositiveOutput.Assign(1,1,0.);
         Signal.Assign(1,1,0.);
         GeneratorTrace.Assign(1,1,0.);
         LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": "+reason);
@@ -80,8 +82,14 @@ public:
     // Separate return path for a pair of connected cells. The signed site
     // of the second input is still defined by the editable SynapseSites.
     UProperty<MDMatrix<double>,NArticleNeuron,ptInput | ptPubState> ReturnInput{"ReturnInput",this};
+    // Electric synapses exchange the two ionic contributions of the
+    // distal membrane, independently of chemical transmitter release.
+    UProperty<MDMatrix<double>,NArticleNeuron,ptInput | ptPubState> NegativeInput{"NegativeInput",this};
+    UProperty<MDMatrix<double>,NArticleNeuron,ptInput | ptPubState> PositiveInput{"PositiveInput",this};
     // Legacy output columns: end potential, event flag, first event offset (-1 if none).
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Output{"Output",this};
+    UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> NegativeOutput{"NegativeOutput",this};
+    UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> PositiveOutput{"PositiveOutput",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Signal{"Signal",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Channels{"Channels",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Transmitter{"Transmitter",this};
@@ -200,8 +208,12 @@ protected:
     bool initialize() {
         active=parameters();
         if(const char *error=active.error()) return fail(error);
+        if(active.ModelVariant!=5 && (NegativeInput.IsConnected() || PositiveInput.IsConnected()))
+            return fail("electric inputs require ModelVariant=5");
         if(!cell.reset(active)) return fail("reset failed");
         Output.Assign(1,3,0.);
+        NegativeOutput.Assign(1,1,0.);
+        PositiveOutput.Assign(1,1,0.);
         Signal.Assign(1,1,0.);
         GeneratorTrace.Assign(1,1,0.);
         Channels.Assign(1,2*(active.Ns+active.Nd),0.);
@@ -218,6 +230,10 @@ protected:
         Output(0,0)=cell.voltage();
         Output(0,1)=cell.first>=0 ? 1. : 0.;
         Output(0,2)=cell.first;
+        if(active.Mode!=2) {
+            NegativeOutput(0,0)=cell.channel(0);
+            PositiveOutput(0,0)=cell.channel(active.Ns+active.Nd);
+        }
         Signal(0,0)=cell.level();
         EventCount=cell.eventCount;
         GeneratorPotential=cell.generator();
@@ -242,7 +258,12 @@ protected:
             samples=pair;
         } else if(Input->GetCols()!=cell.inputs())
             return fail("Input width must equal 1 or the explicit SynapseSites count");
-        if(TimeStep<=0 || !cell.step(1./TimeStep,samples,cell.inputs()))
+        if((NegativeInput.IsConnected() && NegativeInput->GetSize()!=1)
+           || (PositiveInput.IsConnected() && PositiveInput->GetSize()!=1))
+            return fail("expected scalar electric inputs");
+        const double negative=NegativeInput.IsConnected()?(*NegativeInput)(0,0):0.;
+        const double positive=PositiveInput.IsConnected()?(*PositiveInput)(0,0):0.;
+        if(TimeStep<=0 || !cell.step(1./TimeStep,samples,cell.inputs(),negative,positive))
             return fail("invalid input, step size or unstable integration");
         publish();
         return true;

@@ -154,4 +154,25 @@ int main() {
     check(autonomous()==4,"N02 slow pacemaker");
     p.SomaResistance=0.;p.Ns=4;p.FeedbackCoefficient=.9;p.AdditionalSomaNegativeOffset=-.01;
     check(autonomous()==16,"N02 four soma sections with independent sources");
+    p=Parameters{};p.ModelVariant=4;p.Mode=1;p.Nd=2;
+    check(!a.reset(p),"N02 multistate requires zero integrator initialization");
+    p.ZeroInitialChannels=true;p.PositiveRestPotential=1.;
+    check(a.reset(p),"N02 multistate initialization");
+    // Without synaptic input the positive components solve A'=1-B-A,
+    // B'=1+A-B in units of RC. Both negative components have opposite sign.
+    for(int i=0;i<1000;++i)
+        if(!a.step(.00001,&zero,1)) throw std::runtime_error("multistate integration");
+    check(std::abs(a.channel(3)-std::exp(-1.)*std::sin(1.))<1e-12 &&
+          std::abs(a.channel(4)-(1.-std::exp(-1.)*std::cos(1.)))<1e-12 &&
+          std::abs(a.voltage())<1.e-12,"N02 coupled ionic channels at t=RC");
+    p.ModelVariant=5;
+    check(!a.reset(p),"N02 electric coupling rejects extra compartments");
+    p.Nd=0;
+    check(a.reset(p) && b.reset(p),"N02 electric initialization");
+    for(int i=0;i<1000;++i)
+        if(!a.step(.00001,&zero,1,0.,1.) || !b.step(.00001,&zero,1))
+            throw std::runtime_error("electric integration");
+    check(std::abs(a.voltage()-.5*(1.-std::exp(-1.)))<1.e-12 &&
+          std::abs(b.voltage())<1e-12,"N02 electric drive and zero input at t=RC");
+    check(!a.step(.00001,&zero,1,NAN,0.),"reject nonfinite electric drive");
 }
