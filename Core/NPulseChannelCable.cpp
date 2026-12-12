@@ -19,6 +19,8 @@ See file license.txt for more information
 #include "NPulseChannelCable.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseMembrane.h"
 #include <math.h>
+#include <cmath>
+#include <limits>
 #define _USE_MATH_DEFINES
 
 namespace NMSDK {
@@ -202,6 +204,7 @@ bool NPulseChannelCable::ADefault(void)
 // в случае успешной сборки
 bool NPulseChannelCable::ABuild(void)
 {
+ t_points_number = x_points_number = -1;
  if(!NPulseChannelClassic::ABuild())
   return false;
 
@@ -229,8 +232,21 @@ bool NPulseChannelCable::ABuild(void)
   dt = (dx*dx)/(4*lambdaSq/tau_m);
 
  //Создание сетки
-   t_points_number = int(ModelMaxTime/dt); //t
-   x_points_number = int(ModelMaxLength/dx); //x
+   const double timePoints = ModelMaxTime.GetData()/dt.GetData();
+   const double spacePoints = ModelMaxLength.GetData()/dx.GetData();
+   // MDMatrix uses signed int dimensions and an amortized allocation.
+   const double maxElements = std::numeric_limits<int>::max()/RDK_MMATRIX_RESIZE_AMORTIZED_CONSTANT;
+   if(!(dt.GetData()>0 && std::isfinite(dt.GetData()) &&
+        timePoints>=0 && spacePoints>=1 &&
+        (timePoints+1)*(spacePoints+1)<maxElements &&
+        (timePoints+1+RDK_MMATRIX_RESIZE_ROW_LINEAR_CONSTANT)*(spacePoints+1)<
+            std::numeric_limits<int>::max()))
+   {
+    LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": invalid or unrepresentable cable grid");
+    return false;
+   }
+   t_points_number = static_cast<int>(timePoints);
+   x_points_number = static_cast<int>(spacePoints);
 
    x.Resize(1, x_points_number);
    t.Resize(1, t_points_number);
@@ -251,8 +267,11 @@ bool NPulseChannelCable::ABuild(void)
 // Сброс процесса счета без потери настроек
 bool NPulseChannelCable::AReset(void)
 {
- if(!NPulseChannelClassic::ABuild())
+ if(!NPulseChannelClassic::ABuild() || t_points_number<0 || x_points_number<1)
+ {
+  Output.Assign(1,1,EL.GetData());
   return false;
+ }
 
  SumChannelInput->Assign(1,1,EL); // TODO: костыль
 
@@ -283,6 +302,9 @@ void NPulseChannelCable::FormingInput()
 // Выполняет расчет этого объекта
 bool NPulseChannelCable::ACalculate2(void)
 {
+    if(t_points_number<0 || x_points_number<1 ||
+       Vm->GetRows()!=t_points_number+1 || Vm->GetCols()!=x_points_number+1)
+        return false;
     FormingInput();
 
     //setting the input
