@@ -28,7 +28,7 @@ struct PreparedNativePhysicalModelData {
 // alone must never satisfy a completed-training/calibration proof validator.
 QJsonObject ExportNativePhysicalModelData(const QJsonObject& source,
     RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,
-    const std::string& implementationId);
+    const std::string& implementationId,NativeRecognitionProofResolver* resolver=nullptr);
 // DATA4: capture the actual closed owner BEFORE history export/replay. The
 // signed capture_record identifies this physical snapshot, never a fictitious
 // completed/stopped full package. References and C0 are DATA only; no service,

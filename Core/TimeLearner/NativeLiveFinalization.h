@@ -127,7 +127,7 @@ public:
                     owner.GetStorage(),owner.GetEnvironment(),spec.implementationId);
                 // Conversion is a private preview. Revalidate the live source
                 // before import; neither preview nor this dispatcher calculates children.
-                const auto result=owner.ImportNativeFinalizationState(converted,spec.implementationId,*boundary);
+                const auto result=owner.ImportNativeFinalizationState(converted,spec.implementationId,*boundary,spec.postTune.calibration.proofResolver.get());
                 edited=result.modelMayHaveChanged || result.status==NativeModelBuildStatus::Adopted;
                 Require(result.status==NativeModelBuildStatus::Adopted,result.reason.c_str());
                 owner.Build();owner.Init();

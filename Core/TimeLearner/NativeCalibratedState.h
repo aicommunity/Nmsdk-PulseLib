@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeThresholdCandidate.h"
 #include "NativeCalibrationAssessment.h"
+#include "NativeRecognitionProofResolver.h"
 
 namespace NMSDK::TimeLearner {
 struct NativeCalibrationMatrix {
@@ -10,7 +11,9 @@ struct NativeCalibrationMatrix {
 // Shared production encoding used by the proof and transaction report.
 QJsonObject EncodeNativeCalibrationRequest(const NativeRecognitionTrialRequest& request);
 NativeRecognitionTrialRequest DecodeNativeCalibrationRequest(const QJsonObject& request);
-QJsonObject EncodeNativeCalibrationMatrix(const NativeCalibrationMatrix& matrix);
+QJsonObject EncodeNativeCalibrationMatrix(const NativeCalibrationMatrix& matrix,NativeRecognitionProofStore* store=nullptr);
+NativeCalibrationMatrix DecodeNativeCalibrationMatrix(const QJsonObject& matrix,
+    NativeRecognitionProofResolver* resolver=nullptr);
 struct NativeThresholdConfirmationSpec {
     std::string protocol="historical_same_matrix";
     std::string dataPartitionId,attemptId,clockId;
@@ -27,7 +30,8 @@ NativeThresholdConfirmationSpec DecodeNativeThresholdConfirmationSpec(const QJso
 QJsonObject CreateNativeCalibratedState(const QJsonObject& candidate,
     const NativeThresholdConfirmationSpec& specification,const NativeCalibrationMatrix& search,
     const NativeCalibrationMatrix& confirmation,RDK::UEPtr<RDK::UStorage> storage,
-    RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId);
+    RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId,NativeRecognitionProofStore* store=nullptr);
 std::unique_ptr<PreparedNativeRecognitionState> PrepareNativeCalibratedState(const QJsonObject& package,
-    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId);
+    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId,
+    NativeRecognitionProofResolver* resolver=nullptr);
 }

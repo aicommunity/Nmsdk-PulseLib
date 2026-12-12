@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <rdk.h>
 #include <memory>
+#include <functional>
 #include "ModelBoundary.h"
 
 namespace NmsdkTools {
@@ -9,6 +10,10 @@ namespace NmsdkTools {
 // Streams canonical bytes into SHA256 without retaining a document-sized
 // canonical byte buffer. Encoding and existing archive/model hashes are unchanged.
 RDK_LIB_TYPE QString CanonicalModelDataSha256(const QJsonValue& data);
+// Replace one explicit empty top-level array with exactly count streamed
+// elements. Produces the same canonical hash as the materialized document.
+RDK_LIB_TYPE QString CanonicalModelDataArraySha256(const QJsonObject& data,const QString& key,
+    std::size_t count,const std::function<QJsonValue()>& next);
 // Read-only semantic identity of a complete, ready graph. Version 1 is closed;
 // version 2 records explicitly declared external matrix-double stimulus ports.
 // Dynamic state, names/IDs of the root and presentation/diagnostic settings are

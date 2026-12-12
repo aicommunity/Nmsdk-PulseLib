@@ -13,10 +13,11 @@ namespace NMSDK::TimeLearner {
 // There is deliberately no automatic rollback in this object's destructor.
 template<class Owner> class NativeRecognitionTransactionScope {
 public:
-    NativeRecognitionTransactionScope(Owner& owner,std::string implementation,std::string diagnosticPrefix)
+    NativeRecognitionTransactionScope(Owner& owner,std::string implementation,std::string diagnosticPrefix,
+        std::shared_ptr<NativeRecognitionProofResolver> resolver={})
         :owner(owner),implementation(std::move(implementation)),prefix(std::move(diagnosticPrefix)),
          lifecycle(owner.ObserveLifecycle()),recognitionContext(owner.ObserveNativeRecognitionContext()),
-         storage(owner.GetStorage().Get()),environment(owner.GetEnvironment().Get()),frequency(owner.GetTimeStep())
+         storage(owner.GetStorage().Get()),environment(owner.GetEnvironment().Get()),frequency(owner.GetTimeStep()),resolver(std::move(resolver))
     {
         Require(environment!=nullptr,"context_changed");lastClock=environment->GetTime().GetDoubleTime();
     }
@@ -46,7 +47,14 @@ public:
     void Install(const QJsonObject& package,QJsonObject& expected)
     {
         CheckPackage(expected);
-        const auto result=owner.ReplaceNativeRecognitionState(package,implementation);
+        const auto result=[&] {
+            if constexpr(requires {owner.ReplaceNativeRecognitionState(package,implementation,resolver.get());})
+                return owner.ReplaceNativeRecognitionState(package,implementation,resolver.get());
+            else {
+                Require(!resolver,"owner_does_not_support_proof_resolver");
+                return owner.ReplaceNativeRecognitionState(package,implementation);
+            }
+        }();
         Require(result.status==NativeModelBuildStatus::Adopted,"native_import_failed");
         // bool returns are not error channels. Read back the whole package.
         owner.Build();owner.Init();owner.Reset();lifecycle=owner.ObserveLifecycle();
@@ -70,6 +78,7 @@ private:
     std::weak_ptr<const void> recognitionContext;
     RDK::UStorage* storage=nullptr;RDK::UEnvironment* environment=nullptr;
     unsigned frequency=0;double lastClock=0.;
+    std::shared_ptr<NativeRecognitionProofResolver> resolver;
     void Require(bool value,const char* why) const
     {if(!value)throw std::logic_error(prefix+"_"+why);}
 };

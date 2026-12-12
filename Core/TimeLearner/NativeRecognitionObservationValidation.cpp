@@ -73,19 +73,23 @@ void ValidateNativeRecognitionObservation(const NativeRecognitionTrialRequest& q
         Detail::Finite(o.frequencyHz) && o.frequencyHz>0. && o.end>o.begin &&
         EqualTime(o.end,o.begin+q.duration) && EqualTime(o.closedAt,o.end) &&
         Detail::ResolvableTimeInterval(o.begin,o.end,1./o.frequencyHz),"invalid_calibration_observation_clock");
-    Require(o.samples.size()>=2 && o.samples.size()<=q.maximumSamples,"invalid_calibration_observation_sample_count");
+    const auto sampleCount=o.request.recording?o.recordedSampleCount:o.samples.size();
+    Require(sampleCount>=2 && sampleCount<=q.maximumSamples,"invalid_calibration_observation_sample_count");
     const double ticks=q.duration*o.frequencyHz;
     Require(Detail::Finite(ticks) && ticks>=1. && EqualTime(ticks,std::round(ticks)) &&
-        double(o.samples.size()-1)==std::round(ticks),"incomplete_calibration_observation_grid");
+        double(sampleCount-1)==std::round(ticks),"incomplete_calibration_observation_grid");
     if(q.recordThresholdPotential)Require(!o.thresholdPotentialPath.empty() && !o.thresholdPotentialClass.empty(),
         "missing_calibration_threshold_potential_source");
-    const auto channels=o.samples.front().somaPotentials.size();
-    Require(channels>0,"missing_calibration_soma_channels");
+    NativeRecognitionSampleCursor cursor(o);
+    std::size_t channels=0;double firstTime=0.,lastTime=0.;
     std::optional<double> stimulusWatermark,spikeWatermark,previous;
     std::vector<double> stimuli,spikes;
-    for(std::size_t i=0;i<o.samples.size();++i)
+    for(std::size_t i=0;i<sampleCount;++i)
     {
-        const auto& sample=o.samples[i];
+        const auto* next=cursor.Next();Require(bool(next),"recorded_recognition_samples_truncated");
+        const auto& sample=*next;
+        if(i==0){channels=sample.somaPotentials.size();firstTime=sample.time;Require(channels>0,"missing_calibration_soma_channels");}
+        lastTime=sample.time;
         Require(Detail::Finite(sample.time) && EqualTime(sample.time,o.begin+double(i)/o.frequencyHz) &&
             (!previous || (sample.time>*previous && !Detail::IntervalAfter(sample.time,*previous,1./o.frequencyHz))),
             "invalid_calibration_observation_sample_grid");
@@ -97,7 +101,8 @@ void ValidateNativeRecognitionObservation(const NativeRecognitionTrialRequest& q
         History(sample.stimulusHistory,sample.time,o.begin,stimulusWatermark,stimuli);
         History(sample.spikeHistory,sample.time,o.begin,spikeWatermark,spikes);
     }
-    Require(EqualTime(o.samples.front().time,o.begin) && EqualTime(o.samples.back().time,o.end),
+    Require(!cursor.Next(),"recorded_recognition_extra_samples");
+    Require(EqualTime(firstTime,o.begin) && EqualTime(lastTime,o.end),
         "incomplete_calibration_observation_window");
     Require(stimuli==o.stimulusTimes && spikes==o.spikeTimes,"calibration_observation_events_disagree_with_frames");
     Require(stimuli.size()==std::size_t(q.pattern.GetRows()),"calibration_observation_stimulus_count_mismatch");
@@ -121,12 +126,21 @@ NativeRecognitionTrialObservation DecodeNativeRecognitionObservation(const QJson
     o.closedAt=Number(object["closed_at"]);o.frequencyHz=Number(object["frequency_hz"]);
     o.armed=Flag(object["armed"]);o.complete=Flag(object["complete"]);o.valid=Flag(object["valid"]);
     o.stimulusTimes=Numbers(object["stimulus_times"]);o.spikeTimes=Numbers(object["spike_times"]);
-    Require(object["samples"].isArray(),"invalid_native_observation_json_samples");
-    const auto frames=object["samples"].toArray();
-    Require(frames.size()>=2 && std::size_t(frames.size())<=expected.maximumSamples,
-        "invalid_calibration_observation_sample_count");
-    o.samples.reserve(std::size_t(frames.size()));
-    for(const auto& value:frames)
+    const bool recorded=object["schema_version"]==QJsonValue(3);
+    if(recorded) {
+        Require(bool(expected.recording) && object["samples_ref"]==QJsonValue(expected.recording->reference),
+                "recorded_recognition_requires_bound_reader");
+        const auto count=Number(object["sample_count"]);
+        Require(count>=2 && count<=double(expected.maximumSamples) && std::floor(count)==count,"invalid_recorded_recognition_sample_count");
+        o.recordedSampleCount=std::size_t(count);
+    } else o.request.recording.reset();
+    if(!recorded) {
+     Require(object["samples"].isArray(),"invalid_native_observation_json_samples");
+     const auto frames=object["samples"].toArray();
+     Require(frames.size()>=2 && std::size_t(frames.size())<=expected.maximumSamples,
+         "invalid_calibration_observation_sample_count");
+     o.samples.reserve(std::size_t(frames.size()));
+     for(const auto& value:frames)
     {
         Require(value.isObject(),"invalid_native_observation_json_frame");const auto frame=value.toObject();
         NativeRecognitionTrialSample sample;sample.time=Number(frame["time"]);
@@ -135,6 +149,7 @@ NativeRecognitionTrialObservation DecodeNativeRecognitionObservation(const QJson
         sample.spikeHistory=Numbers(frame["spike_history"]);
         if(expected.recordThresholdPotential)sample.thresholdPotential=Number(frame["lt_potential"]);
         o.samples.push_back(std::move(sample));
+     }
     }
     if(expected.recordThresholdPotential)
     {

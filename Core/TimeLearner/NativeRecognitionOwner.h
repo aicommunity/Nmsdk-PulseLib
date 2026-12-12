@@ -132,12 +132,12 @@ template<class Owner> NativeModelBuildResult InstallNativeRecognitionState(Owner
     const std::string& implementation,bool& owned,std::optional<NativeModelSpec>& declaration,
     std::optional<ConfiguredNativeTraining>& configured,std::string& configuredText,
     NativeProbeExecutor& probe,NativeTrainingService& service,std::string& failure,std::unique_ptr<NativeRecognitionHold>& hold,
-    const QJsonObject& finalizationBoundary={},bool diagnostic=false)
+    const QJsonObject& finalizationBoundary={},bool diagnostic=false,NativeRecognitionProofResolver* resolver=nullptr)
 {
     return InstallNativeFrozenState(owner,branch,package,owned,declaration,configured,configuredText,
         probe,service,failure,hold,[&] {
             return diagnostic?PrepareNativeDiagnosticRecognitionState(package,owner.GetStorage(),owner.GetEnvironment(),implementation):
-                PrepareNativeRecognitionState(package,owner.GetStorage(),owner.GetEnvironment(),implementation);
+                PrepareNativeRecognitionState(package,owner.GetStorage(),owner.GetEnvironment(),implementation,resolver);
         },finalizationBoundary,diagnostic);
 }
 

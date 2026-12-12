@@ -67,13 +67,14 @@ NativeThresholdProposal ProposeNativeThreshold(const std::vector<NativeRecogniti
         Require(o.modelBefore==revision && o.thresholdPotentialPath==path && o.thresholdPotentialClass==zoneClass,
             "calibration_characterization_model_or_source_changed");
         Require(Detail::Finite(o.begin) && Detail::Finite(o.end) && o.end>o.begin && Detail::Finite(o.frequencyHz) && o.frequencyHz>0. &&
-            EqualTime(o.end,o.begin+q.duration) && EqualTime(o.closedAt,o.end) && !o.samples.empty() &&
-            EqualTime(o.samples.front().time,o.begin) && EqualTime(o.samples.back().time,o.end) &&
+            EqualTime(o.end,o.begin+q.duration) && EqualTime(o.closedAt,o.end) &&
             !o.stimulusTimes.empty(),"incomplete_calibration_characterization_window");
         const auto [begin,end]=CalibrationResponseBounds(window,o.begin,o.end,o.stimulusTimes.front(),o.stimulusTimes.back());
         std::optional<double> inside,outside,full;std::optional<double> previous;
-        for(const auto& sample:o.samples)
+        NativeRecognitionSampleCursor cursor(o);
+        while(const auto* next=cursor.Next())
         {
+            const auto& sample=*next;
             Require(Detail::Finite(sample.time) && Detail::Finite(sample.thresholdPotential) &&
                 !Detail::After(o.begin,sample.time) && !Detail::After(sample.time,o.end) &&
                 (!previous || (sample.time>*previous && !Detail::IntervalAfter(sample.time,*previous,1./o.frequencyHz))),
@@ -93,7 +94,7 @@ NativeThresholdProposal ProposeNativeThreshold(const std::vector<NativeRecogniti
             {"label",Text(q.label)},{"pattern_hash",Text(q.patternHash)},{"begin",o.begin},{"end",o.end},
             {"response_begin",begin},{"response_end",end},{"maximum_inside",Optional(inside)},
             {"maximum_outside",Optional(outside)},{"maximum_full",Optional(full)},
-            {"observation_sha256",NmsdkTools::CanonicalModelDataSha256(NativeRecognitionTrialJson(o))}});
+            {"observation_sha256",NativeRecognitionTrialSha256(o)}});
     }
     Require(seen.size()==wanted.size() && targetMinimum && foilMaximum,"incomplete_calibration_characterization_set");
     const double lower=std::max({minimumThreshold,*foilMaximum,

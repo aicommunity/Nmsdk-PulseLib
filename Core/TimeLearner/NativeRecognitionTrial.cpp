@@ -40,8 +40,6 @@ void Events(const MDMatrix<double>& history,double time,double begin,
     }
     if(previous && (!watermark || *previous>*watermark))watermark=previous;
 }
-QJsonArray Numbers(const std::vector<double>& values)
-{ QJsonArray a;for(double v:values)a.append(v);return a; }
 }
 
 void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request)
@@ -55,6 +53,9 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
         double(request.maximumSamples)<=9007199254740991.,
         "invalid_recognition_trial_budget");
     Require(request.pattern.GetCols()==1 && request.pattern.GetRows()>0,"invalid_recognition_pattern_shape");
+    Require(!request.recording || ((request.recording->onSample || request.recording->onSampleHistoryView) && request.recording->onObservation &&
+            request.recording->openSamples && (request.recording->onPrepared ||
+            !request.recording->reference.isEmpty())),"incomplete_recognition_recording_adapter");
     QJsonArray values;
     for(int i=0;i<request.pattern.GetRows();++i)
     {
@@ -186,6 +187,8 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
         Require(b.somas.size()==(b.branch?1u:std::size_t(b.inputCount)),"missing_recognition_somas");
         Require(revision(true)==current->modelBefore,"recognition_prepare_changed_model");
         current->armed=true;queued=false;running=true;Check(b);
+        if(current->request.recording && current->request.recording->onPrepared)
+            current->request.recording->onPrepared(current->modelBefore);
     }
     catch(const std::exception& e){Finish(e.what(),false);}
     catch(...){Finish("recognition_preparation_exception",false);}
@@ -201,7 +204,7 @@ void NativeRecognitionTrialExecutor::AfterChildren(const NativeProbeBindings& b,
             !Detail::IntervalAfter(time,*lastSample,1./current->frequencyHz))),"recognition_sample_gap");
         Require(lastSample || (!Detail::After(time,current->begin) && !Detail::After(current->begin,time)),
             "recognition_missing_first_sample");
-        Require(current->samples.size()<current->request.maximumSamples,"recognition_sample_budget_exhausted");
+        Require(current->recordedSampleCount<current->request.maximumSamples,"recognition_sample_budget_exhausted");
         NativeRecognitionTrialSample sample;sample.time=time;
         Require(source->Output.GetRows()==1 && source->Output.GetCols()==1 &&
             Detail::Finite(source->Output(0,0)),"invalid_recognition_stimulus_sample");
@@ -212,7 +215,9 @@ void NativeRecognitionTrialExecutor::AfterChildren(const NativeProbeBindings& b,
                 Detail::Finite(soma->SumPotential(0,0)),"invalid_recognition_soma_sample");
             sample.somaPotentials.push_back(soma->SumPotential(0,0));
         }
-        auto stimuli=current->stimulusTimes,spikes=current->spikeTimes;
+        // Validate this tick's deltas without copying all previously accepted
+        // events. Commit them only after the actual sample passes its checks.
+        std::vector<double> stimuli,spikes;
         auto stimulusWatermark=lastStimulus,spikeWatermark=lastSpike;
         Events(source->OutputPulseTimes.GetData(),time,current->begin,stimulusWatermark,stimuli);
         Events(zone->OutputPulseTimes.GetData(),time,current->begin,spikeWatermark,spikes);
@@ -224,11 +229,23 @@ void NativeRecognitionTrialExecutor::AfterChildren(const NativeProbeBindings& b,
             sample.thresholdPotential=zone->Potential.GetData();
             Require(Detail::Finite(sample.thresholdPotential),"nonfinite_recognition_threshold_potential");
         }
-        for(int i=0;i<source->OutputPulseTimes.GetCols();++i)sample.stimulusHistory.push_back(source->OutputPulseTimes(0,i));
-        for(int i=0;i<zone->OutputPulseTimes.GetCols();++i)sample.spikeHistory.push_back(zone->OutputPulseTimes(0,i));
-        current->stimulusTimes=std::move(stimuli);current->spikeTimes=std::move(spikes);
+        const bool borrowed=current->request.recording && current->request.recording->onSampleHistoryView;
+        if(!borrowed) {
+            for(int i=0;i<source->OutputPulseTimes.GetCols();++i)sample.stimulusHistory.push_back(source->OutputPulseTimes(0,i));
+            for(int i=0;i<zone->OutputPulseTimes.GetCols();++i)sample.spikeHistory.push_back(zone->OutputPulseTimes(0,i));
+        }
+        current->stimulusTimes.insert(current->stimulusTimes.end(),stimuli.begin(),stimuli.end());
+        current->spikeTimes.insert(current->spikeTimes.end(),spikes.begin(),spikes.end());
         lastStimulus=stimulusWatermark;lastSpike=spikeWatermark;
-        current->samples.push_back(std::move(sample));lastSample=time;current->closedAt=time;
+        if(current->request.recording) {
+            Require((bool(current->request.recording->onSample) || bool(current->request.recording->onSampleHistoryView)) && bool(current->request.recording->onObservation) &&
+                    bool(current->request.recording->openSamples),"incomplete_recognition_recording_adapter");
+            if(borrowed)current->request.recording->onSampleHistoryView(sample,
+                {std::size_t(source->OutputPulseTimes.GetCols()),[&](std::size_t i){return source->OutputPulseTimes(0,int(i));}},
+                {std::size_t(zone->OutputPulseTimes.GetCols()),[&](std::size_t i){return zone->OutputPulseTimes(0,int(i));}});
+            else current->request.recording->onSample(sample);
+        } else current->samples.push_back(std::move(sample));
+        ++current->recordedSampleCount;lastSample=time;current->closedAt=time;
         if(!Detail::After(current->end,time))
         {
             Require(!Detail::After(time,current->end),"recognition_window_overshoot");
@@ -272,6 +289,11 @@ void NativeRecognitionTrialExecutor::Finish(const std::string& reason,bool compl
     catch(const std::exception& e){current->valid=false;current->reason+=";"+std::string(e.what());}
     catch(...){current->valid=false;current->reason+=";recognition_revision_exception";}
     if(current->modelAfter!=current->modelBefore)current->valid=false;
+    if(current->request.recording) {
+        try {current->request.recording->onObservation(*current);}
+        catch(const std::exception& e){current->valid=false;current->reason+=";recording_invalid:"+std::string(e.what());}
+        catch(...){current->valid=false;current->reason+=";recording_invalid:unknown_exception";}
+    }
     result=std::move(current);current.reset();queued=false;running=false;
     revision={};physical.reset();watched.clear();source={};zone={};
 }
@@ -280,45 +302,4 @@ void NativeRecognitionTrialExecutor::Cancel(const std::string& reason)
 std::optional<NativeRecognitionTrialObservation> NativeRecognitionTrialExecutor::TakeResult()
 { auto value=std::move(result);result.reset();return value; }
 
-QJsonObject NativeRecognitionTrialJson(const NativeRecognitionTrialObservation& o)
-{
-    QJsonArray pattern;for(int i=0;i<o.request.pattern.GetRows();++i)pattern.append(o.request.pattern(i,0));
-    QJsonArray samples;for(const auto& s:o.samples)
-    {
-        QJsonObject frame{
-        {"time",s.time},{"stimulus",s.stimulus},{"lt_output",s.ltOutput},
-        {"soma",Numbers(s.somaPotentials)},{"stimulus_history",Numbers(s.stimulusHistory)},{"spike_history",Numbers(s.spikeHistory)}};
-        if(o.request.recordThresholdPotential)frame["lt_potential"]=s.thresholdPotential;
-        samples.append(frame);
-    }
-    QJsonArray relativeStimuli,relativeSpikes;
-    if(!o.stimulusTimes.empty())
-    {
-        for(double t:o.stimulusTimes)relativeStimuli.append(t-o.stimulusTimes.front());
-        for(double t:o.spikeTimes)relativeSpikes.append(t-o.stimulusTimes.front());
-    }
-    QJsonObject result{{"kind","native_recognition_trial"},{"schema_version",o.request.recordThresholdPotential?2:1},
-        {"run_id",QString::fromStdString(o.request.runId)},{"trial_id",QString::fromStdString(o.request.trialId)},
-        {"sample_id",QString::fromStdString(o.request.sampleId)},{"label",QString::fromStdString(o.request.label)},
-        {"pattern_hash",QString::fromStdString(o.request.patternHash)},{"pattern_isi",pattern},
-        {"reset_policy",o.request.resetPolicy==RecognitionResetPolicy::PerTrial?"reset_per_trial":"preserve_neuron_dynamics"},
-        {"frequency_hz",o.frequencyHz},{"begin",o.begin},{"end",o.end},{"closed_at",o.closedAt},
-        {"maximum_samples",double(o.request.maximumSamples)},
-        {"model_before",QString::fromStdString(o.modelBefore)},{"model_after",QString::fromStdString(o.modelAfter)},
-        {"armed",o.armed},{"complete",o.complete},{"censored",!o.complete},{"valid",o.valid},
-        {"reason",QString::fromStdString(o.reason)},
-        {"stimulus_onset",o.stimulusTimes.empty()?QJsonValue(QJsonValue::Null):QJsonValue(o.stimulusTimes.front())},
-        {"stimulus_times",Numbers(o.stimulusTimes)},{"spike_times",Numbers(o.spikeTimes)},
-        {"relative_stimulus_times",relativeStimuli},{"relative_spike_times",relativeSpikes},
-        {"spike_count",double(o.spikeTimes.size())},{"samples",samples},
-        {"evaluation_verdict",QJsonValue(QJsonValue::Null)}};
-    if(o.request.recordThresholdPotential)
-    {
-        result["threshold_potential_source"]=o.thresholdPotentialPath.empty()?QJsonValue(QJsonValue::Null):QJsonValue(QJsonObject{
-            {"path",QString::fromStdString(o.thresholdPotentialPath)},
-            {"class",QString::fromStdString(o.thresholdPotentialClass)},
-            {"sample_phase","native_after_children"},{"units","model_units_SI_unverified"}});
-    }
-    return result;
-}
 }
