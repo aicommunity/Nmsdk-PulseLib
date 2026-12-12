@@ -3,6 +3,7 @@
 #include <optional>
 
 namespace NMSDK::TimeLearner {
+class NativeRecognitionProofResolver;
 enum class RecognitionConversionMode { Identity, HistoricalBranchN1 };
 struct RecognitionResistanceBounds { double minimum=0.,maximum=0.; };
 enum class NativePostTuneMode { Off, KeepDone, CanonRmin, FlatLastR, SearchSyntheticCandidate };
@@ -68,7 +69,8 @@ QJsonObject ParseNativeRecognitionState(const std::string& text);
 // decision, then loads the actual recognition archive through native import.
 // No training service/certificate is installed in the returned frozen graph.
 std::unique_ptr<PreparedNativeRecognitionState> PrepareNativeRecognitionState(const QJsonObject& package,
-    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId);
+    RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId,
+    NativeRecognitionProofResolver* resolver=nullptr);
 std::unique_ptr<PreparedNativeRecognitionState> PrepareNativeDiagnosticRecognitionState(const QJsonObject& package,
     RDK::UEPtr<RDK::UStorage> storage,RDK::UEPtr<RDK::UEnvironment> environment,const std::string& implementationId);
 }

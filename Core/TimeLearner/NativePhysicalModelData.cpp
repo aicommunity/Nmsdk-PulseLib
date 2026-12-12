@@ -211,7 +211,7 @@ PreparedNativePhysicalModelData::~PreparedNativePhysicalModelData()
 unsigned NativePhysicalModelSourceFrequency(const QJsonObject& source)
 {return DecodeConfiguredNativeTraining(Object(SourceSolo(source)["configuration"])).model.frequencyHz;}
 QJsonObject ExportNativePhysicalModelData(const QJsonObject& source,UEPtr<UStorage> storage,
-    UEPtr<UEnvironment> environment,const std::string& implementation)
+    UEPtr<UEnvironment> environment,const std::string& implementation,NativeRecognitionProofResolver* resolver)
 {
     Require(storage && environment && !implementation.empty(),"physical_model_import_context");
     const auto solo=SourceSolo(source);const auto kind=source["kind"].toString();
@@ -221,7 +221,7 @@ QJsonObject ExportNativePhysicalModelData(const QJsonObject& source,UEPtr<UStora
         return Capture(source,solo,*prepared,prepared->modelRevision,QJsonValue(QJsonValue::Null));
     }
     const auto prepared=DiagnosticKind(kind)?PrepareNativeDiagnosticRecognitionState(source,storage,environment,implementation):
-        PrepareNativeRecognitionState(source,storage,environment,implementation);
+        PrepareNativeRecognitionState(source,storage,environment,implementation,resolver);
     return Capture(source,solo,*prepared,prepared->sourceSoloRevision,prepared->conversionRecord);
 }
 
