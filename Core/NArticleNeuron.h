@@ -24,6 +24,7 @@ class NArticleNeuron final : public UNet {
         Output.Assign(1,3,0.);
         Output(0,2)=-1;
         Signal.Assign(1,1,0.);
+        GeneratorTrace.Assign(1,1,0.);
         LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": "+reason);
         return false;
     }
@@ -81,6 +82,7 @@ public:
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Channels{"Channels",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Transmitter{"Transmitter",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Conductance{"Conductance",this};
+    UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> GeneratorTrace{"GeneratorTrace",this};
     UProperty<double,NArticleNeuron,ptPubState> GeneratorPotential{"GeneratorPotential",this};
     UProperty<double,NArticleNeuron,ptPubState> MembraneTau{"MembraneTau",this};
     UProperty<int,NArticleNeuron,ptPubState> EventCount{"EventCount",this};
@@ -189,6 +191,7 @@ protected:
         if(!cell.reset(active)) return fail("reset failed");
         Output.Assign(1,3,0.);
         Signal.Assign(1,1,0.);
+        GeneratorTrace.Assign(1,1,0.);
         Channels.Assign(1,2*(active.Ns+active.Nd),0.);
         Conductance.Assign(1,2*(active.Ns+active.Nd),0.);
         Transmitter.Assign(1,cell.inputs(),0.);
@@ -206,6 +209,7 @@ protected:
         Signal(0,0)=cell.level();
         EventCount=cell.eventCount;
         GeneratorPotential=cell.generator();
+        GeneratorTrace(0,0)=cell.generator();
         for(int i=0;i<cell.inputs();++i) Transmitter(0,i)=cell.rho(i);
         for(int i=0;i<2*(active.Ns+active.Nd);++i) {
             Channels(0,i)=cell.channel(i);

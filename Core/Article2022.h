@@ -35,9 +35,11 @@ struct Parameters {
     const char *error() const {
         if(Ns<1 || Nd<0 || Nsyn<1 || Ns>65536 || Nd>65536 || Nsyn>65536)
             return "invalid Ns, Nd or Nsyn";
-        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>1 ||
+        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>2 ||
            IntegrationMethod<0 || IntegrationMethod>1 || Substeps<1 || Substeps>65536)
             return "invalid mode, numerical method or substeps";
+        if(ModelVariant==2 && (Nd!=4 || Ns>2 || Mode>1))
+            return "N01 v0.1 requires four dendritic sections, one or two soma sections and mode 0 or 1";
         if(Mode==2 && (Ns!=1 || Nd!=0)) return "IaF requires Ns=1, Nd=0";
         if(!SynapseSites.empty() && SynapseSites.size()!=size_t(Nsyn)) return "SynapseSites size must equal Nsyn";
         if(!std::isfinite(DendriteCapacity) || DendriteCapacity<0) return "invalid dendrite capacitance";
@@ -108,12 +110,19 @@ class Neuron {
         for(int j=0;j<2;++j) for(int i=0;i<n;++i) {
             const int a=j*n+i;
             const bool recharge=firing && i>=p.Nd;
-            double R=recharge?p.FeedbackResistance:p.MembraneResistance;
+            double R=recharge && p.ModelVariant!=2?p.FeedbackResistance:p.MembraneResistance;
             double v0=j?p.PositiveRestPotential:p.NegativeRestPotential;
             double target=(i>0 && i<=p.Nd)?s[a-1]:0.;
+            if(p.ModelVariant==2) {
+                // N01 has a long branch 0->1 and a short branch 2. Their
+                // arithmetic mean drives 3, then the first soma section 4.
+                if(i==2) target=0.;
+                if(i==3) target=.5*(s[a-1]+s[a-2]);
+            }
             if(recharge) target-=p.FeedbackCoefficient*p.OutputAmplitude;
             const double b=g[a]*R;
             f[a]=(target-b*v0-(1+b)*s[a])*(1+b)/(R*p.capacity(i));
+            if(p.ModelVariant==2) f[a]*=1.+std::abs(s[a]-target);
         }
         f.back()=p.UseGeneratorInertia?(voltage(s)-s.back())/p.GeneratorTimeConstant:0.;
     }
@@ -147,8 +156,16 @@ public:
         if(p.Mode!=2 && p.PositiveRestPotential==.93 && p.NegativeRestPotential==-1.) rest=-.07;
         double init=p.UseInitialPotential?p.InitialPotential:
             p.Mode==2?p.IaFResetPotential:p.Mode==3?p.ThresholdOff:rest;
-        for(int i=p.Nd;i<n;++i)y[i]=init-rest;
-        y.back()=p.ModelVariant==1?0.:voltage(y);
+        if(p.ModelVariant==2) {
+            // The MDL initializes each integrator, not just their sum, at zero.
+            for(int i=0;i<n;++i) {
+                y[i]=-p.NegativeRestPotential;
+                y[n+i]=-p.PositiveRestPotential;
+            }
+            if(p.UseInitialPotential)
+                for(int i=p.Nd;i<n;++i) y[i]+=init;
+        } else for(int i=p.Nd;i<n;++i)y[i]=init-rest;
+        y.back()=p.ModelVariant!=0?0.:voltage(y);
         firing=false;first=-1;eventCount=0;
         return true;
     }

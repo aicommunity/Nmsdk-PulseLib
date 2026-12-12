@@ -80,4 +80,24 @@ int main() {
         spikes+=a.eventCount;
     }
     check(spikes>0 && !a.level(),"relay feedback and recovery");
+    p=Parameters{};p.ModelVariant=2;
+    check(!a.reset(p),"N01 rejects a linear dendrite");
+    p.Nd=4;p.PositiveRestPotential=100.;p.NegativeRestPotential=-100.;
+    p.UseGeneratorInertia=true;p.UsePresynapticInhibition=true;
+    p.SynapseResistance=p.MembraneResistance=p.FeedbackResistance=1.;
+    p.MembraneCapacity=p.DissociationTC=.1;p.FeedbackCoefficient=100.;
+    p.ThresholdOn=10.;p.ThresholdOff=0.;
+    check(a.reset(p) && a.channel(0)==0 && a.channel(5)==0 && !a.generator(),"N01 zero integrator states");
+    a.step(.00001,&zero,1);
+    // u'=-(u+100)(1+|u+100|)/0.1 on the isolated negative branch.
+    const double exact=1./(1.-100./101.*std::exp(-.0001))-101.;
+    check(std::abs(a.channel(0)-exact)<1e-8 && a.channel(2)==a.channel(0)
+        && std::abs(a.channel(1))<.001,"N01 nonlinear branch and delay");
+    a.reset(p);spikes=0;
+    for(int i=0;i<3200;++i){
+        if(!a.step(.000125,i>=320 && i<328?&pulse:&zero,1))
+            throw std::runtime_error("N01 integration");
+        spikes+=a.eventCount;
+    }
+    check(spikes==8,"N01 SimpleNeuronTest, one pulse at 40 ms");
 }

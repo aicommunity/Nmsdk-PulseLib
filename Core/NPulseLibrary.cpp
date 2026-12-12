@@ -16,6 +16,7 @@ See file license.txt for more information
 #include "NPulseLibrary.h"
 #include "NArticleNeuron.h"
 #include "NPulseGridChannels.h"
+#include "NPulseChannelV01.h"
 
 namespace NMSDK {   
 
@@ -65,6 +66,10 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  {
  UContainer *cont;
 
+ cont=new NPulseChannelV01;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelV01",cont);
  cont=new NPulseChannelGrid;
  cont->SetName("Channel");
  cont->Default();
@@ -95,6 +100,29 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  article2015->ThresholdOff=0.;
  article2015->Build();
  UploadClass("NArticleNeuron2015",article2015);
+
+ // N01 / SimpleNeuronTest. Unit input/output levels represent the MDL
+ // pulses of 100. The feedback gain restores their original amplitude.
+ auto early=new NArticleNeuron;
+ early->Default();
+ early->SetName("ArticleN01");
+ early->ModelVariant=2;
+ early->Nd=4;
+ early->UseGeneratorInertia=true;
+ early->UsePresynapticInhibition=true;
+ early->InhibitionCoeff=1.;
+ early->SynapseResistance=1.;
+ early->MembraneResistance=1.;
+ early->FeedbackResistance=1.;
+ early->MembraneCapacity=.1;
+ early->DissociationTC=.1;
+ early->PositiveRestPotential=100.;
+ early->NegativeRestPotential=-100.;
+ early->ThresholdOn=10.;
+ early->ThresholdOff=0.;
+ early->FeedbackCoefficient=100.;
+ early->Build();
+ UploadClass("NArticleNeuronN01",early);
 
  auto article2022=new NArticleNeuron;
  article2022->Default();
