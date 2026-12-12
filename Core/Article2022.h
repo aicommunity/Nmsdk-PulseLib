@@ -36,9 +36,11 @@ struct Parameters {
     const char *error() const {
         if(Ns<1 || Nd<0 || Nsyn<1 || Ns>65536 || Nd>65536 || Nsyn>65536)
             return "invalid Ns, Nd or Nsyn";
-        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>2 ||
+        if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>3 ||
            IntegrationMethod<0 || IntegrationMethod>1 || Substeps<1 || Substeps>65536)
             return "invalid mode, numerical method or substeps";
+        if(ModelVariant==3 && (Nd!=4 || Ns!=1 || Mode>1))
+            return "N02 branching cell requires four dendritic sections, one soma and mode 0 or 1";
         if(ModelVariant==2 && (Nd!=4 || Ns>2 || Mode>1))
             return "N01 v0.1 requires four dendritic sections, one or two soma sections and mode 0 or 1";
         if(ZeroInitialChannels && (Mode==2 || UseInitialPotential))
@@ -121,6 +123,12 @@ class Neuron {
                 // arithmetic mean drives 3, then the first soma section 4.
                 if(i==2) target=0.;
                 if(i==3) target=.5*(s[a-1]+s[a-2]);
+            }
+            if(p.ModelVariant==3) {
+                // N02 / Branching Dendrites Cell: two independent tips
+                // 0,1 drive the shared section 2, then 3 and the soma 4.
+                if(i==1) target=0.;
+                if(i==2) target=.5*(s[a-1]+s[a-2]);
             }
             if(recharge) target-=p.FeedbackCoefficient*p.OutputAmplitude;
             const double b=g[a]*R;

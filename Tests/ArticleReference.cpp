@@ -113,4 +113,16 @@ int main() {
         spikes+=a.eventCount;
     }
     check(spikes==8,"N01 SimpleNeuronTest, one pulse at 40 ms");
+    p=Parameters{};p.ModelVariant=3;
+    check(!a.reset(p),"reject missing N02 branches");
+    p.Nd=4;p.Mode=1;p.Nsyn=2;p.SynapseSites={1,2};
+    check(a.reset(p) && b.reset(p),"N02 symmetric topology");
+    double left[]={1.,0.},right[]={0.,1.};
+    for(int i=0;i<800;++i) {
+        if(!a.step(.000125,left,2) || !b.step(.000125,right,2))
+            throw std::runtime_error("N02 integration");
+    }
+    check(a.channel(0)>a.channel(1) && a.channel(1)==-1. &&
+          a.channel(0)==b.channel(1) && a.voltage()==b.voltage() && a.voltage()>-.07,
+          "N02 isolated tips and symmetric merge");
 }
