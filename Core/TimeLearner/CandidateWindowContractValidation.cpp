@@ -5,9 +5,7 @@
 namespace NMSDK::TimeLearner {
 namespace { void Require(bool v,const char* reason){if(!v)throw std::invalid_argument(reason);} }
 void ValidateCandidateWindowPolicyDeclaration(const CandidateWindowPolicy& p,std::size_t n,std::uint64_t samples) {
-    Require(p.schemaVersion==1 && p.policyId=="reference-anchored-candidate-window-v1" &&
-        p.seedRule=="immutable_reference_full_before" && p.coordinateMode=="relative_native_frame_interval" &&
-        p.proposalsPerLogicalRequest==1,"candidate_window_unknown_policy_or_strategy");
+    Require(HasKnownCandidateWindowStrategy(p),"candidate_window_unknown_policy_or_strategy");
     Require(n>=2 && n<=CandidateWindowMaximumExactCount && p.inputs.size()==n && samples>=3 && samples<=CandidateWindowMaximumExactCount,
         "candidate_window_declaration_dimensions");
     Require(p.maximumFeatureTerms>0 && p.maximumFeatureTerms<=CandidateWindowMaximumExactCount &&
@@ -19,6 +17,10 @@ void ValidateCandidateWindowPolicyDeclaration(const CandidateWindowPolicy& p,std
             Require(v<=CandidateWindowMaximumExactCount,"candidate_window_inexact_policy_count");
         Require(i.hardFirstFrame<i.hardLastFrame && i.hardLastFrame<samples && i.maximumWindowFrames>=2,
             "candidate_window_invalid_declared_envelope");
+        if(IsDeclaredCandidateWindowEnvelope(p))Require(HasOnlyDeclaredCandidateWindowBounds(i),
+            "candidate_window_declared_envelope_has_prediction_guards");
+        if(IsDeclaredCandidateWindowEnvelope(p))Require(i.hardLastFrame-i.hardFirstFrame<i.maximumWindowFrames,
+            "candidate_window_declared_envelope_exceeds_width");
     }
 }
 void ValidateCandidateWindowMeasurementContract(const VerificationProtocol& p) {

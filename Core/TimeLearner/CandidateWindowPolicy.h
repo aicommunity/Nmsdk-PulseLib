@@ -37,6 +37,22 @@ struct CandidateWindowPolicy {
     std::vector<CandidateInputWindowPolicy> inputs;
     bool operator==(const CandidateWindowPolicy&) const=default;
 };
+// Version 1 predicts an interval around the retained reference maximum.
+// Version 2 declares the observation interval itself, independently of where a
+// changed integration grid places that maximum. Neither strategy selects a peak.
+inline bool IsDeclaredCandidateWindowEnvelope(const CandidateWindowPolicy& p) {
+    return p.schemaVersion==2 && p.policyId=="declared-native-envelope-window-v2" &&
+        p.coordinateMode=="declared_native_frame_interval";
+}
+inline bool HasKnownCandidateWindowStrategy(const CandidateWindowPolicy& p) {
+    return p.seedRule=="immutable_reference_full_before" && p.proposalsPerLogicalRequest==1 &&
+        ((p.schemaVersion==1 && p.policyId=="reference-anchored-candidate-window-v1" &&
+          p.coordinateMode=="relative_native_frame_interval") || IsDeclaredCandidateWindowEnvelope(p));
+}
+inline bool HasOnlyDeclaredCandidateWindowBounds(const CandidateInputWindowPolicy& p) {
+    return !p.delayFramesPerSegment && !p.baseLeftGuardFrames && !p.baseRightGuardFrames &&
+        !p.lengthGuardFrames && !p.synapseCountGuardFrames && !p.resistanceChangeGuardFrames && !p.capacitanceChangeGuardFrames;
+}
 // Untrusted arithmetic facts. No validity flag, waveform, amplitude, residual,
 // predictor-as-measurement or public constructor from raw facts for a validated seed exists.
 // Computing from these facts yields data only, never a Train admission token.

@@ -1762,6 +1762,12 @@ UploadClass("NOdeSolver",cont);
 
 #endif
 
+ // Append the opt-in link after the existing class images.
+ cont=new NAxoneRecoveryLink;
+ cont->SetName("AxoneRecoveryLink");
+ cont->Default();
+ UploadClass("NAxoneRecoveryLink",cont);
+
  return;
 
  // Создаем самый мелкий нейрон

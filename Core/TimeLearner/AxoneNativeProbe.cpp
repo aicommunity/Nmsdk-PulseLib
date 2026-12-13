@@ -62,6 +62,7 @@ struct AxoneNativeProbe::Impl {
     UModuleLifecycleObservation networkLife;
     NmsdkTools::ModelBoundarySources treePorts,receiverPorts;
     NmsdkTools::ModelRevisionObserver treeObserver,receiverObserver;
+    NmsdkTools::OneShotPulseSourceGuard sourceGuard;
     QJsonObject sourceIdentity,identity,integration,treeIdentity,receiverIdentity;
     StimulusProfile profile;
     std::string treeRevision,receiverRevision,revision;
@@ -86,7 +87,7 @@ struct AxoneNativeProbe::Impl {
         for(std::size_t i=0;i<request.sourceIsi.size();++i)Need(data->MatrixData(int(i),0)==request.sourceIsi[i],"axone_probe_pattern_changed");
         Need(data->StateGeneration.GetData()==2 && !data->LoopSamples.GetData() && !data->AdvanceSampleAfterBurst.GetData() &&
             data->Delay.GetData()>double(request.endTick+2)/frequency,"axone_probe_one_packet_controls_changed");
-        Need(SourceProfile(source)==profile && SourceIdentity(source)==sourceIdentity && source->Delay.GetData()==0.,"axone_probe_source_profile_changed");
+        Need(SourceProfile(source)==profile && sourceGuard.Unchanged(source.Get()) && source->Delay.GetData()==0.,"axone_probe_source_profile_changed");
         const double expected=!data->ResetDelay.GetData() && data->GetOneShotEndTime(0)>0.?1./source->PulseLength.GetData():0.;
         Need(source->Frequency.GetData()==expected,"axone_probe_source_control_changed");
     }
@@ -119,7 +120,8 @@ struct AxoneNativeProbe::Impl {
             TimedSection timer(cost.enabled?&cost.receiverRevisionNanoseconds:nullptr);
             Need(receiverObserver.Read(physical.receiver,receiverPorts,full).toStdString()==receiverRevision,"axone_probe_model_revision_changed");
         }
-        {TimedSection timer(cost.enabled?&cost.patternNanoseconds:nullptr);Pattern();}
+        {TimedSection timer(cost.enabled?&cost.patternNanoseconds:nullptr);Pattern();
+            if(full)Need(SourceIdentity(source)==sourceIdentity,"axone_probe_source_profile_changed");}
     }
 };
 AxoneNativeProbe::AxoneNativeProbe()=default;
@@ -169,6 +171,7 @@ PreparedVerificationProbe AxoneNativeProbe::Begin(const AxoneNativeProbeBindings
         state.profile.pulseLength>=1./state.frequency && state.profile.frequencyDeviation==0. &&
         !state.profile.useTransitSignal && !state.profile.usePatternOutput && p.stimulusProfile==state.profile,"axone_probe_source_profile_mismatch");
     state.sourceIdentity=SourceIdentity(state.source);
+    state.sourceGuard.Capture(state.source.Get());
     const auto inputs=physical.tree->Input.GetDataSources();Need(inputs.size()==1 && inputs.front()==&state.source->Output &&
         !physical.tree->Input.UsesExternalDataSource(),"axone_probe_generator_must_feed_tree_directly");
     network->GetComponentsList(state.order);

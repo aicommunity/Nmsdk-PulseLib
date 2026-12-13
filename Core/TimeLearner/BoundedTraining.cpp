@@ -1778,13 +1778,21 @@ void BoundedTrainingSession::AcceptValidatedScalar(const ValidatedProbeMeasureme
         inputSearch.cursor.resistanceMeasurements.push_back({inputSearch.cursor.candidateResistanceScope,e});
         if(e.withinTiming && !e.withinAmplitude && inputSearch.cursor.domainYieldPending && !inputSearch.cursor.domainLocalTurnUsed)
         {
-            // Enough local points can establish/refine a measured bracket,
-            // while reserving most remaining work for other geometries. Probe
-            // allowance counts fresh anchor/input pairs, not raw native waves.
+            // Include enough local points to inspect a measured trend. A
+            // fractional share alone becomes zero near a small candidate cap,
+            // even when a complete fresh anchor/input pair is still available.
+            // Keep the usual quarter share for large searches, with at most
+            // two extra points as the small-search preference. Every hard
+            // remaining limit still bounds the actual turn independently.
             inputSearch.cursor.domainLocalTurnUsed=true;
-            inputSearch.cursor.domainLocalTurnsRemaining=std::min({std::size_t(12),
-                (config.maximumCandidatesPerInput-inputSearch.candidates)/4,
-                (config.maximumProbes-probes)/8,(config.maximumEdits-edits)/4});
+            const auto remainingCandidates=config.maximumCandidatesPerInput-inputSearch.candidates;
+            const auto remainingProbePairs=(config.maximumProbes-probes)/2;
+            const auto remainingEdits=config.maximumEdits-edits;
+            const auto fractional=std::min({std::size_t(12),remainingCandidates/4,
+                remainingProbePairs/4,remainingEdits/4});
+            const auto preferred=std::max(std::size_t(2),fractional);
+            inputSearch.cursor.domainLocalTurnsRemaining=std::min({preferred,
+                remainingCandidates,remainingProbePairs,remainingEdits});
         }
         if(inputSearch.cursor.domainYieldPending && inputSearch.cursor.domainLocalTurnsRemaining && !(e.withinTiming && e.withinAmplitude))
         {

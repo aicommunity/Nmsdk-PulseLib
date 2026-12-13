@@ -3,6 +3,7 @@
 #include "AxoneReceiverEdit.h"
 #include "../NAxoneDelay.h"
 #include <optional>
+#include "AxonePeerContinuation.h"
 
 namespace NMSDK::TimeLearner {
 struct AxoneManagedTrainingConfig {
@@ -51,6 +52,9 @@ public:
     std::string Reason() const;
     QJsonObject Report() const;
 private:
+    friend class NMSDK::NNeuronAxoneTimeLearner;
+    AxoneTrainingPeerState PeerState()const;
+    void ApplyPeerRevision(std::string);
     struct Impl;
     std::unique_ptr<Impl> implementation;
 };

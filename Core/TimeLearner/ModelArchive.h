@@ -45,6 +45,14 @@ RDK_LIB_TYPE QJsonObject ExportAxoneTreeSnapshot(
 RDK_LIB_TYPE RDK::UEPtr<RDK::UContainer> ImportAxoneTreeSnapshot(
     const QJsonObject& snapshot,RDK::UEPtr<RDK::UStorage> storage,
     RDK::UEPtr<RDK::UEnvironment> environment,const ModelBoundarySources& boundarySources = {});
+// Copy an actual prepared carrier, including heterogeneous child parameters.
+// The fresh unowned copy has ONLY its root Input detached through native APIs.
+// No Default, ownership transfer, live-source Reset or training attestation.
+RDK_LIB_TYPE RDK::UEPtr<RDK::UContainer> CloneDetachedAxoneSection(
+    RDK::UEPtr<RDK::UContainer> section);
+// Exact physical carrier identity except the explicitly replaceable root Input.
+// All other external bindings are rejected, not removed from the comparison.
+RDK_LIB_TYPE QJsonObject AxoneSectionAttachmentProfile(RDK::UEPtr<RDK::UContainer> section);
 // Private native import through already registered derived images. Only exact
 // class substitutions and the optional uniform FeedbackGain may differ from
 // the complete source identity. Gain is inherited from each replacement image,

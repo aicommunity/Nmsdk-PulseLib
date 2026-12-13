@@ -11,6 +11,10 @@ struct AxoneThresholdCalibrationConfig {
     double minimumThreshold=1e-9,maximumThreshold=1.;
     unsigned maximumPresentations=64;
     AxoneRecognitionCapture::Sink onSample;
+    // Keep only observation hashes in Report().journal when the caller stores
+    // every complete Finish() observation externally. Current-phase native
+    // samples are still retained and fully validated by the shared algorithms.
+    bool retainFullJournal=true;
 };
 struct AxoneCalibrationPresentation {std::string purpose;double threshold=0.;NativeRecognitionTrialRequest request;};
 // Outer-loop single-proposal calibration. The shared dendritic proposal uses
