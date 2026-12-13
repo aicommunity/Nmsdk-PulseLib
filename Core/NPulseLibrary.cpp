@@ -18,6 +18,9 @@ See file license.txt for more information
 #include "NPulseMidpoint.h"
 #include "NPulseGridChannels.h"
 #include "NPulseChannelV01.h"
+#ifndef NMSDK_HISTORICAL_PULSE_GENERATOR
+#include "NPulseGeneratorGrid.h"
+#endif
 
 namespace NMSDK {   
 
@@ -219,6 +222,13 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("PGenerator");
  cont->Default();
  UploadClass("NPulseGeneratorTransit",cont);
+
+#ifndef NMSDK_HISTORICAL_PULSE_GENERATOR
+ cont=new NPulseGeneratorGrid;
+ cont->SetName("PGeneratorGrid");
+ cont->Default();
+ UploadClass("NPulseGeneratorGrid",cont);
+#endif
 
  cont=new NPulseGeneratorMulti;
  cont->SetName("PGeneratorMulti");

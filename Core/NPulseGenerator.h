@@ -146,6 +146,7 @@ virtual bool AReset(void);
 
 //    
 virtual bool ACalculate(void);
+bool CalculatePulseAt(double now, double tolerance);
 // --------------------------
 };
 
@@ -230,6 +231,7 @@ virtual bool AReset(void);
 
 //    
 virtual bool ACalculate(void);
+bool CalculateTransitAt(double now, double tolerance);
 // --------------------------
 };
 
