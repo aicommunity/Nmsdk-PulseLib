@@ -263,10 +263,18 @@ bool NPulseSynapse::ACalculate2(void)
 
  if(is_spike && MainOwner && Owner)
  {
-  if(static_pointer_cast<NPulseChannel>(Owner)->Type() < 0)
-   static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs.GetData() + 1;
-  else
-   static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs.GetData() + 1;
+  // A membrane owns its synapses directly. Older channel-owned layouts
+  // use the channel polarity, as before.
+  if(auto neuron=dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner))
+  {
+   auto channel=dynamic_pointer_cast<NPulseChannelCommon>(Owner);
+   const double polarity=channel ? channel->Type.GetData() : Type.GetData();
+   if(polarity<0. || polarity>0.)
+   {
+    auto &counter=polarity<0. ? neuron->NumActivePosInputs : neuron->NumActiveNegInputs;
+    counter=counter.GetData()+1;
+   }
+  }
  }
 
  double pulseAmplitudeVal = PulseAmplitude.GetData();
