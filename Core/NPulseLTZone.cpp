@@ -18,6 +18,7 @@ See file license.txt for more information
 
 #include <numeric>
 #include "NPulseLTZone.h"
+#include "NPulseEventHistory.h"
 #include "NPulseChannel.h"
 #include "NPulseNeuron.h"
 
@@ -117,42 +118,8 @@ bool NPulseLTZoneThreshold::ACalculate2(void)
 
  OutputPotential(0,0)=Potential.GetData();
 
- list<double>::iterator I,J,K;
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
-
- if(AvgFrequencyCounter->size()>1)
- {
-  while(I != J)
-  {
-   if(current_time-*I>AvgInterval)// && AvgFrequencyCounter->size()>3)
-   {
-	K=I;
-	++I;
-	AvgFrequencyCounter->erase(K);
-   }
-   else
-	++I;
-  }
-
-  double frequency=0;
-  frequency=static_cast<double>(AvgFrequencyCounter->size());//accumulate(AvgFrequencyCounter->begin(),AvgFrequencyCounter->end(),frequency);
-  double interval=AvgFrequencyCounter->back()-AvgFrequencyCounter->front();
-  if(interval>0 && frequency>2)
-   OutputFrequency(0,0)=frequency/interval;
-  else
-  if(interval==0 && frequency>2);
-  else
-   OutputFrequency(0,0)=0;
- }
- else
-  OutputFrequency(0,0)=0;
-
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
- OutputPulseTimes->Resize(1,int(AvgFrequencyCounter->size()));
- for(int i=0;i<int(AvgFrequencyCounter->size());i++,++I)
-  OutputPulseTimes(0,i)=*I;
+ detail::PublishZoneHistory(AvgFrequencyCounter,OutputPulseTimes,OutputFrequency,
+                            current_time,AvgInterval.GetData());
 
  if(MainOwner)
   dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs = dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs.GetData() + CachedNumAConnectors;//static_cast<double>(GetNumAConnectors(0));
@@ -511,7 +478,7 @@ bool NPulseSimpleLTZone::ACalculate2(void)
  OutputPotential(0,0)=generator.OutputPotential(0,0);
  OutputFrequency(0,0)=potential;
 
- OutputPulseTimes(0,0)=generator.OutputPulseTimes(0,0);
+ OutputPulseTimes=generator.OutputPulseTimes.GetData();
 
  if(MainOwner)
   dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs = dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs.GetData() + CachedNumAConnectors;//static_cast<double>(GetNumAConnectors(0));
