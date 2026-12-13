@@ -18,7 +18,13 @@ class NArticleNeuron final : public UNet {
         ConfigurationValid=false;
         return true;
     }
+    // Keep the published widths on failure. Never allocate from rejected dimensions.
+    static void clearRow(MDMatrix<double> &row) {
+        if(row.GetRows()==1)
+            for(int i=0;i<row.GetCols();++i) row(0,i)=0.;
+    }
     bool fail(const char *reason) {
+        Ready=false;
         configured=false;
         ConfigurationValid=false;
         Output.Assign(1,3,0.);
@@ -28,6 +34,13 @@ class NArticleNeuron final : public UNet {
         Signal.Assign(1,1,0.);
         SwitchOffset.Assign(1,2,-1.);
         GeneratorTrace.Assign(1,1,0.);
+        clearRow(*Channels);
+        clearRow(*Transmitter);
+        clearRow(*Conductance);
+        GeneratorPotential=0.;
+        EventCount=0;
+        MembraneTau=0.;
+        DendriteTau=0.;
         LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": "+reason);
         return false;
     }
@@ -104,6 +117,15 @@ public:
     UProperty<bool,NArticleNeuron,ptPubState> ConfigurationValid{"ConfigurationValid",this};
 
     NArticleNeuron *New() override { return new NArticleNeuron; }
+    // UContainer ignores the return values of ABuild and AReset.
+    bool Build() override {
+        const bool ok=UNet::Build() && configured;
+        if(!ok) Ready=false;
+        return ok;
+    }
+    bool Reset() override {
+        return UNet::Reset() && configured;
+    }
     Article2022::Parameters parameters() const {
         Article2022::Parameters values;
         values.Ns=Ns.GetData();
@@ -206,7 +228,7 @@ protected:
         return true;
     }
     bool ABuild() override {
-        if(!UNet::ABuild()) return false;
+        if(!UNet::ABuild()) return fail("base network build failed");
         return initialize();
     }
     bool AReset() override { return initialize(); }
