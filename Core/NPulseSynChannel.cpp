@@ -17,6 +17,8 @@ See file license.txt for more information
 #define NPULSE_SYN_CHANNEL_CPP
 
 #include "NPulseSynChannel.h"
+#include <algorithm>
+#include <cmath>
 #include "NPulseMembrane.h"
 #include "NPulseNeuron.h"
 #include "NPulseLifeNeuron.h"
@@ -26,6 +28,96 @@ See file license.txt for more information
 
 namespace NMSDK {
 
+namespace {
+// Resolve the role of each input once at reset. Raw levels occupy stable
+// slots even if a source has not yet published a matrix on the first tick.
+template<class Channel>
+void resetIntegratedInputs(Channel &c,std::vector<SynChannelInput> &roles,bool pulse)
+{
+ c.VSecretionTC=c.SecretionTC.GetData()*c.TimeStep.GetData();
+ c.VDissociationTC=c.DissociationTC.GetData()*c.TimeStep.GetData();
+ c.NumConnectedSynapsis=0;
+ const int mode=c.SynapticInputMode.GetData();
+ roles.clear();
+ for(size_t n=0;n<c.ChannelInputs->size();++n)
+ {
+  auto *src=c.ChannelInputs.GetItem(int(n));
+  // Mode 0 reproduces the former classification by the parent of the source.
+  UContainer *item=src;
+  if(mode==0 && src)
+   item=src->GetOwner();
+  const bool level=pulse ?
+   !(dynamic_cast<NPulseChannel*>(item) || dynamic_cast<NReceptor*>(item) || dynamic_cast<NConstGenerator*>(item))
+   : dynamic_cast<NPulseSynapseCommon*>(item)!=nullptr;
+  roles.push_back(mode!=2 && level ? SynChannelInput::Level : SynChannelInput::Potential);
+ }
+ if(mode==2)
+ {
+  for(size_t n=0;n<c.SynapticInputs->size();++n)
+  {
+   auto *src=c.SynapticInputs.GetItem(int(n));
+   const bool g=dynamic_cast<NPulseSynapseCommon*>(src) &&
+                c.SynapticInputs.GetItemOutputName(int(n))=="Output";
+   roles.push_back(g ? SynChannelInput::Conductance : SynChannelInput::Level);
+  }
+ }
+ c.PreOutput->assign(std::count(roles.begin(),roles.end(),SynChannelInput::Level),0.);
+}
+
+template<class Channel>
+bool integratedInputs(Channel &c,const std::vector<SynChannelInput> &roles,double &drive,double &g,int &active,double *last)
+{
+ const auto channels=c.ChannelInputs->size();
+ const auto extra=c.SynapticInputMode.GetData()==2 ? c.SynapticInputs->size() : 0;
+ if(roles.size()!=channels+extra)return false;
+ double amplitude=c.PulseAmplitude.GetData();
+ const double resistance=c.SynapseResistance.GetData();
+ if(!(amplitude>0. && resistance>0. && c.VSecretionTC>0. && c.VDissociationTC>0.))return false;
+ size_t count=0,levels=0,inputs=0;
+ drive=g=0.;
+ active=0;
+ if(last)*last=0.;
+ auto &rho=*c.PreOutput;
+ for(size_t n=0;n<roles.size();++n)
+ {
+  const auto &m=n<channels ? c.ChannelInputs[n] : c.SynapticInputs[n-channels];
+  const auto role=roles[n];
+  if(!m.GetSize())
+  {
+   if(role==SynChannelInput::Level)++levels;
+   continue;
+  }
+  if(role==SynChannelInput::Potential)
+  {
+   for(int j=0;j<int(m.GetCols());++j)drive+=m.Data[j];
+   ++count;
+   continue;
+  }
+  ++inputs;
+  const double input=m.Data[0];
+  double contribution=input;
+  if(role==SynChannelInput::Level)
+  {
+   if(levels>=rho.size())return false;
+   ++active;
+   double &x=rho[levels++];
+   if(input>0.)x+=(input/amplitude-x)/c.VSecretionTC;
+   else x-=x/c.VDissociationTC;
+   contribution=last ? PresynapticInhibitionConductance(c.OutputConstData,c.InhibitionCoeff.GetData(),x,input>0.)
+                     : x/resistance;
+  }
+  if(last)*last=contribution;
+  if(contribution>0.)g+=contribution;
+ }
+ c.NumConnectedSynapsis=int(inputs);
+ if(c.UseAveragePotential && count)drive/=count;
+ if(c.UseAverageSynapsis && inputs)g/=inputs;
+ c.SumChannelInput(0,0)=drive;
+ c.SumSynapticInput(0,0)=g;
+ return true;
+}
+} // namespace
+
 // Методы NPulseSynChannel
 // --------------------------
 // Конструкторы и деструкторы
@@ -33,6 +125,7 @@ namespace NMSDK {
 NPulseSynChannel::NPulseSynChannel(void)
 //: NPulseChannel(name),
 : PulseAmplitude("PulseAmplitude",this,&NPulseSynChannel::SetPulseAmplitude),
+SynapticInputMode("SynapticInputMode",this,&NPulseSynChannel::SetSynapticInputMode),
 SecretionTC("SecretionTC",this,&NPulseSynChannel::SetSecretionTC),
 DissociationTC("DissociationTC",this,&NPulseSynChannel::SetDissociationTC),
 InhibitionCoeff("InhibitionCoeff",this,&NPulseSynChannel::SetInhibitionCoeff),
@@ -76,28 +169,29 @@ NPulseSynapse* NPulseSynChannel::GetSynapse(size_t i)
 // Устанавливает амплитуду импульсов
 bool NPulseSynChannel::SetPulseAmplitude(const double &value)
 {
+ return std::isfinite(value) && value>0.;
+}
+
+bool NPulseSynChannel::SetSynapticInputMode(const int &value)
+{
+ if(value<0 || value>2)return false;
+ Ready=false;
  return true;
 }
 
 // Постоянная времени выделения медиатора
 bool NPulseSynChannel::SetSecretionTC(const double &value)
 {
- if(value <= 0)
-  return false;
-
- Ready=false;
-
+ if(!std::isfinite(value) || value<=0.)return false;
+ if(TimeStep!=0)VSecretionTC=value*TimeStep;
  return true;
 }
 
 // Постоянная времени распада медиатора
 bool NPulseSynChannel::SetDissociationTC(const double &value)
 {
- if(value <= 0)
-  return false;
-
- Ready=false;
-
+ if(!std::isfinite(value) || value<=0.)return false;
+ if(TimeStep!=0)VDissociationTC=value*TimeStep;
  return true;
 }
 
@@ -122,7 +216,7 @@ bool NPulseSynChannel::SetInhibitionCoeff(const double &value)
 // Вес (эффективность синапса) синапса
 bool NPulseSynChannel::SetSynapseResistance(const double &value)
 {
- if(value<=0)
+ if(!std::isfinite(value) || value<=0)
   return false;
 
  double inhibitionCoeffVal = InhibitionCoeff.GetData();
@@ -206,6 +300,7 @@ bool NPulseSynChannel::ADefault(void)
  // Начальные значения всем параметрам
  // Амплитуда входных импульсов
  PulseAmplitude=1;
+ SynapticInputMode=0;
 
  // Постоянная времени выделения медиатора
  SecretionTC=0.001;
@@ -241,111 +336,32 @@ bool NPulseSynChannel::ABuild(void)
 // Сброс процесса счета.
 bool NPulseSynChannel::AReset(void)
 {
- if(!NPulseChannel::AReset())
-  return false;
-
- // Сброс временных переменных
- if(Type>0)
- {
-  Output(0,0)=1;
- }
- else
- if(Type<1)
- {
-  Output(0,0)=-1;
- }
- else
- {
-  Output.ToZero();
- }
-
- SynapseInputFlagsList.resize(ChannelInputs->size(),true);
- for(int n=0;n<int(ChannelInputs->size());n++)
- {
-  UEPtr<UContainer> item=ChannelInputs.GetItem(n)->GetOwner();
-  if(dynamic_pointer_cast<NPulseChannel>(item) ||
-	 dynamic_pointer_cast<NReceptor>(item) ||
-	 dynamic_pointer_cast<NConstGenerator>(item))
-   SynapseInputFlagsList[n]=false;
- }
-
+ if(!NPulseChannel::AReset())return false;
+ if(SynapticInputMode.GetData()==0 && Type.GetData()==0.)Output(0,0)=-1.;
+ syn_output=0.;
+ resetIntegratedInputs(*this,InputRoles,true);
  return true;
 }
 
 // Выполняет расчет этого объекта
 bool NPulseSynChannel::ACalculate2(void)
 {
- /*double*/ channel_input=0;
- size_t num_connected_channels=0;
- double G=0;
-
- // Расчет синапсов
- double input=0;
- int num_connected_synapsis=0;
- /*double*/ syn_output=0;
-
-
- for(int n=0;n<int(ChannelInputs->size());n++)
+ double G=0.;
+ int active=0;
+ if(!integratedInputs(*this,InputRoles,channel_input,G,active,&syn_output))return false;
+ if(active && MainOwner && Owner)
  {
-  int inpsize=ChannelInputs[n].GetCols();
-  if(inpsize == 0)
-   continue;
-
-  if(!SynapseInputFlagsList[n])
+  auto neuron=dynamic_pointer_cast<NPulseNeuron>(MainOwner);
+  if(neuron)
   {
-   double *data=ChannelInputs[n].Data;
-   for(int j=0;j<inpsize;j++,++data)
-    channel_input+=*data;
-   ++num_connected_channels;
-  }
-  else // Остальные подключенные компоненты считаем входами синапсов
-  {
-   ++num_connected_synapsis;
-   std::vector<double>& preOutputVec = *PreOutput;
-   if(int(preOutputVec.size())<num_connected_synapsis)
-   {
-    preOutputVec.resize(num_connected_synapsis);
-    preOutputVec[num_connected_synapsis-1]=0;
-   }
-
-   input=ChannelInputs[n](0,0);
-
-   if(MainOwner && Owner)
-   {
-    if(Type() < 0)
-     static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs.GetData() + 1;
-    else
-     static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs.GetData() + 1;
-   }
-
-   double pulseAmplitudeVal = PulseAmplitude.GetData();
-   double inhibitionCoeffVal = InhibitionCoeff.GetData();
-   if(input>0)
-    preOutputVec[num_connected_synapsis-1]+=(input/pulseAmplitudeVal-preOutputVec[num_connected_synapsis-1])/VSecretionTC;
-   else
-    preOutputVec[num_connected_synapsis-1]-=preOutputVec[num_connected_synapsis-1]/VDissociationTC;
-
-   syn_output=PresynapticInhibitionConductance(
-    OutputConstData, inhibitionCoeffVal,
-    preOutputVec[num_connected_synapsis-1], input>0);
-
-   if(syn_output>0)
-    G+=syn_output;
+   auto &counter=Type()<0 ? neuron->NumActivePosInputs : neuron->NumActiveNegInputs;
+   counter=counter.GetData()+active;
   }
  }
- NumConnectedSynapsis=num_connected_synapsis;
 
- if(UseAveragePotential && num_connected_channels>0)
-  channel_input/=num_connected_channels;
- SumChannelInput(0,0)=channel_input;
-
- if(UseAverageSynapsis && num_connected_synapsis>0)
-  G/=num_connected_synapsis;
-
- double feedback=static_pointer_cast<NPulseMembrane>(Owner)->Feedback;
- // Получение информации об обратной связи
- if(Owner)
-  channel_input-=feedback;
+ auto membrane=dynamic_pointer_cast<NPulseMembrane>(Owner);
+ double feedback=membrane ? membrane->Feedback.GetData() : 0.;
+ channel_input-=feedback;
 
  // Расчет
  double *out=&Output(0,0);
@@ -377,6 +393,7 @@ bool NPulseSynChannel::ACalculate2(void)
   sum_u=(1.0+G*FBResistance);
  }
 
+ TimeConstant=Ti;
  *out+=(channel_input-(*out)*sum_u)/(Ti*TimeStep);
 
  return true;
@@ -391,6 +408,7 @@ bool NPulseSynChannel::ACalculate2(void)
 NContinuesSynChannel::NContinuesSynChannel(void)
 //: NPulseChannel(name),
 : PulseAmplitude("PulseAmplitude",this,&NContinuesSynChannel::SetPulseAmplitude),
+SynapticInputMode("SynapticInputMode",this,&NContinuesSynChannel::SetSynapticInputMode),
 SecretionTC("SecretionTC",this,&NContinuesSynChannel::SetSecretionTC),
 DissociationTC("DissociationTC",this,&NContinuesSynChannel::SetDissociationTC),
 InhibitionCoeff("InhibitionCoeff",this,&NContinuesSynChannel::SetInhibitionCoeff),
@@ -433,28 +451,29 @@ NPulseSynapse* NContinuesSynChannel::GetSynapse(size_t i)
 // Устанавливает амплитуду импульсов
 bool NContinuesSynChannel::SetPulseAmplitude(const double &value)
 {
+ return std::isfinite(value) && value>0.;
+}
+
+bool NContinuesSynChannel::SetSynapticInputMode(const int &value)
+{
+ if(value<0 || value>2)return false;
+ Ready=false;
  return true;
 }
 
 // Постоянная времени выделения медиатора
 bool NContinuesSynChannel::SetSecretionTC(const double &value)
 {
- if(value <= 0)
-  return false;
-
- Ready=false;
-
+ if(!std::isfinite(value) || value<=0.)return false;
+ if(TimeStep!=0)VSecretionTC=value*TimeStep;
  return true;
 }
 
 // Постоянная времени распада медиатора
 bool NContinuesSynChannel::SetDissociationTC(const double &value)
 {
- if(value <= 0)
-  return false;
-
- Ready=false;
-
+ if(!std::isfinite(value) || value<=0.)return false;
+ if(TimeStep!=0)VDissociationTC=value*TimeStep;
  return true;
 }
 
@@ -478,7 +497,7 @@ bool NContinuesSynChannel::SetInhibitionCoeff(const double &value)
 // Вес (эффективность синапса) синапса
 bool NContinuesSynChannel::SetSynapseResistance(const double &value)
 {
- if(value<=0)
+ if(!std::isfinite(value) || value<=0)
   return false;
 
  const double inhibitionCoeff = InhibitionCoeff.GetData();
@@ -549,6 +568,7 @@ bool NContinuesSynChannel::ADefault(void)
  // Начальные значения всем параметрам
  // Амплитуда входных импульсов
  PulseAmplitude=1;
+ SynapticInputMode=0;
 
  // Постоянная времени выделения медиатора
  SecretionTC=0.001;
@@ -584,98 +604,30 @@ bool NContinuesSynChannel::ABuild(void)
 // Сброс процесса счета.
 bool NContinuesSynChannel::AReset(void)
 {
- if(!NPulseChannel::AReset())
-  return false;
-
- // Сброс временных переменных
-// PreOutput=0;
- PreOutput->assign(PreOutput->size(),0);
-
- //FillOutputData(); // TODO: тут что то другое теперь
-
- SynapseInputFlagsList.resize(ChannelInputs->size(),false);
- for(int n=0;n<int(ChannelInputs->size());n++)
- {
-  UEPtr<UContainer> item=ChannelInputs.GetItem(n)->GetOwner();
-  if(dynamic_pointer_cast<NPulseSynapseCommon>(item))
-   SynapseInputFlagsList[n]=true;
- }
-
+ if(!NPulseChannel::AReset())return false;
+ resetIntegratedInputs(*this,InputRoles,false);
  return true;
 }
 
 // Выполняет расчет этого объекта
 bool NContinuesSynChannel::ACalculate2(void)
 {
-double channel_input_sum=0;
- int num_connected_channels=0;
- double G=0;
-
- // Расчет синапсов
- double input=0;
- int num_connected_synapsis=0;
- double syn_output=0;
-
-
- for(int n=0;n<int(ChannelInputs->size());n++)
+ double channel_input_sum=0.;
+ double G=0.;
+ int active=0;
+ if(!integratedInputs(*this,InputRoles,channel_input_sum,G,active,nullptr))return false;
+ if(active && MainOwner && Owner)
  {
-  if(ChannelInputs[n].GetCols() == 0)
-   continue;
-//  if(dynamic_cast<NPulseChannel*>(GetCItem(n).Item) ||
-//     dynamic_cast<NReceptor*>(GetCItem(n).Item) ||
-//	 dynamic_cast<NConstGenerator*>(GetCItem(n).Item))
-  if(!SynapseInputFlagsList[n])
+  auto neuron=dynamic_pointer_cast<NPulseNeuron>(MainOwner);
+  if(neuron)
   {
-   int inpsize=0;
-   if((inpsize=ChannelInputs[n].GetCols()) >0)
-   {
-    double *data=ChannelInputs[n].Data;
-    for(int j=0;j<inpsize;j++,++data)
-     channel_input_sum+=*data;
-    ++num_connected_channels;
-   }
-  }
-  else // Остальные подключенные компоненты считаем входами синапсов
-  {
-   ++num_connected_synapsis;
-   if(int(PreOutput->size())<num_connected_synapsis)
-   {
-    PreOutput->resize(num_connected_synapsis);
-    (*PreOutput)[num_connected_synapsis-1]=0;
-   }
-
-   input=ChannelInputs[n](0,0);
-
-   if(MainOwner && Owner)
-   {
-    if(Type() < 0)
-     static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs.GetData() + 1;
-    else
-     static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs.GetData() + 1;
-   }
-
-   if(input>0)
-    (*PreOutput)[num_connected_synapsis-1] += (input/PulseAmplitude.GetData()-(*PreOutput)[num_connected_synapsis-1])/VSecretionTC;
-   else
-    (*PreOutput)[num_connected_synapsis-1] -= (*PreOutput)[num_connected_synapsis-1]/VDissociationTC;
-
-   syn_output=(*PreOutput)[num_connected_synapsis-1]/SynapseResistance.GetData();//OutputConstData*(1.0-InhibitionCoeff.v*PreOutput.v[num_connected_synapsis-1])*PreOutput.v[num_connected_synapsis-1];
-
-   if(syn_output>0)
-    G+=syn_output;
+   auto &counter=Type()<0 ? neuron->NumActivePosInputs : neuron->NumActiveNegInputs;
+   counter=counter.GetData()+active;
   }
  }
- NumConnectedSynapsis=num_connected_synapsis;
-
-if(UseAveragePotential && num_connected_channels>0)
- channel_input_sum/=num_connected_channels;
-SumChannelInput(0,0)=channel_input_sum;
-
- if(UseAverageSynapsis && num_connected_synapsis>0)
-  G/=num_connected_synapsis;
 
  // Расчет
-double *out=&Output(0,0);
+ double *out=&Output(0,0);
  double Ti(0.0),sum_u(0.0);
 
 
@@ -689,7 +641,7 @@ double *out=&Output(0,0);
 // }
 
  double resistance(0.0);
-if((*out<channel_input_sum && Type == 1) || (*out>channel_input_sum && Type == -1))
+ if((*out<channel_input_sum && Type == 1) || (*out>channel_input_sum && Type == -1))
   resistance=RestingResistance.GetData();
  else
   resistance=Resistance.GetData();
@@ -697,7 +649,8 @@ if((*out<channel_input_sum && Type == 1) || (*out>channel_input_sum && Type == -
  Ti=Capacity/(G+1.0/resistance);
  sum_u=(1.0+G*resistance);
 
-*out+=(channel_input_sum-(*out)*sum_u)/(Ti*TimeStep);
+ TimeConstant=Ti;
+ *out+=(channel_input_sum-(*out)*sum_u)/(Ti*TimeStep);
 
  return true;
 }
