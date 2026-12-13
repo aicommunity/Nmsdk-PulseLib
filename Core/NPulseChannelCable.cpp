@@ -132,20 +132,10 @@ bool NPulseChannelCable::Setdt(const double &value)
 
 bool NPulseChannelCable::SetCalcMode(const bool &value)
 {
-    if (value == false)
-    {
-        ChangeLookupPropertyType("CableMembraneResistance", ptPubParameter);
-        ChangeLookupPropertyType("D", ptPubState);
-        CableMembraneResistance.SetDataDirect((Rm)/(M_PI*D));
-        TauM = CableMembraneResistance*Cm;
-    }
-    else
-    {
-        ChangeLookupPropertyType("CableMembraneResistance", ptPubState);
-        ChangeLookupPropertyType("D", ptPubParameter);
-        D = Rm/(M_PI*CableMembraneResistance);
-        TauM = CableMembraneResistance*Cm;
-    }
+    // The active value may already have been read from XML. Select its
+    // role here and compute only the dependent property at Build().
+    ChangeLookupPropertyType("CableMembraneResistance",value ? ptPubState : ptPubParameter);
+    ChangeLookupPropertyType("D",value ? ptPubParameter : ptPubState);
 
     Ready = false;
     return true;
@@ -175,7 +165,7 @@ bool NPulseChannelCable::ADefault(void)
      return false;
  //Model parameters
  CalcMode = false;
- EL = -0.07; //mV - The Rest potential
+ EL = -0.07; // Resting potential in model units
  Ri = 100000; // Ohm*m2
  Rm = 1000; // 1 kOm
  Cm = 1.0e-9; // F
@@ -207,6 +197,15 @@ bool NPulseChannelCable::ABuild(void)
  t_points_number = x_points_number = -1;
  if(!NPulseChannelClassic::ABuild())
   return false;
+
+ auto positive=[](double x) { return x>0. && std::isfinite(x); };
+ if(!positive(CalcMode.GetData() ? D.GetData() : CableMembraneResistance.GetData()) ||
+    !positive(Rm.GetData()) || !positive(Ri.GetData()) || !positive(Cm.GetData()) ||
+    !positive(dx.GetData()) || !positive(TimeStep.GetData()))
+ {
+    LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": invalid or unrepresentable cable grid");
+    return false;
+ }
 
  if(CalcMode)
  {
