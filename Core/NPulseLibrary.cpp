@@ -15,7 +15,7 @@ See file license.txt for more information
 
 #include "NPulseLibrary.h"
 #include "NArticleNeuron.h"
-#include "NPulseMidpoint.h"
+#include "NPulseProfile.h"
 #include "NPulseGridChannels.h"
 #include "NPulseChannelV01.h"
 #ifndef NMSDK_HISTORICAL_PULSE_GENERATOR
@@ -82,6 +82,22 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("Synapse");
  cont->Default();
  UploadClass("NPulseSynapseEdges",cont);
+ cont=new NPulseLTZoneProfile;
+ cont->SetName("PulseLTZone");
+ cont->Default();
+ UploadClass("NPulseLTZoneProfile",cont);
+ cont=new NPulseChannelCascade;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelCascade",cont);
+ cont=new NPulseChannelProfile;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelProfile",cont);
+ cont=new NPulseSynapseProfile;
+ cont->SetName("Synapse");
+ cont->Default();
+ UploadClass("NPulseSynapseProfile",cont);
  cont=new NPulseChannelMidpoint;
  cont->SetName("Channel");
  cont->Default();

@@ -46,7 +46,7 @@ protected:
 
 // Optional timing from a presynaptic relay. The level and both timestamps
 // must come from the same source tick. Existing model order is unchanged.
-class NPulseSynapseEdges final : public NPulseSynapseMidpoint {
+class NPulseSynapseEdges : public NPulseSynapseMidpoint {
     bool wasHigh=false;
     bool valid() const {
         return !InputSwitchOffset.IsConnected() ||
@@ -185,14 +185,15 @@ public:
 // Relay with optional first-order filter. Use actual generator inputs to distinguish soma from feedback-only branches. On a threshold
 // crossing, ask each real soma channel to finish the remainder of the
 // interval with the new feedback. No extra UNet tick or synapse update.
-class NPulseLTZoneMidpoint final : public NPulseLTZoneThreshold {
+class NPulseLTZoneMidpoint : public NPulseLTZoneThreshold {
     bool high=false;
     double previousBody=0.;
     bool validFilter() const {
         return TimeConstant.GetData()>=0. && std::isfinite(TimeConstant.GetData());
     }
     // Exact first-order response to linear drive over a fraction of a tick.
-    double filtered(double fraction,double x0,double x1,double z0) const {
+protected:
+    virtual double filtered(double fraction,double x0,double x1,double z0,double /*offset*/=0.) const {
         if(TimeConstant.GetData()==0.) return x1;
         if(fraction==0.) return z0;
         const double r=fraction/TimeStep/TimeConstant.GetData();
@@ -264,7 +265,7 @@ protected:
             };
             double begin=0.;
             for(int edge=0;edge<2;++edge) {
-                const auto drive=[&](double f){return filtered(f-begin,x0,potential(f),z0);};
+                const auto drive=[&](double f){return filtered(f-begin,x0,potential(f),z0,begin);};
                 double lo=begin,hi=crossed(drive(begin))?begin:1.;
                 for(int j=0;j<32 && hi>lo;++j) {
                     const double mid=(lo+hi)*.5;
@@ -285,7 +286,7 @@ protected:
                 for(auto &p:branches) update(p);
                 SwitchOffset(0,high?0:1)=hi/TimeStep;
                 NeuralPotential=sum*scale;
-                Potential=filtered(1.-hi,x0,NeuralPotential.GetData(),z0);
+                Potential=filtered(1.-hi,x0,NeuralPotential.GetData(),z0,hi);
                 if(!crossed(Potential.GetData())) break;
                 // Two more transitions would exceed the two-column output.
                 if(edge==1) return false;
