@@ -17,6 +17,7 @@ See file license.txt for more information
 #define NPULSE_SYNAPSE_CPP
 
 #include "NPulseSynapse.h"
+#include <cmath>
 #include "NPulseNeuron.h"
 #include "NPulseChannel.h"
 
@@ -59,10 +60,13 @@ bool NPulseSynapse::SetPulseAmplitude(const double &value)
 // Постоянная времени выделения медиатора
 bool NPulseSynapse::SetSecretionTC(const double &value)
 {
- if(value <= 0)
+ if(!std::isfinite(value) || value <= 0)
   return false;
 
- Ready=false;
+ // A rebuild calls Reset and clears the accumulated transmitter.
+ // Only the coefficient changes. Build and Reset also refresh it.
+ if(TimeStep != 0)
+  VSecretionTC=value*TimeStep;
 
  return true;
 }
@@ -70,10 +74,13 @@ bool NPulseSynapse::SetSecretionTC(const double &value)
 // Постоянная времени распада медиатора
 bool NPulseSynapse::SetDissociationTC(const double &value)
 {
- if(value <= 0)
+ if(!std::isfinite(value) || value <= 0)
   return false;
 
- Ready=false;
+ // A rebuild calls Reset and clears the accumulated transmitter.
+ // Only the coefficient changes. Build and Reset also refresh it.
+ if(TimeStep != 0)
+  VDissociationTC=value*TimeStep;
 
  return true;
 }
