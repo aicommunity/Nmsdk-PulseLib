@@ -4,6 +4,7 @@
 #include "NPulseChannel.h"
 #include "NPulseMembrane.h"
 #include "NPulseNeuron.h"
+#include "V01Response.h"
 #include "NPulseLTZone.h"
 #include <cmath>
 
@@ -44,12 +45,13 @@ protected:
 
 // Zero-valued ionic integrators. A constant source is available throughout
 // the interval. For a preceding compartment interpolate its two endpoints.
-class NPulseChannelMidpoint final : public NPulseChannel {
+class NPulseChannelMidpoint : public NPulseChannel {
+protected:
     double begin=0.,start=0.,left=0.,right=0.,g=0.,feedback=0.;
 public:
     UProperty<bool,NPulseChannelMidpoint,ptPubParameter> UpstreamSegment{"UpstreamSegment",this};
     NPulseChannelMidpoint *New() override { return new NPulseChannelMidpoint; }
-    double evolve(double a,double b,double value,double fb) const {
+    virtual double evolve(double a,double b,double value,double fb) const {
         const double r=fb==0.?Resistance.GetData():FBResistance.GetData();
         const double target=(left+.5*(a+b)*(right-left)-fb)/(1.+g*r);
         // The stock channel divides by Ti=C/(g+1/R) and multiplies
@@ -58,7 +60,7 @@ public:
         return value+(value-target)*std::expm1(-ratio);
     }
     double beforeSwitch(double fraction) const { return evolve(begin,fraction,start,feedback); }
-    double applySwitch(double fraction,double fb) {
+    virtual double applySwitch(double fraction,double fb) {
         start=beforeSwitch(fraction);
         begin=fraction;
         feedback=fb;
@@ -103,6 +105,24 @@ protected:
         feedback=signal.IsConnected() && signal->GetSize()?(*signal)(0,0)*membrane->FeedbackGain.GetData():0.;
         applySwitch(0.,feedback);
         return true;
+    }
+};
+
+// N01 uses a nonlinear time constant. Use the same wiring and event
+// subdivision but retain the native, unshifted +100 / -100 source scale.
+class NPulseChannelV01Midpoint final : public NPulseChannelMidpoint {
+public:
+    NPulseChannelV01Midpoint *New() override { return new NPulseChannelV01Midpoint; }
+    double evolve(double a,double b,double value,double fb) const override {
+        const double v=left+.5*(a+b)*(right-left)-fb;
+        const double r=Resistance.GetData();
+        const double scale=1.+g*r;
+        return V01Response(value,v,v/scale,(b-a)*scale*scale/(TimeStep*r*Capacity.GetData()));
+    }
+    double applySwitch(double fraction,double fb) override {
+        const double end=NPulseChannelMidpoint::applySwitch(fraction,fb);
+        TimeConstant=Capacity.GetData()/((1./Resistance.GetData()+g)*(1.+std::abs(end-(right-fb))));
+        return end;
     }
 };
 

@@ -91,6 +91,10 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("Channel");
  cont->Default();
  UploadClass("NPulseChannelV01",cont);
+ cont=new NPulseChannelV01Midpoint;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelV01Midpoint",cont);
  cont=new NPulseChannelGrid;
  cont->SetName("Channel");
  cont->Default();
