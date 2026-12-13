@@ -38,6 +38,8 @@ UProperty<double,NPulseGenerator, ptPubParameter> Delay;
 ///  
 /// ( ,    !)
 UProperty<double,NPulseGenerator, ptPubParameter> FrequencyDeviation;
+/// PulseLib 2012: Frequency specifies the reciprocal of the gap after a pulse.
+UProperty<bool,NPulseGenerator, ptPubParameter> UseLegacyPulsePause;
 
 ///     
 UProperty<double,NPulseGenerator, ptPubParameter> AvgInterval;
@@ -146,6 +148,7 @@ virtual bool AReset(void);
 
 //    
 virtual bool ACalculate(void);
+int PulsePauseCounter(double frequency) const;
 bool CalculatePulseAt(double now, double tolerance);
 // --------------------------
 };

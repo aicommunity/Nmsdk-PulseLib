@@ -37,6 +37,7 @@ NPulseGenerator::NPulseGenerator(void)
   Amplitude("Amplitude",this,&NPulseGenerator::SetAmplitude),
   Delay("Delay",this,&NPulseGenerator::SetDelay),
   FrequencyDeviation("FrequencyDeviation",this,&NPulseGenerator::SetFrequencyDeviation),
+  UseLegacyPulsePause("UseLegacyPulsePause",this),
   AvgInterval("AvgInterval",this),
 
   OutputPotential("OutputPotential",this),
@@ -147,6 +148,7 @@ bool NPulseGenerator::ADefault(void)
  Amplitude=1.0;
  Delay=0.0;
  FrequencyDeviation=0;
+ UseLegacyPulsePause=false;
  AvgInterval=5;
  PulseCounter=0;
 
@@ -205,6 +207,13 @@ bool NPulseGenerator::ACalculate(void)
  return CalculatePulseAt(Environment ? Environment->GetTime().GetDoubleTime() : 0.,0.);
 }
 
+int NPulseGenerator::PulsePauseCounter(double frequency) const
+{
+ const int interval=static_cast<int>(TimeStep.GetData()/frequency);
+ if(UseLegacyPulsePause.GetData())return -interval;
+ return static_cast<int>(-interval+PulseLength.GetData()*TimeStep.GetData());
+}
+
 bool NPulseGenerator::CalculatePulseAt(double now, double tolerance)
 {
  if(Frequency<1e-8 || TimeStep/Frequency<1)
@@ -224,7 +233,7 @@ bool NPulseGenerator::CalculatePulseAt(double now, double tolerance)
 
  if(OldFrequency != Frequency.GetData())
  {
-  if(PulseCounter < 0 && PulseCounter < static_cast<int>(-int(TimeStep/Frequency)+PulseLength*TimeStep))
+  if(PulseCounter < 0 && PulseCounter < PulsePauseCounter(Frequency.GetData()))
    PulseCounter = static_cast<int>(-int(TimeStep/Frequency));
 
   OldFrequency=Frequency;
@@ -237,7 +246,7 @@ bool NPulseGenerator::CalculatePulseAt(double now, double tolerance)
    --PulseCounter;
    if(PulseCounter <= 0) // Выключаем импульс и включаем ожидание
    {
-	PulseCounter=static_cast<int>(-int(TimeStep/Frequency)+PulseLength*TimeStep);
+	PulseCounter=PulsePauseCounter(Frequency.GetData());
 	Output.ToZero();
     OutputPotential.ToZero();
    }
@@ -265,7 +274,7 @@ bool NPulseGenerator::CalculatePulseAt(double now, double tolerance)
     RandomFrequency=double(rand()*FrequencyDeviation*2.0)/double(RAND_MAX)+
                            Frequency-FrequencyDeviation;
     if(RandomFrequency.GetData()>0)
-     PulseCounter=static_cast<int>(-int(TimeStep/RandomFrequency)+PulseLength*TimeStep);
+     PulseCounter=PulsePauseCounter(RandomFrequency.GetData());
     else
      PulseCounter=0;
      Output->ToZero();

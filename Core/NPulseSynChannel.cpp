@@ -126,6 +126,7 @@ NPulseSynChannel::NPulseSynChannel(void)
 //: NPulseChannel(name),
 : PulseAmplitude("PulseAmplitude",this,&NPulseSynChannel::SetPulseAmplitude),
 SynapticInputMode("SynapticInputMode",this,&NPulseSynChannel::SetSynapticInputMode),
+ZeroInitialPotential("ZeroInitialPotential",this,&NPulseSynChannel::SetZeroInitialPotential),
 SecretionTC("SecretionTC",this,&NPulseSynChannel::SetSecretionTC),
 DissociationTC("DissociationTC",this,&NPulseSynChannel::SetDissociationTC),
 InhibitionCoeff("InhibitionCoeff",this,&NPulseSynChannel::SetInhibitionCoeff),
@@ -170,6 +171,12 @@ NPulseSynapse* NPulseSynChannel::GetSynapse(size_t i)
 bool NPulseSynChannel::SetPulseAmplitude(const double &value)
 {
  return std::isfinite(value) && value>0.;
+}
+
+bool NPulseSynChannel::SetZeroInitialPotential(const bool &)
+{
+ Ready=false;
+ return true;
 }
 
 bool NPulseSynChannel::SetSynapticInputMode(const int &value)
@@ -301,6 +308,7 @@ bool NPulseSynChannel::ADefault(void)
  // Амплитуда входных импульсов
  PulseAmplitude=1;
  SynapticInputMode=0;
+ ZeroInitialPotential=false;
 
  // Постоянная времени выделения медиатора
  SecretionTC=0.001;
@@ -337,7 +345,8 @@ bool NPulseSynChannel::ABuild(void)
 bool NPulseSynChannel::AReset(void)
 {
  if(!NPulseChannel::AReset())return false;
- if(SynapticInputMode.GetData()==0 && Type.GetData()==0.)Output(0,0)=-1.;
+ if(ZeroInitialPotential.GetData())Output(0,0)=0.;
+ else if(SynapticInputMode.GetData()==0 && Type.GetData()==0.)Output(0,0)=-1.;
  syn_output=0.;
  resetIntegratedInputs(*this,InputRoles,true);
  return true;

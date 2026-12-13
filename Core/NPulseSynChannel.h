@@ -31,6 +31,9 @@ UProperty<double,NPulseSynChannel, ptPubParameter> PulseAmplitude;
 /// 0: historical parent routing, 1: direct sources, 2: separate ports.
 UProperty<int,NPulseSynChannel, ptPubParameter> SynapticInputMode;
 bool SetSynapticInputMode(const int &value);
+/// PulseLib 2012 reset convention. Only applied during AReset.
+UProperty<bool,NPulseSynChannel, ptPubParameter> ZeroInitialPotential;
+bool SetZeroInitialPotential(const bool &value);
 
 /// Постоянная времени выделения медиатора
 UProperty<double,NPulseSynChannel, ptPubParameter> SecretionTC;
