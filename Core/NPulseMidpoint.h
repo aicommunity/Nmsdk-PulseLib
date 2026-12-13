@@ -5,6 +5,7 @@
 #include "NPulseMembrane.h"
 #include "NPulseNeuron.h"
 #include "V01Response.h"
+#include "SynapseInterval.h"
 #include "NPulseLTZone.h"
 #include <cmath>
 
@@ -24,7 +25,7 @@ protected:
 // CSNM 2022: constant amplitude during a tick. The synapse exports the
 // midpoint conductance. PreOutput remains the end-of-tick concentration.
 // Reuse the stock input, clipping and weight logic, including pulse mode.
-class NPulseSynapseMidpoint final : public NPulseSynapse {
+class NPulseSynapseMidpoint : public NPulseSynapse {
 public:
     NPulseSynapseMidpoint *New() override { return new NPulseSynapseMidpoint; }
 protected:
@@ -39,6 +40,61 @@ protected:
         const double mid=PreOutput.GetData();
         const double factor=active?VSecretionTC:VDissociationTC;
         PreOutput=mid+(mid-start)*(1.-1./factor);
+        return true;
+    }
+};
+
+// Optional timing from a presynaptic relay. The level and both timestamps
+// must come from the same source tick. Existing model order is unchanged.
+class NPulseSynapseEdges final : public NPulseSynapseMidpoint {
+    bool wasHigh=false;
+    bool valid() const {
+        return !InputSwitchOffset.IsConnected() ||
+            (!UsePulseSignal.GetData() && PulseAmplitude.GetData()>0. && Resistance.GetData()>0. &&
+             (!UsePresynapticInhibition.GetData() || (InhibitionCoeff.GetData()>0. &&
+              (InhibitionCoeff.GetData()<=1. || UseClippedInhibition.GetData()))));
+    }
+public:
+    UProperty<MDMatrix<double>,NPulseSynapseEdges,ptInput | ptPubState> InputSwitchOffset{"InputSwitchOffset",this};
+    UProperty<bool,NPulseSynapseEdges,ptPubParameter> UseMeanConductance{"UseMeanConductance",this};
+    NPulseSynapseEdges *New() override { return new NPulseSynapseEdges; }
+protected:
+    bool ADefault() override {
+        if(!NPulseSynapseMidpoint::ADefault()) return false;
+        UseMeanConductance=false;
+        return true;
+    }
+    bool ABuild() override {
+        if(!valid()) {
+            LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": expected binary input and clipped inhibition for coefficient > 1");
+            return false;
+        }
+        return NPulseSynapseMidpoint::ABuild();
+    }
+    bool AReset() override {
+        wasHigh=false;
+        return NPulseSynapseMidpoint::AReset();
+    }
+    bool ACalculate2() override {
+        if(!InputSwitchOffset.IsConnected()) return NPulseSynapseMidpoint::ACalculate2();
+        if(!valid() || TimeStep<=0 || !Input.IsConnected() || Input->GetSize()!=1 ||
+           InputSwitchOffset->GetRows()!=1 || InputSwitchOffset->GetCols()!=2) return false;
+        const double level=(*Input)(0,0);
+        const bool high=level!=0.;
+        if(high && level!=PulseAmplitude.GetData()) return false;
+        SynapseInterval response;
+        if(!response.calculate(1./TimeStep,SecretionTC.GetData(),DissociationTC.GetData(),
+            UsePresynapticInhibition.GetData()?InhibitionCoeff.GetData():0.,wasHigh,high,
+            (*InputSwitchOffset)(0,0),(*InputSwitchOffset)(0,1),PreOutput.GetData())) {
+            LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": inconsistent presynaptic level or edge times");
+            return false;
+        }
+        // Keep the stock activity counters. The common calculation applies
+        // Weight exactly once after this method returns.
+        if(!NPulseSynapseMidpoint::ACalculate2()) return false;
+        PreOutput=response.rho;
+        Output(0,0)=(UseMeanConductance.GetData()?response.mean:response.middle)/Resistance.GetData();
+        wasHigh=high;
         return true;
     }
 };

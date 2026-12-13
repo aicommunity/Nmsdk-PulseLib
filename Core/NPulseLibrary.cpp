@@ -78,6 +78,10 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("Synapse");
  cont->Default();
  UploadClass("NPulseSynapseMidpoint",cont);
+ cont=new NPulseSynapseEdges;
+ cont->SetName("Synapse");
+ cont->Default();
+ UploadClass("NPulseSynapseEdges",cont);
  cont=new NPulseChannelMidpoint;
  cont->SetName("Channel");
  cont->Default();
