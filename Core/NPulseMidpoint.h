@@ -164,6 +164,48 @@ protected:
     }
 };
 
+// NPulseChannel resistance selection (389e5e2f) with midpoint conductance.
+// Freeze the selected resistance on each interval between feedback events.
+class NPulseChannelRestMidpoint final : public NPulseChannelMidpoint {
+    bool validRest() const {
+        return RestingResistance.GetData()>0. && std::isfinite(RestingResistance.GetData());
+    }
+    double step(double a,double b,double value,double fb,double *tau) const {
+        const double input=left+.5*(a+b)*(right-left)-fb;
+        const double type=Type.GetData();
+        const bool restoring=(value<input && type==1.) || (value>input && type==-1.);
+        const double r=std::abs(fb)>=1.e-3 ? FBResistance.GetData() :
+            (restoring ? RestingResistance.GetData() : Resistance.GetData());
+        const double rate=g+1./r;
+        if(tau) *tau=Capacity.GetData()/rate;
+        const double scale=1.+g*r;
+        const double ratio=(b-a)*scale*rate/(TimeStep*Capacity.GetData());
+        return value+(value-input/scale)*std::expm1(-ratio);
+    }
+protected:
+    bool ABuild() override {
+        return validRest() && NPulseChannel::ABuild();
+    }
+    bool ACalculate2() override {
+        return validRest() && NPulseChannelMidpoint::ACalculate2();
+    }
+public:
+    NPulseChannelRestMidpoint *New() override { return new NPulseChannelRestMidpoint; }
+    double evolve(double a,double b,double value,double fb) const override {
+        return step(a,b,value,fb,nullptr);
+    }
+    double applySwitch(double fraction,double fb) override {
+        start=beforeSwitch(fraction);
+        begin=fraction;
+        feedback=fb;
+        double tau;
+        const double end=step(begin,1.,start,feedback,&tau);
+        Output(0,0)=end;
+        TimeConstant=tau;
+        return end;
+    }
+};
+
 // N01 uses a nonlinear time constant. Use the same wiring and event
 // subdivision but retain the native, unshifted +100 / -100 source scale.
 class NPulseChannelV01Midpoint final : public NPulseChannelMidpoint {

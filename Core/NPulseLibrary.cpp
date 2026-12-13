@@ -102,6 +102,10 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("Channel");
  cont->Default();
  UploadClass("NPulseChannelMidpoint",cont);
+ cont=new NPulseChannelRestMidpoint;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelRestMidpoint",cont);
  cont=new NPulseLTZoneMidpoint;
  cont->SetName("PulseLTZone");
  cont->Default();
