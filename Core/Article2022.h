@@ -12,7 +12,7 @@ struct Parameters {
     int Ns=1, Nd=0, Nsyn=1, Mode=0, ModelVariant=0, IntegrationMethod=0, Substeps=1;
     bool UseAveragePotential=true, UsePresynapticInhibition=false, UseGeneratorInertia=false;
     bool EnableSpikeGeneration=true, UseInitialPotential=false, LocateEvents=true;
-    bool ZeroInitialChannels=false;
+    bool ZeroInitialChannels=false, LocateConductanceCuts=false;
     double Gain=1., SecretionTC=.001, DissociationTC=.005, SynapseResistance=2e7;
     double SynapseEMF=-.07, SynapseWeight=1., InhibitionCoeff=1., PulseAmplitude=1.;
     double MembraneResistance=1e7, FeedbackResistance=1e7, MembraneCapacity=1e-9;
@@ -45,6 +45,8 @@ struct Parameters {
         if(Mode<0 || Mode>3 || ModelVariant<0 || ModelVariant>5 ||
            IntegrationMethod<0 || IntegrationMethod>1 || Substeps<1 || Substeps>65536)
             return "invalid mode, numerical method or substeps";
+        if(LocateConductanceCuts && (IntegrationMethod!=0 || !LocateEvents))
+            return "conductance cuts require RK4 with event location";
         if(ModelVariant==5 && (Ns!=1 || Nd>1 || Mode>1 || !ZeroInitialChannels))
             return "N02 electric coupling requires one soma, zero or one dendrite and zero ionic integrators";
         if(ModelVariant==4 && (Ns!=1 || Nd!=2 || Mode>1 || !ZeroInitialChannels))
@@ -91,7 +93,23 @@ class Neuron {
     Parameters p;
     // Negative and positive channel deviations, transmitter fractions, relay filter.
     int n=0, m=0;
-    State y,work,k1,k2,k3,k4,next,g;
+    State y,work,k1,k2,k3,k4,next,g,cuts;
+    // At fixed input rho tends exponentially to u. For ksi>1 the
+    // clipped conductance changes derivative at rho=1/ksi. Each site
+    // can reach this boundary at most once in the current substep.
+    void locateCuts(double span,const double *input) {
+        cuts.clear();
+        if(!p.LocateConductanceCuts || !p.UsePresynapticInhibition) return;
+        for(int i=0;i<m;++i) {
+            double k=p.MaskInhibitionCoefficients.empty()?p.InhibitionCoeff:p.MaskInhibitionCoefficients[i];
+            if(k<=1.) continue;
+            double target=1./k,q=rho(i),u=input[i]/p.PulseAmplitude;
+            if(!((q<target && u>target) || (q>target && u<target))) continue;
+            double h=(u>0.?p.SecretionTC:p.DissociationTC)*std::log((q-u)/(target-u));
+            if(h>0. && h<span) cuts.push_back(h);
+        }
+        std::sort(cuts.begin(),cuts.end());
+    }
     bool firing=false;
     double rest=0.;
     double electric[2]={0.,0.};
@@ -178,7 +196,7 @@ class Neuron {
         for(size_t i=0;i<y.size();++i) next[i]=y[i]+h*(k1[i]+2*k2[i]+2*k3[i]+k4[i])/6;
     }
 public:
-    double first=-1;
+    double first=-1,firstOff=-1;
     int eventCount=0;
     bool reset(const Parameters &cfg) {
         if(cfg.error()) return false;
@@ -204,7 +222,7 @@ public:
         } else for(int i=p.Nd;i<n;++i)
             y[i]=init-rest+(!p.UseInitialPotential && p.Mode!=3 && i>p.Nd?p.AdditionalSomaNegativeOffset:0.);
         y.back()=p.ModelVariant!=0?0.:voltage(y);
-        firing=false;first=-1;eventCount=0;
+        firing=false;first=firstOff=-1;eventCount=0;
         return true;
     }
     int inputs() const {return m;}
@@ -222,17 +240,25 @@ public:
         electric[0]=negative;electric[1]=positive;
         if(m==0 || !input || width!=m || !std::isfinite(dt) || dt<=0) return false;
         for(int i=0;i<m;++i)if(!std::isfinite(input[i]) || input[i]<0 || input[i]>p.PulseAmplitude) return false;
-        first=-1;eventCount=0;
+        first=firstOff=-1;eventCount=0;
         for(int sub=0;sub<p.Substeps;++sub) {
             double t=0,span=dt/p.Substeps;
+            locateCuts(span,input);
+            size_t index=0;
             int switches=0;
             while(t<span) {
-                double lo=0,hi=span-t;
+                while(index<cuts.size() && cuts[index]<=t) ++index;
+                const double end=index<cuts.size()?cuts[index]:span;
+                double lo=0,hi=end-t;
                 advance(hi,input);
                 auto crossed=[&] {
                     return firing?drive(next)<=p.ThresholdOff:drive(next)>=(p.Mode==2?p.IaFThreshold:p.ThresholdOn);
                 };
-                if(p.Mode==1 || !p.EnableSpikeGeneration || !crossed()) {y.swap(next);break;}
+                if(p.Mode==1 || !p.EnableSpikeGeneration || !crossed()) {
+                    y.swap(next);
+                    t=end;
+                    continue;
+                }
                 if(++switches>256) return false;
                 if(p.LocateEvents) {
                     for(int j=0;j<32;++j) {
@@ -245,7 +271,7 @@ public:
                 if(!firing) {
                     if(first<0) first=sub*span+t;
                     ++eventCount;
-                }
+                } else if(firstOff<0.) firstOff=sub*span+t;
                 if(p.Mode==2)y[0]=p.IaFResetPotential-rest;
                 else firing=!firing;
             }

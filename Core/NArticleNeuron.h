@@ -26,6 +26,7 @@ class NArticleNeuron final : public UNet {
         NegativeOutput.Assign(1,1,0.);
         PositiveOutput.Assign(1,1,0.);
         Signal.Assign(1,1,0.);
+        SwitchOffset.Assign(1,2,-1.);
         GeneratorTrace.Assign(1,1,0.);
         LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": "+reason);
         return false;
@@ -44,6 +45,7 @@ public:
     UProperty<bool,NArticleNeuron,ptPubParameter> EnableSpikeGeneration{"EnableSpikeGeneration",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> ZeroInitialChannels{"ZeroInitialChannels",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> UseInitialPotential{"UseInitialPotential",this,&NArticleNeuron::changed<bool>};
+    UProperty<bool,NArticleNeuron,ptPubParameter> LocateConductanceCuts{"LocateConductanceCuts",this,&NArticleNeuron::changed<bool>};
     UProperty<bool,NArticleNeuron,ptPubParameter> LocateEvents{"LocateEvents",this,&NArticleNeuron::changed<bool>};
     UProperty<double,NArticleNeuron,ptPubParameter> Gain{"Gain",this,&NArticleNeuron::changed<double>};
     UProperty<double,NArticleNeuron,ptPubParameter> SecretionTC{"SecretionTC",this,&NArticleNeuron::changed<double>};
@@ -90,6 +92,7 @@ public:
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Output{"Output",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> NegativeOutput{"NegativeOutput",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> PositiveOutput{"PositiveOutput",this};
+    UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> SwitchOffset{"SwitchOffset",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Signal{"Signal",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Channels{"Channels",this};
     UProperty<MDMatrix<double>,NArticleNeuron,ptOutput | ptPubState> Transmitter{"Transmitter",this};
@@ -117,6 +120,7 @@ public:
         values.ZeroInitialChannels=ZeroInitialChannels.GetData();
         values.UseInitialPotential=UseInitialPotential.GetData();
         values.LocateEvents=LocateEvents.GetData();
+        values.LocateConductanceCuts=LocateConductanceCuts.GetData();
         values.Gain=Gain.GetData();
         values.SecretionTC=SecretionTC.GetData();
         values.DissociationTC=DissociationTC.GetData();
@@ -167,6 +171,7 @@ protected:
         ZeroInitialChannels=defaults.ZeroInitialChannels;
         UseInitialPotential=defaults.UseInitialPotential;
         LocateEvents=defaults.LocateEvents;
+        LocateConductanceCuts=defaults.LocateConductanceCuts;
         Gain=defaults.Gain;
         SecretionTC=defaults.SecretionTC;
         DissociationTC=defaults.DissociationTC;
@@ -215,6 +220,7 @@ protected:
         NegativeOutput.Assign(1,1,0.);
         PositiveOutput.Assign(1,1,0.);
         Signal.Assign(1,1,0.);
+        SwitchOffset.Assign(1,2,-1.);
         GeneratorTrace.Assign(1,1,0.);
         Channels.Assign(1,2*(active.Ns+active.Nd),0.);
         Conductance.Assign(1,2*(active.Ns+active.Nd),0.);
@@ -235,6 +241,8 @@ protected:
             PositiveOutput(0,0)=cell.channel(active.Ns+active.Nd);
         }
         Signal(0,0)=cell.level();
+        SwitchOffset(0,0)=cell.first;
+        SwitchOffset(0,1)=cell.firstOff;
         EventCount=cell.eventCount;
         GeneratorPotential=cell.generator();
         GeneratorTrace(0,0)=cell.generator();
