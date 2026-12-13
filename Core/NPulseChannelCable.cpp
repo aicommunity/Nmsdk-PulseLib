@@ -21,6 +21,7 @@ See file license.txt for more information
 #include <math.h>
 #include <cmath>
 #include <limits>
+#include <algorithm>
 #define _USE_MATH_DEFINES
 
 namespace NMSDK {
@@ -46,6 +47,7 @@ NPulseChannelCable::NPulseChannelCable(void)
    dt("dt", this, &NPulseChannelCable::Setdt),
    CalcMode("CalcMode", this, &NPulseChannelCable::SetCalcMode),
 
+   ContinuousCable("ContinuousCable", this, &NPulseChannelCable::SetContinuousCable),
    TauM("TauM", this),
    Vm("Vm", this),
    InpV("InpV", this)
@@ -130,6 +132,12 @@ bool NPulseChannelCable::Setdt(const double &value)
     return true;
 }
 
+bool NPulseChannelCable::SetContinuousCable(const bool &)
+{
+    Ready = false;
+    return true;
+}
+
 bool NPulseChannelCable::SetCalcMode(const bool &value)
 {
     // The active value may already have been read from XML. Select its
@@ -165,6 +173,7 @@ bool NPulseChannelCable::ADefault(void)
      return false;
  //Model parameters
  CalcMode = false;
+ ContinuousCable = false;
  EL = -0.07; // Resting potential in model units
  Ri = 100000; // Ohm*m2
  Rm = 1000; // 1 kOm
@@ -211,27 +220,35 @@ bool NPulseChannelCable::ABuild(void)
  {
     ChangeLookupPropertyType("CableMembraneResistance", ptPubState);
     ChangeLookupPropertyType("D", ptPubParameter);
-    CableMembraneResistance =  Rm/(M_PI*D);
+    CableMembraneResistance.SetDataDirect(Rm/(M_PI*D));
     TauM = CableMembraneResistance*Cm;
  }
  else
  {
      ChangeLookupPropertyType("CableMembraneResistance", ptPubParameter);
      ChangeLookupPropertyType("D", ptPubState);
-     D = Rm/(M_PI*CableMembraneResistance);
+     D.SetDataDirect(Rm/(M_PI*CableMembraneResistance));
      TauM = CableMembraneResistance*Cm;
  }
 
-  ModelMaxTime = 1.0/TimeStep; // seconds
+  ModelMaxTime.SetDataDirect(1.0/TimeStep); // seconds
 
   double tau_m = TauM.GetData();
   double ri = (4*Ri)/(M_PI*D*D);
   double rm = CableMembraneResistance.GetData();
   double lambdaSq = rm/ri;
-  dt = (dx*dx)/(4*lambdaSq/tau_m);
+  const double diffusionStep = (dx*dx)/(4*lambdaSq/tau_m);
+ dt.SetDataDirect(diffusionStep);
 
  //Создание сетки
-   const double timePoints = ModelMaxTime.GetData()/dt.GetData();
+   double timePoints = ModelMaxTime.GetData()/dt.GetData();
+   if(ContinuousCable.GetData())
+   {
+     // Keep both diffusion weights <= 1/4 and the leak weight <= 1/2.
+     timePoints = std::ceil(std::max(timePoints,2.*ModelMaxTime.GetData()/tau_m));
+     if(timePoints>=1. && std::isfinite(timePoints))
+       dt.SetDataDirect(ModelMaxTime.GetData()/timePoints);
+   }
    const double spacePoints = ModelMaxLength.GetData()/dx.GetData();
    // MDMatrix uses signed int dimensions and an amortized allocation.
    const double maxElements = std::numeric_limits<int>::max()/RDK_MMATRIX_RESIZE_AMORTIZED_CONSTANT;
@@ -266,13 +283,19 @@ bool NPulseChannelCable::ABuild(void)
 // Сброс процесса счета без потери настроек
 bool NPulseChannelCable::AReset(void)
 {
- if(!NPulseChannelClassic::ABuild() || t_points_number<0 || x_points_number<1)
+ // The environment can set the final frequency after the first Build().
+ const bool gridChanged = t_points_number<0 || x_points_number<1 ||
+     !(TimeStep.GetData()>0.) || ModelMaxTime.GetData()!=1.0/TimeStep;
+ if(!NPulseChannelClassic::AReset() || (gridChanged && !NPulseChannelCable::ABuild()))
  {
   Output.Assign(1,1,EL.GetData());
   return false;
  }
 
- SumChannelInput->Assign(1,1,EL); // TODO: костыль
+ // Existing models read the base channel's zero output before tick one.
+ // A continuous cable exposes its initial resting potential immediately.
+ Output.Assign(1,1,ContinuousCable.GetData() ? EL.GetData() : 0.);
+ SumChannelInput->Assign(1,1,EL.GetData());
 
  //Задание начальных значений в матрице
  Vm.Assign(t_points_number+1, x_points_number+1, SumChannelInput(0,0));
@@ -304,6 +327,9 @@ bool NPulseChannelCable::ACalculate2(void)
     if(t_points_number<0 || x_points_number<1 ||
        Vm->GetRows()!=t_points_number+1 || Vm->GetCols()!=x_points_number+1)
         return false;
+    if(ContinuousCable.GetData())
+        for(int i=1;i<x_points_number;++i)
+            Vm(0,i) = Vm(t_points_number,i);
     FormingInput();
 
     //setting the input
