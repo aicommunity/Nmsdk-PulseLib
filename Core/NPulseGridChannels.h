@@ -77,11 +77,15 @@ class NPulseChannelIaFGrid final : public NPulseChannelIaF {
     double previousI=0.;
 public:
     UProperty<double,NPulseChannelIaFGrid,ptPubParameter> SpikeThreshold{"SpikeThreshold",this};
+    // With NPulseSynapseMidpoint the present input already represents
+    // the middle of this interval. The legacy grid uses the previous sample.
+    UProperty<bool,NPulseChannelIaFGrid,ptPubParameter> UseMidpointCurrent{"UseMidpointCurrent",this};
     NPulseChannelIaFGrid *New() override { return new NPulseChannelIaFGrid; }
 protected:
     bool ADefault() override {
         if(!NPulseChannelIaF::ADefault()) return false;
         SpikeThreshold=-.055;
+        UseMidpointCurrent=false;
         return true;
     }
     bool AReset() override {
@@ -94,7 +98,8 @@ protected:
     bool ACalculate2() override {
         if(!(TimeStep>0) || !(TauM.GetData()>0) || !(Cm.GetData()>0)) return false;
         double v=Vm(0,0);
-        v+=((EL.GetData()-v)/TauM.GetData()+previousI/Cm.GetData())/TimeStep;
+        const double current=UseMidpointCurrent.GetData()?SumSynapticInput(0,0):previousI;
+        v+=((EL.GetData()-v)/TauM.GetData()+current/Cm.GetData())/TimeStep;
         previousI=SumSynapticInput(0,0);
         Output(0,0)=v;
         Vm(0,0)=v>=SpikeThreshold.GetData()?VReset.GetData():v;
