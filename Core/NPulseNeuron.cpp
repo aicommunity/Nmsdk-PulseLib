@@ -94,6 +94,8 @@ NPulseMembrane* NPulseNeuron::GetMembrane(size_t i)
 /// –ежим сборки структуры нейрона
 bool NPulseNeuron::SetStructureBuildMode(const int &value)
 {
+ if(value==0 && StructureBuildMode.GetData()!=0)
+  Ready=false;
  if(value >0) // ѕересборка структуры нужна только если StructureBuildMode не 0
  {
   OldStructureBuildMode=StructureBuildMode;
@@ -160,6 +162,8 @@ bool NPulseNeuron::SetInhGeneratorClassName(const std::string &value)
 /// „исло участков мембраны тела нейрона
 bool NPulseNeuron::SetNumSomaMembraneParts(const int &value)
 {
+ if(value<0)
+  return false;
  OldNumSoma=NumSomaMembraneParts;
  OldNumDendritesVec=NumDendriteMembranePartsVec;
  NumDendriteMembranePartsVec->resize(value,0);
@@ -672,7 +676,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
   int current_dendrite_length(0);
   if(dendrite_mode == 1)
    current_dendrite_length=dendrite_length;
-  else
+  else if(static_cast<size_t>(i)<dendrite_length_vec.size())
    current_dendrite_length=dendrite_length_vec[i];
 
 
@@ -856,24 +860,49 @@ bool NPulseNeuron::ACalculate(void)
 // ”станавливает компоненты в требуемый пор€док расчета
 void NPulseNeuron::UpdateComputationOrder(void)
 {
- int position = 0;
+ // Build and XML import can replace every membrane while keeping the parent.
+ // Use the final sibling order for the public membrane index and for copies.
+ auto refreshIndex=[this]() {
+  Membranes.clear();
+  for(int j=0;j<GetNumComponents();++j)
+  {
+   auto m=dynamic_pointer_cast<NPulseMembraneCommon>(GetComponentByIndex(j));
+   if(m) Membranes.push_back(m.Get());
+  }
+ };
  int num_soma=NumSomaMembraneParts;
+ if(StructureBuildMode==0)
+ {
+  // A manual graph defines its own computation order. Resolve its actual
+  // soma nodes, since BuildStructure only populates Soma for automatic graphs.
+  Soma.clear();
+  for(int i=0;i<num_soma;++i)
+  {
+   auto m=dynamic_pointer_cast<NPulseMembraneCommon>(GetComponent(std::string("Soma")+sntoa(i+1),true));
+   if(m) Soma.push_back(m);
+  }
+  refreshIndex();
+  return;
+ }
+ int position = 0;
  for(int i=0;i<num_soma;i++)
  {
   if(StructureBuildMode == 2)
   {
-   for(int j=int(NumDendriteMembranePartsVec[i])-1;j>=0;j--)
+   if(static_cast<size_t>(i)>=NumDendriteMembranePartsVec.size())
+    continue;
+   for(int j=NumDendriteMembranePartsVec[i];j>0;--j)
    {
-    std::string dendrite_name=std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j+1);
+    std::string dendrite_name=std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j);
     SetComponentPosition(dendrite_name, position++);
    }
   }
   else
   if(StructureBuildMode == 1)
   {
-   for(int j=NumDendriteMembraneParts-1;j>=0;j--)
+   for(int j=NumDendriteMembraneParts;j>0;--j)
    {
-    std::string dendrite_name=std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j+1);
+    std::string dendrite_name=std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j);
     SetComponentPosition(dendrite_name, position++);
    }
   }
@@ -890,6 +919,7 @@ void NPulseNeuron::UpdateComputationOrder(void)
 
  if(GetLTZone())
   SetComponentPosition(GetLTZone()->GetName(), position++);
+ refreshIndex();
 }
 // --------------------------
 
