@@ -353,14 +353,9 @@ bool NContinuesLTZone::CheckComponentType(UEPtr<UContainer> comp) const
 // Восстановление настроек по умолчанию и сброс процесса счета
 bool NContinuesLTZone::ADefault(void)
 {
- NLTZone::ADefault();
-
- // Начальные значения всем параметрам
- PulseAmplitude=1;
- PulseLength=0.001;
- Threshold=0.0;
- AvgInterval=1;
-
+ if(!NPulseLTZoneCommon::ADefault()) return false;
+ // Retain the continuous variant's legacy grouping (one input per group).
+ NumChannelsInGroup=0;
  return true;
 }
 
@@ -376,17 +371,7 @@ bool NContinuesLTZone::ABuild(void)
 // Сброс процесса счета.
 bool NContinuesLTZone::AReset(void)
 {
- NLTZone::AReset();
- // Сброс временных переменных
- NeuralPotential=0;
- PrePotential=0;
- PulseCounter=0;
- AvgFrequencyCounter->clear();
- PulseFlag=false;
-
- OutputPotential.ToZero();
-
- return true;
+ return NPulseLTZoneCommon::AReset();
 }
 
 // Выполняет расчет этого объекта
