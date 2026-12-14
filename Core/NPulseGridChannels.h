@@ -1,4 +1,5 @@
 #pragma once
+#include "IaFInterval.h"
 #include "NPulseChannel.h"
 #include "NPulseChannelIaF.h"
 #include "NPulseLTZone.h"
@@ -80,18 +81,31 @@ public:
     // With NPulseSynapseMidpoint the present input already represents
     // the middle of this interval. The legacy grid uses the previous sample.
     UProperty<bool,NPulseChannelIaFGrid,ptPubParameter> UseMidpointCurrent{"UseMidpointCurrent",this};
+    UProperty<bool,NPulseChannelIaFGrid,ptPubParameter> UseContinuousReset{"UseContinuousReset",this};
+    // First offset, repeat interval, event count, final potential.
+    UProperty<MDMatrix<double>,NPulseChannelIaFGrid,ptOutput | ptPubState> ResetEvents{"ResetEvents",this};
     NPulseChannelIaFGrid *New() override { return new NPulseChannelIaFGrid; }
 protected:
     bool ADefault() override {
         if(!NPulseChannelIaF::ADefault()) return false;
         SpikeThreshold=-.055;
         UseMidpointCurrent=false;
+        UseContinuousReset=false;
         return true;
+    }
+    bool ABuild() override {
+        if(UseContinuousReset.GetData() &&
+           (!(VReset.GetData()<SpikeThreshold.GetData()) || !(TauM.GetData()>0.) || !(Cm.GetData()>0.)))
+            return false;
+        return NPulseChannelIaF::ABuild();
     }
     bool AReset() override {
         if(!NPulseChannelIaF::AReset()) return false;
         Vm(0,0)=VReset.GetData();
         Output(0,0)=Vm(0,0);
+        ResetEvents.Assign(1,4,0.);
+        ResetEvents(0,0)=-1.;
+        ResetEvents(0,3)=VReset.GetData();
         previousI=0.;
         return true;
     }
@@ -99,10 +113,28 @@ protected:
         if(!(TimeStep>0) || !(TauM.GetData()>0) || !(Cm.GetData()>0)) return false;
         double v=Vm(0,0);
         const double current=UseMidpointCurrent.GetData()?SumSynapticInput(0,0):previousI;
+        if(UseContinuousReset.GetData()) {
+            const double threshold=SpikeThreshold.GetData(), reset=VReset.GetData();
+            if(!(reset<threshold)) return false;
+            const double equilibrium=EL.GetData()+current*TauM.GetData()/Cm.GetData();
+            const auto r=detail::integrateIaF(v,equilibrium,TauM.GetData(),reset,threshold,1./TimeStep);
+            ResetEvents(0,0)=r.first;
+            ResetEvents(0,1)=r.period;
+            ResetEvents(0,2)=r.count;
+            ResetEvents(0,3)=Vm(0,0)=r.voltage;
+            Output(0,0)=r.count>0. ? threshold : r.voltage;
+            previousI=SumSynapticInput(0,0);
+            return true;
+        }
         v+=((EL.GetData()-v)/TauM.GetData()+current/Cm.GetData())/TimeStep;
         previousI=SumSynapticInput(0,0);
         Output(0,0)=v;
-        Vm(0,0)=v>=SpikeThreshold.GetData()?VReset.GetData():v;
+        const bool hit=v>=SpikeThreshold.GetData();
+        Vm(0,0)=hit?VReset.GetData():v;
+        ResetEvents(0,0)=hit?1./TimeStep:-1.;
+        ResetEvents(0,1)=0.;
+        ResetEvents(0,2)=hit?1.:0.;
+        ResetEvents(0,3)=Vm(0,0);
         return true;
     }
 };
@@ -115,7 +147,18 @@ protected:
     bool ACalculate2() override {
         if(!NPulseLTZoneThreshold::ACalculate2()) return false;
         // ThresholdOff stores V_reset for this particular detector.
-        if(Output(0,0)>0) OutputPotential(0,0)=ThresholdOff.GetData();
+        if(Output(0,0)>0) {
+            OutputPotential(0,0)=ThresholdOff.GetData();
+            std::vector<UCItem> inputs;
+            GetCItem("Inputs",inputs);
+            for(const auto &input:inputs) {
+                auto source=dynamic_cast<NPulseChannelIaFGrid*>(input.Item);
+                if(source && source->UseContinuousReset.GetData() && source->ResetEvents(0,2)>0.) {
+                    OutputPotential(0,0)=source->ResetEvents(0,3);
+                    break;
+                }
+            }
+        }
         return true;
     }
 };
