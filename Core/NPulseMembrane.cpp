@@ -19,6 +19,8 @@ See file license.txt for more information
 #include <algorithm>
 #include "NPulseMembrane.h"
 
+#include "PulseChildLayout.h"
+
 namespace NMSDK {
 
 // Методы
@@ -342,6 +344,11 @@ bool NPulseMembrane::ABuild(void)
 {
  if(!Storage)
   return true;
+ PulseChildLayout layout(*this);
+ const int excCount=NumExcitatorySynapses.GetData();
+ const int inhCount=NumInhibitorySynapses.GetData();
+ const double firstExc=1.6;
+ const double firstInh=std::max(5.25,firstExc+3.5*excCount);
  UEPtr<NPulseChannelCommon> exc_channel;
  UEPtr<NPulseChannelCommon> inh_channel;
  bool res=true;
@@ -357,7 +364,7 @@ bool NPulseMembrane::ABuild(void)
   }
 //  ExcitatoryChannels.resize(1);
 //  ExcitatoryChannels[0]=exc_channel;
-  exc_channel->SetCoord(MVector<double,3>(5,4,0));
+  layout.place(*exc_channel,17.8,firstExc+1.75*std::max(0,excCount-1));
 
   int old_ex_synapses=int(ExcitatorySynapses.size());
 
@@ -382,7 +389,7 @@ bool NPulseMembrane::ABuild(void)
    synapse->Type = -1;
 //   ExcitatorySynapses.push_back(synapse);
    res&=CreateLink(synapse->GetName(),"Output","ExcChannel","SynapticInputs");
-   synapse->SetCoord(MVector<double,3>(5+i*6,1.7,0));
+   layout.place(*synapse,0.3,firstExc+3.5*i);
    synapse->RebuildInternalLinks();
   }
  }
@@ -399,7 +406,7 @@ bool NPulseMembrane::ABuild(void)
 
 //  InhibitoryChannels.resize(1);
 //  InhibitoryChannels[0]=inh_channel;
-  inh_channel->SetCoord(MVector<double,3>(5,8,0));
+  layout.place(*inh_channel,17.8,firstInh+1.75*std::max(0,inhCount-1));
 
   int old_in_synapses=int(InhibitorySynapses.size());
   for(int i=NumInhibitorySynapses;i<old_in_synapses;i++)
@@ -425,7 +432,7 @@ bool NPulseMembrane::ABuild(void)
 
  //  InhibitorySynapses.push_back(synapse);
    res&=CreateLink(synapse->GetName(),"Output","InhChannel","SynapticInputs");
-   synapse->SetCoord(MVector<double,3>(5+i*6,10.6,0));
+   layout.place(*synapse,0.3,firstInh+3.5*i);
    synapse->RebuildInternalLinks();
   }
  }
