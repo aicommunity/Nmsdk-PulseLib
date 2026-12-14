@@ -22,6 +22,7 @@ See file license.txt for more information
 #include <algorithm>
 #include <sstream>
 #include "NNeuronLearner.h"
+#include "AmplitudeNormalization.h"
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseLTZoneCommon.h"
 #include "../../Rdk/Deploy/Include/rdk_cpp_init.h"
@@ -1324,7 +1325,7 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
   SynapseStatus[num] = 0;
  }
  else if ((fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001) && !DendStatus[num]
-          && ((dt / fabs(dt)) * (AmpDifference[num] / fabs(AmpDifference[num])) < 0)
+          && amplitude::Crossed(dt, AmpDifference[num])
           && (fabs(dt) <= fabs(AmpDifference[num])))
  {
   SynapseStatus[num] = 0;
