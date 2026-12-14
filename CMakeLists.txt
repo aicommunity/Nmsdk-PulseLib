@@ -48,6 +48,9 @@ if(RDK_USE_ODESOLVER)
 endif()
 
 include(${CMAKE_SOURCE_DIR}/cmake/SelectQt.cmake)
+find_package(ZLIB REQUIRED)
+
+target_link_libraries(${TARGET_CORE_NAME} PRIVATE ZLIB::ZLIB)
 
 target_link_libraries(${TARGET_CORE_NAME} PUBLIC
   Threads::Threads

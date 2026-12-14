@@ -40,6 +40,18 @@ struct NativeModelBuildResult {
     bool modelMayHaveChanged=false;
     std::vector<InputParameters> effective;
 };
+// Diagnostic DATA from actual, unowned children. They are always discarded;
+// an unsafe preview cannot be attached, adopted, trained or calculated here.
+struct NativeColdNumericalPreview {
+    bool complete=false,ownerUnchanged=false;
+    std::string reason;
+    QJsonObject identity;
+    std::vector<InputParameters> parameters;
+    StimulusProfile stimulusProfile;
+    NativeIntegrationAssessment integration;
+};
+NativeColdNumericalPreview PreviewNativeLearnerNumerics(RDK::UNet& owner,
+    const NativeModelSpec& specification,const StimulusProfile& stimulusProfile);
 void ValidateNativeModelSpec(const NativeModelSpec& specification);
 // Creates both children privately before attaching them. Existing named slots
 // are rejected; this is an explicit cold operation, never an inferred reset.
