@@ -166,6 +166,16 @@ bool NPulseMembraneCommon::ADefault(void)
 // в случае успешной сборки
 bool NPulseMembraneCommon::ABuild(void)
 {
+ // A copied graph can retain its children without their non-owning index.
+ // AddMissingComponent reuses matching objects without calling AAddComponent.
+ if(Channels.empty())
+ {
+  for(int i=0;i<GetNumComponents();++i)
+  {
+   auto channel=dynamic_pointer_cast<NPulseChannelCommon>(GetComponentByIndex(i));
+   if(channel) Channels.push_back(channel.Get());
+  }
+ }
  for(size_t i=0;i<Channels.size();i++)
   if(Channels[i])
    Channels[i]->UseAveragePotential=UseAveragePotential;

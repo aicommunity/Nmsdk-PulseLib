@@ -19,6 +19,7 @@ See file license.txt for more information
 #include <cstdlib>
 #include <cstdio>
 #include "NPulseGenerator.h"
+#include "NPulseEventHistory.h"
 //#include "NPulseChannel.h"
 
 
@@ -36,6 +37,7 @@ NPulseGenerator::NPulseGenerator(void)
   Amplitude("Amplitude",this,&NPulseGenerator::SetAmplitude),
   Delay("Delay",this,&NPulseGenerator::SetDelay),
   FrequencyDeviation("FrequencyDeviation",this,&NPulseGenerator::SetFrequencyDeviation),
+  UseLegacyPulsePause("UseLegacyPulsePause",this),
   AvgInterval("AvgInterval",this),
 
   OutputPotential("OutputPotential",this),
@@ -146,13 +148,15 @@ bool NPulseGenerator::ADefault(void)
  Amplitude=1.0;
  Delay=0.0;
  FrequencyDeviation=0;
+ UseLegacyPulsePause=false;
  AvgInterval=5;
  PulseCounter=0;
 
  Output.Assign(1,1,0.0);
  OutputPotential.Assign(1,1,0.0);
  OutputFrequency.Assign(1,1,0.0);
- OutputPulseTimes.Assign(1,1,0.0);
+ AvgFrequencyCounter->clear();
+ OutputPulseTimes.Resize(1,0);
 
  return NSource::ADefault();
 }
@@ -164,6 +168,7 @@ bool NPulseGenerator::ADefault(void)
 bool NPulseGenerator::ABuild(void)
 {
  AvgFrequencyCounter->clear();
+ OutputPulseTimes.Resize(1,0);
  return true;
 }
 
@@ -186,7 +191,7 @@ bool NPulseGenerator::AReset(void)
  Output.ToZero();
  OutputPotential.ToZero();
  OutputFrequency.ToZero();
- OutputPulseTimes.ToZero();
+ OutputPulseTimes.Resize(1,0);
 
  if(Environment)
   ResetTime = Environment->GetTime().GetDoubleTime();
@@ -199,24 +204,36 @@ bool NPulseGenerator::AReset(void)
 // Выполняет расчет этого объекта
 bool NPulseGenerator::ACalculate(void)
 {
+ return CalculatePulseAt(Environment ? Environment->GetTime().GetDoubleTime() : 0.,0.);
+}
+
+int NPulseGenerator::PulsePauseCounter(double frequency) const
+{
+ const int interval=static_cast<int>(TimeStep.GetData()/frequency);
+ if(UseLegacyPulsePause.GetData())return -interval;
+ return static_cast<int>(-interval+PulseLength.GetData()*TimeStep.GetData());
+}
+
+bool NPulseGenerator::CalculatePulseAt(double now, double tolerance)
+{
  if(Frequency<1e-8 || TimeStep/Frequency<1)
  {
   Output.ToZero();
   OutputPotential.ToZero();
   OutputFrequency.ToZero();
-  OutputPulseTimes.ToZero();
+  OutputPulseTimes.Resize(1,0);
   AvgFrequencyCounter->clear();
   OldFrequency=Frequency;
   PulseCounter = 0;
   return true;
  }
 
- if(Environment->GetTime().GetDoubleTime() - ResetTime < Delay)
+ if(now - ResetTime + tolerance < Delay)
   return true;
 
  if(OldFrequency != Frequency.GetData())
  {
-  if(PulseCounter < 0 && PulseCounter < static_cast<int>(-int(TimeStep/Frequency)+PulseLength*TimeStep))
+  if(PulseCounter < 0 && PulseCounter < PulsePauseCounter(Frequency.GetData()))
    PulseCounter = static_cast<int>(-int(TimeStep/Frequency));
 
   OldFrequency=Frequency;
@@ -229,7 +246,7 @@ bool NPulseGenerator::ACalculate(void)
    --PulseCounter;
    if(PulseCounter <= 0) // Выключаем импульс и включаем ожидание
    {
-	PulseCounter=static_cast<int>(-int(TimeStep/Frequency)+PulseLength*TimeStep);
+	PulseCounter=PulsePauseCounter(Frequency.GetData());
 	Output.ToZero();
     OutputPotential.ToZero();
    }
@@ -242,7 +259,7 @@ bool NPulseGenerator::ACalculate(void)
     PulseCounter=static_cast<RDK::UTime>(PulseLength*TimeStep);
     Output.Assign(1,1,Amplitude);
     OutputPotential.Assign(1,1,Amplitude);
-    AvgFrequencyCounter->push_back(Environment->GetTime().GetDoubleTime());
+    AvgFrequencyCounter->push_back(now);
    }
   }
   OutputFrequency.Assign(1,1,Frequency);
@@ -257,7 +274,7 @@ bool NPulseGenerator::ACalculate(void)
     RandomFrequency=double(rand()*FrequencyDeviation*2.0)/double(RAND_MAX)+
                            Frequency-FrequencyDeviation;
     if(RandomFrequency.GetData()>0)
-     PulseCounter=static_cast<int>(-int(TimeStep/RandomFrequency)+PulseLength*TimeStep);
+     PulseCounter=PulsePauseCounter(RandomFrequency.GetData());
     else
      PulseCounter=0;
      Output->ToZero();
@@ -272,37 +289,14 @@ bool NPulseGenerator::ACalculate(void)
     PulseCounter=static_cast<RDK::UTime>(PulseLength*TimeStep);
     Output.Assign(1,1,Amplitude);
     OutputPotential.Assign(1,1,Amplitude);
-    AvgFrequencyCounter->push_back(Environment->GetTime().GetDoubleTime());
+    AvgFrequencyCounter->push_back(now);
    }
   }
   OutputFrequency.Assign(1,1,RandomFrequency);
  }
 
- list<double>::iterator I,J,K;
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
-
- if(AvgFrequencyCounter->size()>1)
- {
-  while(I != J)
-  {
-   double diff=Environment->GetTime().GetDoubleTime()-*I;
-   if(diff>AvgInterval)// && AvgFrequencyCounter->size()>3)
-   {
-    K=I;
-    ++I;
-    AvgFrequencyCounter->erase(K);
-   }
-   else
-    ++I;
-  }
- }
-
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
- OutputPulseTimes.Resize(1,int(AvgFrequencyCounter->size()));
- for(int i=0;i<OutputPulseTimes.GetCols();i++,++I)
-  OutputPulseTimes(0,i)=*I;
+ detail::PublishPulseTimes(AvgFrequencyCounter,OutputPulseTimes,
+                           now,AvgInterval.GetData());
 
  return true;
 }
@@ -416,6 +410,11 @@ bool NPulseGeneratorTransit::AReset(void)
 // Выполняет расчет этого объекта
 bool NPulseGeneratorTransit::ACalculate(void)
 {
+ return CalculateTransitAt(Environment ? Environment->GetTime().GetDoubleTime() : 0.,0.);
+}
+
+bool NPulseGeneratorTransit::CalculateTransitAt(double now, double tolerance)
+{
  if(UseTransitSignal)
  {
   *Output = *Input;
@@ -431,7 +430,7 @@ bool NPulseGeneratorTransit::ACalculate(void)
    if ((Input()(0,0) >= 0.01) && (!TheSamePulse))  // Пришёл (первый) запускающий импульс
    {
     TheSamePulse = true;  // Ставим метку: импульс начался
-    PatternStartTime = Environment->GetTime().GetDoubleTime();
+    PatternStartTime = now;
     Frequency = PatternFrequency;
     IsInPatternMode = true;  // Переходим в режим генерации с повышенной частотой
    }
@@ -444,7 +443,7 @@ bool NPulseGeneratorTransit::ACalculate(void)
   else
   {
    // 1: Прекращение генерации с повышенной частотой, так как вышло указанное в PatternDuration время
-   if ((PatternDuration) && (Environment->GetTime().GetDoubleTime() - PatternStartTime >= PatternDuration))
+   if ((PatternDuration) && (now - PatternStartTime + tolerance >= PatternDuration))
    {
     Frequency = 0;
     IsInPatternMode = false;
@@ -464,7 +463,7 @@ bool NPulseGeneratorTransit::ACalculate(void)
   }
  }
 
- return NPulseGenerator::ACalculate();
+ return CalculatePulseAt(now,tolerance);
 }
 // --------------------------
 
