@@ -56,6 +56,8 @@ PulseLibNeuronLearnerComponentControllerWidget::PulseLibNeuronLearnerComponentCo
     m_experimentNumSpin = new QSpinBox(this);
     m_experimentNumSpin->setRange(0, 1000000);
 
+    m_useAutoPresetCheck = new QCheckBox("Use auto preset (initial structure optimization)", this);
+
     m_enableDebugCheck = new QCheckBox("Enable debug", this);
 
     QFormLayout* formLayout = new QFormLayout();
@@ -70,20 +72,24 @@ PulseLibNeuronLearnerComponentControllerWidget::PulseLibNeuronLearnerComponentCo
     formLayout->addRow("Synapse resistance step:", m_synapseResistanceStepSpin);
     formLayout->addRow("Experiment mode:", m_experimentModeCheck);
     formLayout->addRow("Experiment number:", m_experimentNumSpin);
+    formLayout->addRow("Use auto preset:", m_useAutoPresetCheck);
     formLayout->addRow("Enable debug:", m_enableDebugCheck);
 
     m_applyButton = new QPushButton("Apply parameters", this);
     m_resetButton = new QPushButton("Reset component", this);
     m_calculateButton = new QPushButton("Calculate component", this);
+    m_rebuildButton = new QPushButton("Rebuild structure", this);
 
     connect(m_applyButton, &QPushButton::clicked, this, &PulseLibNeuronLearnerComponentControllerWidget::onApplyClicked);
     connect(m_resetButton, &QPushButton::clicked, this, &PulseLibNeuronLearnerComponentControllerWidget::onResetClicked);
     connect(m_calculateButton, &QPushButton::clicked, this, &PulseLibNeuronLearnerComponentControllerWidget::onCalculateClicked);
+    connect(m_rebuildButton, &QPushButton::clicked, this, &PulseLibNeuronLearnerComponentControllerWidget::onRebuildClicked);
 
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
     buttonsLayout->addWidget(m_applyButton);
     buttonsLayout->addWidget(m_resetButton);
     buttonsLayout->addWidget(m_calculateButton);
+    buttonsLayout->addWidget(m_rebuildButton);
 
     QVBoxLayout* rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(4, 4, 4, 4);
@@ -135,6 +141,7 @@ void PulseLibNeuronLearnerComponentControllerWidget::refreshFromModel(bool force
     QSignalBlocker b10(m_experimentModeCheck);
     QSignalBlocker b11(m_experimentNumSpin);
     QSignalBlocker b12(m_enableDebugCheck);
+    QSignalBlocker b13(m_useAutoPresetCheck);
 
     const int calculateMode = learner->CalculateMode.GetData();
     int comboIndex = m_calculateModeCombo->findData(calculateMode);
@@ -152,6 +159,7 @@ void PulseLibNeuronLearnerComponentControllerWidget::refreshFromModel(bool force
     m_synapseResistanceStepSpin->setValue(learner->SynapseResistanceStep.GetData());
     m_experimentModeCheck->setChecked(learner->ExperimentMode.GetData());
     m_experimentNumSpin->setValue(learner->ExperimentNum.GetData());
+    m_useAutoPresetCheck->setChecked(learner->UseAutoPreset.GetData());
     m_enableDebugCheck->setChecked(learner->EnableDebug.GetData());
     m_edits.remember(m_calculateModeCombo, m_calculateModeCombo->currentData().toInt());
     m_edits.remember(m_needToTrainCheck, m_needToTrainCheck->isChecked());
@@ -164,6 +172,7 @@ void PulseLibNeuronLearnerComponentControllerWidget::refreshFromModel(bool force
     m_edits.remember(m_synapseResistanceStepSpin, m_synapseResistanceStepSpin->value());
     m_edits.remember(m_experimentModeCheck, m_experimentModeCheck->isChecked());
     m_edits.remember(m_experimentNumSpin, m_experimentNumSpin->value());
+    m_edits.remember(m_useAutoPresetCheck, m_useAutoPresetCheck->isChecked());
     m_edits.remember(m_enableDebugCheck, m_enableDebugCheck->isChecked());
 }
 
@@ -196,6 +205,7 @@ void PulseLibNeuronLearnerComponentControllerWidget::onApplyClicked()
     m_edits.apply(m_synapseResistanceStepSpin, learner->SynapseResistanceStep, m_synapseResistanceStepSpin->value());
     m_edits.apply(m_experimentModeCheck, learner->ExperimentMode, m_experimentModeCheck->isChecked());
     m_edits.apply(m_experimentNumSpin, learner->ExperimentNum, m_experimentNumSpin->value());
+    m_edits.apply(m_useAutoPresetCheck, learner->UseAutoPreset, m_useAutoPresetCheck->isChecked());
     m_edits.apply(m_enableDebugCheck, learner->EnableDebug, m_enableDebugCheck->isChecked());
     const QString failed = m_edits.failedField();
     refreshFromModel(true);
@@ -217,4 +227,26 @@ void PulseLibNeuronLearnerComponentControllerWidget::onCalculateClicked()
         return;
     Env_Calculate(m_context.componentLongName.toLocal8Bit().constData());
     refreshFromModel(true);
+}
+
+void PulseLibNeuronLearnerComponentControllerWidget::onRebuildClicked()
+{
+    if(m_context.componentLongName.isEmpty())
+        return;
+
+    auto model = RDK::GetModelLock<RDK::UContainer>(m_context.channelIndex);
+    if(!model)
+        return;
+
+    auto learner = RDK::dynamic_pointer_cast<NMSDK::NNeuronLearner>(
+        model->GetComponentL(m_context.componentLongName.toUtf8().constData(), true));
+    if(!learner)
+        return;
+
+    const bool ok = learner->ForceRebuildStructure();
+    if(ok)
+        QToolTip::showText(m_rebuildButton->mapToGlobal(QPoint()), tr("Structure rebuilt"), m_rebuildButton);
+    refreshFromModel(true);
+    if(!ok)
+        QToolTip::showText(m_rebuildButton->mapToGlobal(QPoint()), tr("Could not rebuild component structure"), m_rebuildButton);
 }

@@ -18,6 +18,8 @@ See file license.txt for more information
 
 #include "NPulseGenerator.h"
 #include "NPulseNeuron.h"
+#include "AutoPreset.h"
+#include "Normalization.h"
 #include "../../../Rdk/Deploy/Include/rdk.h"
 #include <iostream>
 #include <fstream>
@@ -127,7 +129,14 @@ public:
 
  ///   DEBUG-  :      
  ///   ,       
- UProperty<bool, NNeuronLearner, ptPubParameter> EnableDebug;
+  /// Признак необходимости предварительного расчёта начальных параметров структуры нейрона.
+  /// При поднятом флаге перед началом обучения один раз выполняются модули Auto_Preset и Normalization:
+  /// по паттерну TTFS и длительности импульса рассчитываются длины дендритов, число возбуждающих
+  /// синапсов и параметры мембраны сегментов (R_m, C_m), с которых начинается обучение.
+  /// При ошибке расчёта нейрон стартует в исходном состоянии (все дендриты из одного сегмента)
+  UProperty<bool, NNeuronLearner, ptPubParameter> UseAutoPreset;
+
+  UProperty<bool, NNeuronLearner, ptPubParameter> EnableDebug;
 
 protected:
  /// Старое значение числа входных дендритов
@@ -205,6 +214,16 @@ protected:
  /// -1 - необходимо уменьшение числа синапсов на входном сегменте дендрита
  std::vector<int> SynapseStatus;
 
+  // Параметры предварительного расчёта начальной структуры (UseAutoPreset)
+
+  /// Целевое сопротивление мембраны сегментов дендрита, рассчитанное модулем Normalization.
+  /// Значение <= 0 означает, что для этого дендрита расчёт не выполнен
+  std::vector<double> AutoPresetResistance;
+
+  /// Целевая ёмкость мембраны сегментов дендрита, рассчитанная модулем Normalization.
+  /// Значение <= 0 означает, что для этого дендрита расчёт не выполнен
+  std::vector<double> AutoPresetCapacity;
+
 
  // Параметры для экспериментов
 
@@ -230,6 +249,12 @@ public: //
 
  NNeuronLearner(void);
  virtual ~NNeuronLearner(void);
+
+  /// Принудительная пересборка внутренней структуры независимо от состояния Ready.
+  /// Базовый Build() сразу возвращает true, если компонент уже собран,
+  /// поэтому метод сначала снимает флаг и затем вызывает Build().
+  /// Используется кнопкой "Rebuild structure" в GUI.
+  bool ForceRebuildStructure(void);
 
  // --------------------------
 
@@ -319,6 +344,9 @@ public: //
  ///   DEBUG-  
  bool SetEnableDebug(const bool &value);
 
+  /// Установка признака необходимости предварительного расчёта начальных параметров структуры нейрона
+  bool SetUseAutoPreset(const bool &value);
+
  // --------------------------
 
 
@@ -361,6 +389,14 @@ protected:
 
  /// Осуществляет сборку структуры в соответствии с выбранными значениями параметров
  bool BuildStructure();
+
+  /// Предварительный (однократный) расчёт начальных параметров структуры нейрона
+  /// модулями Auto_Preset и Normalization: длины дендритов, число возбуждающих синапсов,
+  /// параметры мембраны сегментов и эталонная амплитуда на сомах
+  bool ComputeInitialStructureByAutoPreset(void);
+
+  /// Применение рассчитанных параметров мембраны (R_m, C_m) ко всем сегментам дендрита num
+  bool ApplyAutoPresetSegmentParams(int num);
 
  /// Восстановление настроек по умолчанию и сброс процесса счета
  virtual bool ADefault(void);
