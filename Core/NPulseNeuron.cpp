@@ -28,6 +28,8 @@ See file license.txt for more information
 #include "NPulseChannel.h"
 #include "NConstGenerator.h"
 
+#include "PulseChildLayout.h"
+
 namespace NMSDK {
 
 // ћетоды
@@ -444,6 +446,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
 								  const string &neg_gen_class, int num_soma_membranes, int dendrite_mode,
 								  int dendrite_length, const vector<int> &dendrite_length_vec, int num_stimulates, int num_arresting)
 {
+ PulseChildLayout layout(*this);
  UEPtr<NPulseMembraneCommon> membr=0,ltmembr=0;
  UEPtr<NPulseChannelCommon> channel1, channel2, ltchannel1,ltchannel2, channel1temp,channel2temp;
  UEPtr<NLTZone> ltzone;
@@ -470,7 +473,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
     std::string("Failed to create LTZone with class: ")+ltzone_class);
   return false;
  }
- ltzone->SetCoord(MVector<double,3>(27.3+dendrite_length*8,4.67,0));
+ layout.place(*ltzone,27.3+dendrite_length*11,4.67);
 
  UEPtr<UNet> gen_pos,gen_neg;
  if(!ExcGeneratorClassName->empty())
@@ -482,7 +485,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
      std::string("Failed to create PosGenerator with class: ")+pos_gen_class);
    return false;
   }
-  gen_pos->SetCoord(MVector<double,3>(4,2,0));
+  layout.place(*gen_pos,4,2);
   gen_pos->DisconnectAll("Output");
  }
  else
@@ -497,7 +500,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
      std::string("Failed to create NegGenerator with class: ")+neg_gen_class);
    return false;
   }
-  gen_neg->SetCoord(MVector<double,3>(4,7.3+(num_soma_membranes-1)*2,0));
+  layout.place(*gen_neg,4,7.3+(num_soma_membranes-1)*2);
   gen_neg->DisconnectAll("Output");
  }
  else
@@ -584,7 +587,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
      std::string("Failed to create LTMembrane with class: ")+ltzonemembraneclass);
    return false;
   }
-  ltmembr->SetCoord(MVector<double,3>(20+dendrite_length*8,4.67,0));
+  layout.place(*ltmembr,20+dendrite_length*11,4.67);
   if(!ltmembr->BuildForWiring())
   {
    LogMessageEx(RDK_EX_ERROR, __FUNCTION__, "Failed to Build LTMembrane");
@@ -616,7 +619,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
      std::string("Failed to create Soma")+sntoa(i+1)+std::string(" with class: ")+membraneclass);
    return false;
   }
-  membr->SetCoord(MVector<double,3>(12.7+dendrite_length*8,4.67+i*2,0));
+  layout.place(*membr,12.7+dendrite_length*11,4.67+i*2);
   if(!membr->BuildForWiring())
   {
    LogMessageEx(RDK_EX_ERROR, __FUNCTION__,
@@ -669,7 +672,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
       std::string("Failed to create Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j+1)+std::string(" with class: ")+membraneclass);
     return false;
    }
-   membr->SetCoord(MVector<double,3>(12.7+(dendrite_length-j-1)*8,4.67+i*2,0));
+   layout.place(*membr,12.7+(dendrite_length-j-1)*11,4.67+i*2);
    if(!membr->BuildForWiring())
    {
     LogMessageEx(RDK_EX_ERROR, __FUNCTION__,
