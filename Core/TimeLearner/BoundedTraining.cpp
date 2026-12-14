@@ -148,6 +148,8 @@ void ValidateNativeInputTraversalConfiguration(const BoundedTrainingConfig& conf
 }
 void ValidateNativeInputTraversalConfiguration(const BoundedTrainingConfig& config,ProbeRouting routing)
 {
+    if(routing!=ProbeRouting::ClassicBurst && routing!=ProbeRouting::BranchSoloBurst)
+        throw std::invalid_argument("unsupported_dendritic_search_routing");
     ValidateNativeInputTraversalConfiguration(config);
     if(config.inputTraversal==InputTraversalPolicy::ClassicCandidateRoundRobin && routing!=ProbeRouting::ClassicBurst)
         throw std::invalid_argument("round_robin_input_traversal_requires_classic");

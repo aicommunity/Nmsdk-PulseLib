@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeProbe.h"
 #include "../NPulseLTZoneCommon.h"
+#include "ModelIdentity.h"
 #include <QJsonObject>
 #include <memory>
 #include <stdexcept>
@@ -8,6 +9,8 @@
 namespace NMSDK::TimeLearner {
 enum class RecognitionResetPolicy { PerTrial, PreserveNeuronDynamics };
 struct NativeRecognitionRecording;
+
+enum class RecognitionSomaLayout { LearnerTopology, FullPhysicalReceiver };
 struct NativeRecognitionTrialRequest {
     std::string runId,trialId,sampleId,label,patternHash;
     MDMatrix<double> pattern;
@@ -19,6 +22,12 @@ struct NativeRecognitionTrialRequest {
     bool recordThresholdPotential=false;
     // Ephemeral output adapter; excluded from physical request serialization.
     std::shared_ptr<NativeRecognitionRecording> recording;
+
+    // Explicit schema 3: pulse count and physical receiving-channel count
+    // are independent. The executor verifies every declared SomaN belongs
+    // to the receiver, in order; no bank is disconnected or substituted.
+    // Existing learner trials keep their original topology/count contract.
+    RecognitionSomaLayout somaLayout=RecognitionSomaLayout::LearnerTopology;
 };
 struct NativeRecognitionTrialSample {
     double time=0.,stimulus=0.,ltOutput=0.;
@@ -130,7 +139,7 @@ private:
     std::set<std::pair<std::string,std::string>> seen;
     std::function<std::string(bool)> revision;
     std::optional<double> lastStimulus,lastSpike,lastSample;
-    std::map<std::string,std::string> sourceParameters;
+    NmsdkTools::OneShotPulseSourceGuard sourceGuard;
     bool queued=false,running=false,saved=false;
     double oldDelay=0.;bool oldAdvance=false;
     void Check(const NativeProbeBindings& bindings) const;

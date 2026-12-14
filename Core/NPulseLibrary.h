@@ -34,6 +34,7 @@ See file license.txt for more information
 #include "NAxoneSegment.h"
 #include "NAxoneChain.h"
 #include "NAxoneChainAndDelay.h"
+#include "NAxoneTreeChain.h"
 
 
 #include "NMExtrapolator.h"
@@ -72,6 +73,7 @@ See file license.txt for more information
 #include "NNeuronLearner.h"
 #include "NNeuronTimeLearner.h"
 #include "NNeuronTimeLearnerBranch.h"
+#include "NNeuronAxoneTimeLearner.h"
 #include "NPatternResponseAnalyzer.h"
 #include "NClassifierDynamicsRecorder.h"
 #include "NNeuronsLayer.h"

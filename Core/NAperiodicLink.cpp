@@ -35,15 +35,14 @@ NAperiodicLink::~NAperiodicLink(void)
 
 bool NAperiodicLink::SetTau(const double &value)
 {
- if(value < 0.0)
+ if(!std::isfinite(value) || value < 0.0)
   return false;
  return true;
 }
 
 bool NAperiodicLink::SetBias(const double &value)
 {
- (void)value;
- return true;
+ return std::isfinite(value);
 }
 
 NAperiodicLink* NAperiodicLink::New(void)

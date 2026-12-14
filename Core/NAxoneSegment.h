@@ -24,6 +24,21 @@ See file license.txt for more information
 
 namespace NMSDK {
 
+/// Opt-in scalar Inertial child of NAxoneSegment. The class and RecoveryTau
+/// are both serialized. The stock NAperiodicLink has no new parameters.
+class RDK_LIB_TYPE NAxoneRecoveryLink: public NAperiodicLink
+{
+public:
+ UProperty<double,NAxoneRecoveryLink,ptPubParameter> RecoveryTau;
+ NAxoneRecoveryLink();
+ NAxoneRecoveryLink* New() override;
+
+protected:
+ bool SetRecoveryTau(const double &value);
+ bool ADefault() override;
+ bool ACalculate() override;
+};
+
 /// Regenerative axon segment: Inertial (Bias=-1) + Soma + PosGenerator(+1) + LTZone feedback.
 class RDK_LIB_TYPE NAxoneSegment: public NAxoneCommon
 {
@@ -67,7 +82,11 @@ virtual bool ACalculate(void);
 bool BuildStructure(void);
 
 public:
-/// Re-apply diagram coords/threshold (also when Ready skips full Build).
+/// Cold construction only. Replaces the stock scalar Inertial child and
+/// preserves its Tau and Bias. Call Build/Init afterwards, before use.
+bool ConfigureLocalRecovery(double recoveryTau);
+
+/// Re-apply diagram coordinates only; never rewrite conduction parameters.
 void ApplyDiagramLayout(void);
 
 public:

@@ -145,7 +145,10 @@ NativeTrainingPlan DecodeCandidateWindowRuntimePlan(const QJsonObject& object,co
     Require(object["protocol_binding"]==QJsonValue(NmsdkTools::CanonicalModelDataSha256(EncodeVerificationProtocol(protocol))),
         "candidate_window_runtime2_protocol_binding");
     auto common=Object(object["composite_measurement"]);Keys(common,"schema_version method_id context_policy geometry_policy attempt_limits maximum_group_model_seconds maximum_group_wall_seconds maximum_total_primary_bytes candidate_window_policy");
-    Require(DecodeCandidateWindowPolicy(Object(common.take("candidate_window_policy")))==protocol.candidateWindowMeasurement->candidateWindowPolicy,
+    // Keep the input declaration immutable on Qt 5.15.2, whose take() changes
+    // shared storage before detaching it. remove() detaches the working copy.
+    const auto candidatePolicy=common.value("candidate_window_policy");common.remove("candidate_window_policy");
+    Require(DecodeCandidateWindowPolicy(Object(candidatePolicy))==protocol.candidateWindowMeasurement->candidateWindowPolicy,
         "candidate_window_runtime2_candidate_policy_mismatch");
     NativeTrainingPlan plan;plan.protocol=protocol;plan.composite=DecodeNativeCompositeTrainingPolicy(common);plan.search=Search(Object(object["search"]),version);
     plan.search.runId=Text(object["run_id"]);plan.search.initialModelRevision=Text(object["initial_model_revision"]);

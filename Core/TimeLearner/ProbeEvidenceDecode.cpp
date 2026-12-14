@@ -27,7 +27,7 @@ PeakValidity Validity(const QJsonValue& v)
     throw std::invalid_argument("unknown_native_peak_validity");
 }
 ProbeRouting Routing(const QJsonValue& v)
-{const auto text=Text(v);Require(text=="classic_burst" || text=="branch_solo_burst");return text=="classic_burst"?ProbeRouting::ClassicBurst:ProbeRouting::BranchSoloBurst;}
+{const auto text=Text(v);Require(text=="classic_burst" || text=="branch_solo_burst" || text=="axone_full_burst");return text=="classic_burst"?ProbeRouting::ClassicBurst:text=="branch_solo_burst"?ProbeRouting::BranchSoloBurst:ProbeRouting::AxoneFullBurst;}
 ProbeSpec Spec(const QJsonValue& value)
 {
     const auto o=Object(value);ProbeSpec s;s.schemaVersion=Version(o["schema_version"]);

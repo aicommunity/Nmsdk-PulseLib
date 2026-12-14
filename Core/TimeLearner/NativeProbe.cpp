@@ -49,6 +49,10 @@ void NativeProbeExecutor::Queue(NativeProbeRequest value)
 {
     if(state==NativeProbeStatus::Running || state==NativeProbeStatus::Queued || result || presentationSaved)
         throw std::logic_error("native_probe_busy_or_unconsumed_result");
+    // This owner-bound adapter reconnects banks for Classic/Branch. External
+    // axonal paths require their own adapter and must never enter that routing.
+    if(value.routing!=ProbeRouting::ClassicBurst && value.routing!=ProbeRouting::BranchSoloBurst)
+        throw std::invalid_argument("unsupported_owner_bound_native_probe_routing");
     const auto key=std::make_pair(value.specification.runId,value.specification.trialId);
     if(!seenTrials.insert(key).second)throw std::logic_error("reused_native_trial_id");
     ++controlGeneration;request=std::move(value);state=NativeProbeStatus::Queued;prepared.reset();

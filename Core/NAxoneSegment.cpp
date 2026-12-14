@@ -17,6 +17,8 @@ See file license.txt for more information
 #define NAXONE_SEGMENT_CPP
 
 #include "NAxoneSegment.h"
+#include <stdexcept>
+#include <cmath>
 
 namespace NMSDK {
 
@@ -24,6 +26,56 @@ namespace {
 // Minimal segment (Inertial→Soma, no synapses): first-step LTZ potential ~0.025.
 // StructTrain neuron default 0.0115 is too low here and syncs with the generator.
 const double kAxoneSegmentLTZThreshold = 0.03;
+}
+
+NAxoneRecoveryLink::NAxoneRecoveryLink()
+ : RecoveryTau("RecoveryTau",this,&NAxoneRecoveryLink::SetRecoveryTau)
+{
+}
+
+NAxoneRecoveryLink* NAxoneRecoveryLink::New()
+{
+ return new NAxoneRecoveryLink;
+}
+
+bool NAxoneRecoveryLink::SetRecoveryTau(const double &value)
+{
+ return std::isfinite(value) && value>0.;
+}
+
+bool NAxoneRecoveryLink::ADefault()
+{
+ if(!NAperiodicLink::ADefault())
+  return false;
+ RecoveryTau=0.00025;
+ return true;
+}
+
+bool NAxoneRecoveryLink::ACalculate()
+{
+ auto segment=dynamic_pointer_cast<NAxoneSegment>(GetOwner());
+ if(!segment || segment->Inertial.Get()!=this || !segment->Soma ||
+    Input->GetRows()!=1 || Input->GetCols()!=1)
+  throw std::runtime_error("NAxoneRecoveryLink requires a scalar axon segment input");
+
+ // Inertial precedes Soma and LTZone. The membrane still holds feedback
+ // from the preceding step, computed from the preceding LTZone output.
+ const double feedback=segment->Soma->Feedback.GetData();
+ const double x=(*Input)(0,0);
+ const double recoverySteps=RecoveryTau.GetData()*TimeStep.GetData();
+ const double normalSteps=Tau.GetData()*TimeStep.GetData();
+ if(!std::isfinite(x) || !std::isfinite(feedback) || !std::isfinite(normalSteps) ||
+    !std::isfinite(recoverySteps) || recoverySteps<1. || recoverySteps>normalSteps)
+  throw std::runtime_error("NAxoneRecoveryLink requires finite signals and step <= RecoveryTau <= Tau");
+ if(x!=0. || feedback<=0.)
+  return NAperiodicLink::ACalculate();
+
+ // Relax only the existing scalar filter state. Never change the configured
+ // Tau, suppress a nonzero input, or inspect a future sample or target label.
+ double &z=filter_state(0,0);
+ z+=(x-z)/recoverySteps;
+ Output(0,0)=z+Bias.GetData();
+ return true;
 }
 
 NAxoneSegment::NAxoneSegment(void)
@@ -85,6 +137,31 @@ bool NAxoneSegment::CheckComponentType(UEPtr<UContainer> comp) const
  return false;
 }
 
+bool NAxoneSegment::ConfigureLocalRecovery(double recoveryTau)
+{
+ if(IsInit() || !Storage || !std::isfinite(recoveryTau) ||
+    recoveryTau<=0. || recoveryTau*GetTimeStep()<1.)
+  return false;
+ auto old=dynamic_pointer_cast<NAperiodicLink>(GetComponent("Inertial",true));
+ if(!old || (old->GetCompClassName()!="NAperiodicLink" &&
+             old->GetCompClassName()!="NAxoneRecoveryLink"))
+  return false;
+ const double tau=old->Tau.GetData(), bias=old->Bias.GetData();
+ if(!std::isfinite(tau) || recoveryTau>tau || !std::isfinite(bias))
+  return false;
+ Ready=false;
+ Inertial=0;
+ old=0;
+ auto link=AddMissingComponent<NAxoneRecoveryLink>("Inertial","NAxoneRecoveryLink");
+ if(!link)
+  throw std::runtime_error("NAxoneSegment: missing recovery link class");
+ link->Tau=tau;
+ link->Bias=bias;
+ link->RecoveryTau=recoveryTau;
+ Inertial=link;
+ return true;
+}
+
 bool NAxoneSegment::ADefault(void)
 {
  MembraneClassName="NPMembraneBio";
@@ -94,12 +171,29 @@ bool NAxoneSegment::ADefault(void)
  Soma=0;
  LTZone=0;
  PosGenerator=0;
+ // Factory Default must not carry a recovery child into another model.
+ if(dynamic_pointer_cast<NAxoneRecoveryLink>(GetComponent("Inertial",true)))
+ {
+  if(!AddMissingComponent<NAperiodicLink>("Inertial","NAperiodicLink") ||
+     !SetComponentPosition("Inertial",0))
+   return false;
+ }
+ // UContainer::Default resets children before ADefault. This is an explicit
+ // factory reset, unlike Build, Reset, layout or loading an existing graph.
+ auto zone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
+ if(zone)
+ {
+  zone->Threshold = kAxoneSegmentLTZThreshold;
+  zone->ThresholdOff = 0.0;
+ }
  return NAxoneCommon::ADefault();
 }
 
 bool NAxoneSegment::ABuild(void)
 {
- return BuildStructure();
+ if(!BuildStructure())
+  throw std::runtime_error("NAxoneSegment: invalid regenerative structure");
+ return true;
 }
 
 bool NAxoneSegment::Build(void)
@@ -110,14 +204,11 @@ bool NAxoneSegment::Build(void)
 
 void NAxoneSegment::ApplyDiagramLayout(void)
 {
- if(!Inertial)
-  Inertial = dynamic_pointer_cast<NAperiodicLink>(GetComponent("Inertial", true));
- if(!PosGenerator)
-  PosGenerator = dynamic_pointer_cast<NConstGenerator>(GetComponent("PosGenerator", true));
- if(!Soma)
-  Soma = dynamic_pointer_cast<NPulseMembrane>(GetComponent("Soma", true));
- if(!LTZone)
-  LTZone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
+ // Refresh aliases after native load/copy or child replacement.
+ Inertial = dynamic_pointer_cast<NAperiodicLink>(GetComponent("Inertial", true));
+ PosGenerator = dynamic_pointer_cast<NConstGenerator>(GetComponent("PosGenerator", true));
+ Soma = dynamic_pointer_cast<NPulseMembrane>(GetComponent("Soma", true));
+ LTZone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
 
  if(Inertial)
   Inertial->SetCoord(MVector<double,3>(2.0, 6.5, 0.0));
@@ -128,8 +219,6 @@ void NAxoneSegment::ApplyDiagramLayout(void)
  if(LTZone)
  {
   LTZone->SetCoord(MVector<double,3>(14.0, 4.5, 0.0));
-  LTZone->Threshold = kAxoneSegmentLTZThreshold;
-  LTZone->ThresholdOff = 0.0;
  }
 }
 
@@ -153,7 +242,17 @@ bool NAxoneSegment::BuildStructure(void)
  if(GetComponent("InputBridge", true))
   DelComponent("InputBridge");
 
- Inertial = AddMissingComponent<NAperiodicLink>("Inertial", "NAperiodicLink");
+ // Preserve an explicitly installed recovery link across Build and reload.
+ // AddMissingComponent otherwise replaces subclasses by exact class name.
+ auto recovery=dynamic_pointer_cast<NAxoneRecoveryLink>(GetComponent("Inertial",true));
+ if(recovery)
+ {
+  Inertial=recovery;
+  if(!SetComponentPosition("Inertial",0))
+   return false;
+ }
+ else
+  Inertial = AddMissingComponent<NAperiodicLink>("Inertial", "NAperiodicLink");
  if(!Inertial)
  {
   LogMessage(RDK_EX_WARNING,
@@ -176,12 +275,16 @@ bool NAxoneSegment::BuildStructure(void)
    std::string("NAxoneSegment::BuildStructure failed to create Soma: ")+membr_class);
   return false;
  }
- if(!Soma->Build())
+ const auto somaFailure = Soma->OperationFailureSequence();
+ Soma->Build();
+ if(!Soma->IsReady() || Soma->HasOperationFailureSince(somaFailure))
  {
   LogMessage(RDK_EX_WARNING, "NAxoneSegment::BuildStructure: Soma->Build failed");
   return false;
  }
 
+ auto previousZone = dynamic_pointer_cast<NLTZone>(GetComponent("LTZone", true));
+ const bool existingZone = previousZone && previousZone->GetCompClassName() == ltz_class;
  LTZone = AddMissingComponent<NLTZone>("LTZone", ltz_class);
  if(!LTZone)
  {
@@ -190,6 +293,13 @@ bool NAxoneSegment::BuildStructure(void)
   return false;
  }
 
+ // The stock threshold image is shared with neurons. Set the axon factory
+ // threshold once, without rewriting loaded nodes or custom class images.
+ if(!existingZone && ltz_class == "NPulseLTZoneThreshold")
+ {
+  LTZone->Threshold = kAxoneSegmentLTZThreshold;
+  LTZone->ThresholdOff = 0.0;
+ }
  ApplyDiagramLayout();
 
  NPulseChannelCommon *exc = Soma->GetPosChannel(0);
@@ -216,6 +326,18 @@ bool NAxoneSegment::BuildStructure(void)
  res &= CreateLink(LTZone->GetLongName(this), "Output",
                    Soma->GetLongName(this), "InputFeedbackSignal");
 
+ // Build may create children after the parent has already been initialized.
+ // Init only the new/uninitialized children, after all links exist.
+ if(res && IsInit())
+  for(int i=0;i<GetNumComponents();++i)
+  {
+   auto child = GetComponentByIndex(i);
+   const auto marker = child->OperationFailureSequence();
+   if(!child->IsInit())
+    child->Init();
+   if(!child->IsReady() || !child->IsInit() || child->HasOperationFailureSince(marker))
+    return false;
+  }
  return res;
 }
 

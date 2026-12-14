@@ -48,6 +48,12 @@ static QJsonObject EncodeRecognitionTrial(const NativeRecognitionTrialObservatio
         {"relative_stimulus_times",relativeStimuli},{"relative_spike_times",relativeSpikes},
         {"spike_count",double(o.spikeTimes.size())},{"samples",samples},
         {"evaluation_verdict",QJsonValue(QJsonValue::Null)}};
+    if(o.request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver) {
+        // Axone inline schema 3 and Recording reference schema 3 are distinct.
+        Require(!explicitReference && !o.request.recording,"unsupported_full_receiver_recording");
+        result["schema_version"]=3;
+        result["soma_layout"]="full_physical_receiver";
+    }
     if(o.request.recordThresholdPotential)
     {
         result["threshold_potential_source"]=o.thresholdPotentialPath.empty()?QJsonValue(QJsonValue::Null):QJsonValue(QJsonObject{

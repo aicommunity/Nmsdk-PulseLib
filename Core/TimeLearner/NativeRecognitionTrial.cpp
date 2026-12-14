@@ -14,17 +14,6 @@ namespace NMSDK::TimeLearner {
 namespace {
 using namespace RDK;
 void Require(bool ok,const char* reason) { if(!ok)throw std::runtime_error(reason); }
-std::map<std::string,std::string> Parameters(NPulseGeneratorTransit& source)
-{
-    std::map<std::string,std::string> values{{"$class",source.GetCompClassName()}};
-    for(const auto& name:source.GetPropertiesOrder())
-    {
-        const auto p=source.FindProperty(name);
-        if(p && (p->GetType() & ptParameter) && name!="Frequency" && name!="Delay")
-            source.GetPropertyValue(name,values[name]);
-    }
-    return values;
-}
 void Events(const MDMatrix<double>& history,double time,double begin,
     std::optional<double>& watermark,std::vector<double>& out)
 {
@@ -49,6 +38,9 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
         (request.label=="target" || request.label=="foil"),"invalid_recognition_trial_identity");
     Require(request.resetPolicy==RecognitionResetPolicy::PerTrial ||
         request.resetPolicy==RecognitionResetPolicy::PreserveNeuronDynamics,"invalid_recognition_reset_policy");
+    Require(!request.recording || request.somaLayout==RecognitionSomaLayout::LearnerTopology,"unsupported_full_receiver_recording");
+    Require(request.somaLayout==RecognitionSomaLayout::LearnerTopology ||
+        request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver,"invalid_recognition_soma_layout");
     Require(Detail::Finite(request.duration) && request.duration>0. && request.maximumSamples>=2 &&
         double(request.maximumSamples)<=9007199254740991.,
         "invalid_recognition_trial_budget");
@@ -65,14 +57,15 @@ void NativeRecognitionTrialExecutor::Queue(NativeRecognitionTrialRequest request
     Require(NmsdkTools::CanonicalModelDataSha256(values).toStdString()==request.patternHash,"recognition_pattern_hash_mismatch");
     Require(seen.insert({request.runId,request.trialId}).second,"reused_recognition_trial_id");
     current.emplace();current->request=std::move(request);queued=true;
-    physical.reset();watched.clear();sourceParameters.clear();source={};zone={};
+    physical.reset();watched.clear();sourceGuard.Clear();source={};zone={};
     lastStimulus.reset();lastSpike.reset();lastSample.reset();saved=false;
 }
 
 void NativeRecognitionTrialExecutor::Check(const NativeProbeBindings& b) const
 {
     Require(physical && ownerLife.IsCurrent() && b.owner==physical->owner &&
-        b.neuron.Get()==physical->neuron.Get() && b.dataset.Get()==physical->dataset.Get() && b.somas==physical->somas,
+        b.neuron.Get()==physical->neuron.Get() && b.dataset.Get()==physical->dataset.Get() && b.somas==physical->somas &&
+        b.inputCount==physical->inputCount && b.branch==physical->branch,
         "recognition_trial_graph_or_lifecycle_changed");
     RequireNativeCalculationScheduleAncestors(*b.owner);
     NmsdkTools::RequireNativeOperationsUnchanged(*b.owner,operationSequence);
@@ -92,7 +85,7 @@ void NativeRecognitionTrialExecutor::Check(const NativeProbeBindings& b) const
         b.dataset->NumSamples.GetData()==1 && b.dataset->NumFeatures.GetData()==1 &&
         b.dataset->MaxSpikesPerFeature.GetData()==current->request.pattern.GetRows() && b.dataset->Iteration.GetData()==0 &&
         NativeTrainingPatternEqual(b.dataset->MatrixData.GetData(),current->request.pattern),"recognition_presentation_changed");
-    Require(Parameters(*source)==sourceParameters && source->Delay.GetData()==0. &&
+    Require(sourceGuard.Unchanged(source.Get()) && source->Delay.GetData()==0. &&
         b.dataset->StateGeneration.GetData()==2 && !b.dataset->AdvanceSampleAfterBurst.GetData() &&
         b.dataset->Delay.GetData()==std::max(oldDelay,current->request.duration+2./current->frequencyHz),
         "recognition_stimulus_control_changed");
@@ -118,6 +111,15 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
         revision=readRevision;current->modelBefore=revision(true);
         Require(!current->modelBefore.empty(),"missing_recognition_model_revision");
         Require(current->request.pattern.GetRows()==b.inputCount,"recognition_input_dimension_mismatch");
+        if(current->request.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver)
+        {
+            const int count=b.neuron->NumSomaMembraneParts.GetData();
+            Require(count>0 && b.somas.size()==std::size_t(count),"recognition_full_receiver_soma_count");
+            for(int i=0;i<count;++i)
+                Require(b.somas[i] && b.neuron->GetComponentL<NPulseMembrane>("Soma"+std::to_string(i+1),true)==b.somas[i],
+                    "recognition_full_receiver_soma_binding");
+        }
+        else Require(b.somas.size()==(b.branch?1u:std::size_t(b.inputCount)),"missing_recognition_somas");
         const double frequency=b.owner->GetTimeStep();
         Require(Detail::Finite(frequency) && frequency>0. && Detail::Finite(time),"invalid_recognition_clock");
         current->frequencyHz=frequency;current->begin=time;current->end=time+current->request.duration;
@@ -175,7 +177,7 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
             "recognition_reset_retained_spikes");
         b.dataset->Delay=std::max(oldDelay,current->request.duration+2./frequency);
         b.dataset->AdvanceSampleAfterBurst=false;b.dataset->StateGeneration=2;
-        sourceParameters=Parameters(*source);
+        sourceGuard.Capture(source.Get());
         std::set<UContainer*> seenNodes;
         std::function<void(UEPtr<UContainer>)> collect=[&](UEPtr<UContainer> node) {
             Require(node && seenNodes.insert(node.Get()).second,"invalid_recognition_tree");
@@ -184,7 +186,6 @@ void NativeRecognitionTrialExecutor::BeforeChildren(const NativeProbeBindings& b
             for(const auto& name:names)collect(node->GetComponent(name,true));
         };
         collect(b.neuron.Get());collect(b.dataset.Get());
-        Require(b.somas.size()==(b.branch?1u:std::size_t(b.inputCount)),"missing_recognition_somas");
         Require(revision(true)==current->modelBefore,"recognition_prepare_changed_model");
         current->armed=true;queued=false;running=true;Check(b);
         if(current->request.recording && current->request.recording->onPrepared)

@@ -66,6 +66,7 @@
 - [`NAxoneSegment`](Components/NAxoneSegment.md) — сегмент LTZone ± инерция
 - [`NAxoneChain`](Components/NAxoneChain.md) — цепочка сегментов
 - [`NAxoneChainAndDelay`](Components/NAxoneChainAndDelay.md) — Segment↔Delay (миелин-подобная схема)
+- [`NAxoneTreeChain`](Components/NAxoneTreeChain.md) — составное дерево цепочек; исходники ожидают runtime-приёмки
 
 ## Классификаторы / Рефлексы / Предсказатели / Эффекторы / Логика / Решатель
 - Классификаторы:
@@ -350,6 +351,7 @@ The full list of registrations (`Core/NPulseLibrary.cpp`) is very large. Below i
 - [`NAxoneSegment`](Components/NAxoneSegment.md) — LTZone segment ± inertia
 - [`NAxoneChain`](Components/NAxoneChain.md) — segment chain
 - [`NAxoneChainAndDelay`](Components/NAxoneChainAndDelay.md) — Segment↔Delay (myelin-like)
+- [`NAxoneTreeChain`](Components/NAxoneTreeChain.md) — composite chain tree; source prepared, native validation pending
 
 ## Classifiers / Reflexes / Predictors / Effectors / Logic / Solver
 
