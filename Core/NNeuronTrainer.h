@@ -47,6 +47,15 @@ UProperty<int,NNeuronTrainer, ptPubParameter> StructureBuildMode;
 
 UProperty<int,NNeuronTrainer, ptPubParameter> CalculateMode;
 
+/// Нормировка в режиме 6. 0 — историческая, 1 — ближайшая амплитуда, 2 — без превышения цели.
+UProperty<int,NNeuronTrainer,ptPubParameter> AmplitudeNormalizationMode;
+/// Допуск в условных единицах для режимов 1 и 2. В режиме 2 допустим только недобор.
+UProperty<double,NNeuronTrainer,ptPubParameter> AmplitudeNormalizationTolerance;
+/// Ограничение числа возбуждающих синапсов на дендрите при нормировке. 0 — без ограничения.
+UProperty<int,NNeuronTrainer,ptPubParameter> MaxNormalizationSynapses;
+/// Достигнут предел роста либо невозможно уменьшить число синапсов ниже одного.
+UProperty<bool,NNeuronTrainer,ptPubState> NormalizationLimited;
+
 /// Имя класса, создающего генератор импульсов
 UProperty<std::string, NNeuronTrainer, ptPubParameter> PulseGeneratorClassName;
 
@@ -132,6 +141,8 @@ protected:
  std::vector<double> InitialDendritePotential;
  // Массив количества синапсов на дендрите
  std::vector<int> SynapseNum;
+ std::vector<double> PreviousSynapseAmplitudeDifference;
+ std::vector<bool> HasPreviousSynapseAmplitudeDifference;
 
  // Обрабатываемый по счёту дендрит
  int dend_counter;
@@ -226,6 +237,9 @@ bool SetUseFixedLTZThreshold(const bool &value);
 /// Сопротивление нарастающих синапсов
 bool SetSynapseResistanceStep(const double &value);
 
+bool SetNormalizationMode(const int &value);
+bool SetNormalizationTolerance(const double &value);
+bool SetNormalizationLimit(const int &value);
 /// Установка флага включения DEBUG-логирования обучения
 bool SetEnableDebug(const bool &value);
 

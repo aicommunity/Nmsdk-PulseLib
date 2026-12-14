@@ -17,6 +17,7 @@ See file license.txt for more information
 #define NNEURONTRAINER_CPP
 
 #include "NNeuronTrainer.h"
+#include "AmplitudeNormalization.h"
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseLTZoneCommon.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseNeuron.h"
@@ -122,6 +123,10 @@ double NNeuronTrainer::GetSafeIterationLength(void) const
 NNeuronTrainer::NNeuronTrainer(void)
 : StructureBuildMode("StructureBuildMode",this,&NNeuronTrainer::SetStructureBuildMode),
   CalculateMode("CalculateMode",this,&NNeuronTrainer::SetCalculateMode),
+  AmplitudeNormalizationMode("AmplitudeNormalizationMode",this,&NNeuronTrainer::SetNormalizationMode),
+  AmplitudeNormalizationTolerance("AmplitudeNormalizationTolerance",this,&NNeuronTrainer::SetNormalizationTolerance),
+  MaxNormalizationSynapses("MaxNormalizationSynapses",this,&NNeuronTrainer::SetNormalizationLimit),
+  NormalizationLimited("NormalizationLimited",this),
   PulseGeneratorClassName("PulseGeneratorClassName",this,&NNeuronTrainer::SetPulseGeneratorClassName),
   NeuronClassName("NeuronClassName",this,&NNeuronTrainer::SetNeuronClassName),
   SynapseClassName("SynapseClassName",this,&NNeuronTrainer::SetSynapseClassName),
@@ -253,6 +258,21 @@ bool NNeuronTrainer::SetNumInputDendrite(const int &value)
  OldNumInputDendrite = NumInputDendrite;
  InputPattern.Resize(value,1);
  return true;
+}
+
+bool NNeuronTrainer::SetNormalizationMode(const int &value)
+{
+ return amplitude::ValidMode(value);
+}
+
+bool NNeuronTrainer::SetNormalizationTolerance(const double &value)
+{
+ return amplitude::ValidTolerance(value);
+}
+
+bool NNeuronTrainer::SetNormalizationLimit(const int &value)
+{
+ return value >= 0;
 }
 
 /// Максимальная длина дендрита
@@ -545,6 +565,10 @@ bool NNeuronTrainer::ADefault(void)
  NumInputDendrite = 1;
  OldNumInputDendrite = 0;
  MaxDendriteLength = 100;
+ AmplitudeNormalizationMode = amplitude::Legacy;
+ AmplitudeNormalizationTolerance = 1.0e-6;
+ MaxNormalizationSynapses = 0;
+ NormalizationLimited = false;
  LTZThreshold = 0.0117;
  FixedLTZThreshold = 0.0117;
  TrainingLTZThreshold = 100;
@@ -1436,6 +1460,12 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 		for(int i = 0; i < NumInputDendrite; i++)
 		{
 			// Если амплитуда дендрита уже нормализована - переходим к следующиму
+			if (dend_status[i] == amplitude::Add && MaxNormalizationSynapses.GetData() > 0 &&
+			    SynapseNum[i] >= MaxNormalizationSynapses.GetData())
+			{
+				dend_status[i] = amplitude::Finish;
+				NormalizationLimited = true;
+			}
 			if(!dend_status[i])
 			 continue;
 			// Добавляем синапс
@@ -1568,21 +1598,31 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 			if(!dend_status[i])
 			 continue;
 
-			// Если амплитуда меньше начальной - добавляем синапсы дальше
-			if(max_iter_dend_amp[i] < InitialDendritePotential[i] + 0.000005)
+			// Оценка амплитуды на сегменте тела в конце предъявления.
+			const double error = max_iter_dend_amp[i] - InitialDendritePotential[i];
+			const int mode = AmplitudeNormalizationMode.GetData();
+			const int limit = MaxNormalizationSynapses.GetData();
+			int action = amplitude::Decide(mode, AmplitudeNormalizationTolerance.GetData(),
+				max_iter_dend_amp[i], InitialDendritePotential[i], SynapseNum[i],
+				HasPreviousSynapseAmplitudeDifference[i], PreviousSynapseAmplitudeDifference[i]);
+			if (action == amplitude::Add && limit > 0 && SynapseNum[i] >= limit)
 			{
-				dend_status[i] = 2;
+				action = amplitude::Finish;
+				NormalizationLimited = true;
 			}
-			// В противном случае - удаляем синапс
-			else
-			{
-				dend_status[i] = -2;
-			}
+			if (mode == amplitude::NotAboveTarget && error > 0. && SynapseNum[i] == 1)
+				NormalizationLimited = true;
+			dend_status[i] = action;
+			PreviousSynapseAmplitudeDifference[i] = error;
+			HasPreviousSynapseAmplitudeDifference[i] = true;
 
 			if (EnableDebug && RDK::GetLogger())
 			{
 				std::ostringstream oss;
+				oss.precision(17);
 				oss << "SomaSynapseNormalization: iter done; i=" << i
+					<< " count=" << SynapseNum[i] << " mode=" << mode
+					<< " amplitude_difference=" << error
 					<< " max_iter_dend_amp=" << max_iter_dend_amp[i]
 					<< " InitialDendritePotential=" << (i < (int)InitialDendritePotential.size() ? InitialDendritePotential[i] : 0.0)
 					<< " dend_status=" << dend_status[i];
@@ -1680,6 +1720,9 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 			RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, __FUNCTION__, oss.str());
 		}
 
+		PreviousSynapseAmplitudeDifference.assign(NumInputDendrite, 0.);
+		HasPreviousSynapseAmplitudeDifference.assign(NumInputDendrite, false);
+		NormalizationLimited = false;
 		dend_status.assign(NumInputDendrite, 2); // Статус дендритов
 		dend_status[dend_index] = 0;
 		is_synchronizated = true; // Признак завершения синхронизации
