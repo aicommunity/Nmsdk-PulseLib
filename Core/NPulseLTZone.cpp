@@ -453,12 +453,15 @@ bool NPulseSimpleLTZone::AReset(void)
 bool NPulseSimpleLTZone::ACalculate2(void)
 {
  // Кэшируем часто используемые значения в начале метода
- const double potential = Potential.GetData();
+ double potential = Potential.GetData();
  const double maxFrequency = MaxFrequency.GetData();
  
  generator.Amplitude=PulseAmplitude;
  if(potential > maxFrequency)
-  Potential = maxFrequency;
+ {
+  potential = maxFrequency;
+  Potential = potential;
+ }
  if(potential > 0)
  {
   const double generatorFreq = generator.Frequency.GetData();
