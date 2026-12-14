@@ -24,6 +24,7 @@ See file license.txt for more information
 #include <sstream>
 #include "NNeuronLearner.h"
 #include "AutoPreset.h"
+#include "AmplitudeNormalization.h"
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseChannel.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseChannelCable.h"
@@ -1660,8 +1661,8 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
  {
   SynapseStatus[num] = 0;
  }
- else if((fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001) && !DendStatus[num]
-          && ((dt / fabs(dt)) * (AmpDifference[num] / fabs(AmpDifference[num])) < 0)
+ else if ((fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001) && !DendStatus[num]
+          && amplitude::Crossed(dt, AmpDifference[num])
           && (fabs(dt) <= fabs(AmpDifference[num])))
  {
   SynapseStatus[num] = 0;
