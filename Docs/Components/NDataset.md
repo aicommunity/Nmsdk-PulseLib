@@ -10,7 +10,7 @@
 
 ```text
 #NDataset;MaxSpikes=3
-feat0;feat1
+class;feat0;feat1
 0;0.01;0.05
 ;-1;0.02
 ;-1;-1
