@@ -4,6 +4,8 @@
 #include "NDataset.h"
 
 #include <fstream>
+#include <limits>
+#include "../../../Rdk/Core/Utilities/USupport.h"
 #include <vector>
 #include <charconv>
 #include <cmath>
@@ -24,32 +26,6 @@ std::string TrimToken(const std::string& value)
     const auto first=value.find_first_not_of(" \t\r\n\f\v");
     if(first==std::string::npos)return {};
     return value.substr(first,value.find_last_not_of(" \t\r\n\f\v")-first+1);
-}
-
-bool ParseInteger(std::string token,int& value)
-{
-    token=TrimToken(token);
-    if(!token.empty() && token[0]=='+')
-    {
-        token.erase(0,1);
-        if(!token.empty() && (token[0]=='+' || token[0]=='-'))return false;
-    }
-    if(token.empty())return false;
-    const auto parsed=std::from_chars(token.data(),token.data()+token.size(),value);
-    return parsed.ec==std::errc{} && parsed.ptr==token.data()+token.size();
-}
-
-bool ParseFiniteDouble(std::string token,double& value)
-{
-    token=TrimToken(token);
-    if(!token.empty() && token[0]=='+')
-    {
-        token.erase(0,1);
-        if(!token.empty() && (token[0]=='+' || token[0]=='-'))return false;
-    }
-    if(token.empty())return false;
-    const auto parsed=std::from_chars(token.data(),token.data()+token.size(),value,std::chars_format::general);
-    return parsed.ec==std::errc{} && parsed.ptr==token.data()+token.size() && std::isfinite(value);
 }
 
 int CountDelimiter(const std::string &line, char delimiter)
@@ -79,7 +55,7 @@ bool ParseMaxSpikesFromMeta(const std::string &line, int &max_spikes)
     else if(IsSpace(text[0]))text=TrimToken(text);
     else return false;
     if(text.compare(0,key.size(),key)!=0)return false;
-    return ParseInteger(text.substr(key.size()),max_spikes) && max_spikes>=1;
+    return RDK::ParseXmlNumber(text.substr(key.size()),max_spikes) && max_spikes>=1;
 }
 
 /// Parse one data row: optional leading class token, then exactly num_features doubles.
@@ -105,7 +81,7 @@ bool ParseFeatureRow(const std::string &line, char delimiter, int num_features,
     size_t offset=0;
     if(parse_class)
     {
-        if(fields.empty() || !ParseInteger(fields[0],class_out))return false;
+        if(fields.empty() || !RDK::ParseXmlNumber(fields[0],class_out))return false;
         offset=1;
     }
     else if(fields.size()==size_t(num_features)+1 && TrimToken(fields[0]).empty())offset=1;
@@ -113,7 +89,7 @@ bool ParseFeatureRow(const std::string &line, char delimiter, int num_features,
     for(size_t index=offset;index<fields.size();++index)
     {
         double value=0.;
-        if(!ParseFiniteDouble(fields[index],value))return false;
+        if(!RDK::ParseXmlNumber(fields[index],value))return false;
         values.push_back(value);
     }
     return true;
@@ -254,6 +230,7 @@ NDataset::FileLoadResult NDataset::TreatDataFromFile(void)
         if(!TrimToken(line).empty())
             data_lines.push_back(line);
     }
+    if(file_dataset.bad())return FileLoadResult::Invalid;
     file_dataset.close();
 
     if(data_lines.empty())

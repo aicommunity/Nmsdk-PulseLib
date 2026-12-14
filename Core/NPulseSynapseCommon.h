@@ -27,7 +27,7 @@ class NPulseNeuron;
 class RDK_LIB_TYPE NPulseSynapseCommon: public UNet
 {
 public: //  
-/// Тип синапса: <0 — тормозной (ингибиторный), >0 — возбуждающий (эксайтаторный)
+/// Отрицательный Type соответствует возбуждающему синапсу, положительный — тормозному.
 UProperty<double,NPulseSynapseCommon, ptPubParameter> Type;
 
 /// Амплитуда входных импульсов

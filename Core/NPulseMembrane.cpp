@@ -19,6 +19,8 @@ See file license.txt for more information
 #include <algorithm>
 #include "NPulseMembrane.h"
 
+#include "PulseChildLayout.h"
+
 namespace NMSDK {
 
 namespace {
@@ -367,6 +369,20 @@ bool NPulseMembrane::ADefault(void)
 // после настройки параметров
 // Автоматически вызывает метод Reset() и выставляет Ready в true
 // в случае успешной сборки
+static void initMembraneChildren(NPulseMembrane &part)
+{
+ // Structural edits and XML loading can replace children after Init() has
+ // already visited this membrane. Ready does not imply InitFlag. Respect
+ // deliberately disabled components and never reset a running sibling.
+ if(!part.IsInit() || !part.GetActivity()) return;
+ for(int i=0;i<part.GetNumComponents();++i)
+ {
+  auto child=part.GetComponentByIndex(i);
+  if(child && child->GetActivity() && !child->IsInit())
+   child->Init();
+ }
+}
+
 bool NPulseMembrane::ABuild(void)
 {
  if(!Storage)
@@ -377,6 +393,11 @@ bool NPulseMembrane::ABuild(void)
  // Init() walk, so remember the live state and apply it to newly added children.
  const bool activate_new_synapses = GetActivity();
  const bool initialize_new_synapses = IsInit();
+ PulseChildLayout layout(*this);
+ const int excCount=NumExcitatorySynapses.GetData();
+ const int inhCount=NumInhibitorySynapses.GetData();
+ const double firstExc=1.6;
+ const double firstInh=std::max(5.25,firstExc+3.5*excCount);
  UEPtr<NPulseChannelCommon> exc_channel;
  UEPtr<NPulseChannelCommon> inh_channel;
  bool res=true;
@@ -397,7 +418,7 @@ bool NPulseMembrane::ABuild(void)
   }
 //  ExcitatoryChannels.resize(1);
 //  ExcitatoryChannels[0]=exc_channel;
-  exc_channel->SetCoord(membraneChannelCoord(kMemExcRowY0, num_exc));
+  layout.place(*exc_channel,17.8,firstExc+1.75*std::max(0,excCount-1));
   if(!channel_existed && activate_new_synapses)
   {
    exc_channel->SetActivity(true);
@@ -431,7 +452,7 @@ bool NPulseMembrane::ABuild(void)
    synapse->Type = -1;
 //   ExcitatorySynapses.push_back(synapse);
    res&=CreateLink(synapse->GetName(),"Output","ExcChannel","SynapticInputs");
-   synapse->SetCoord(membraneSynapseCoord(kMemExcRowY0, i));
+   layout.place(*synapse,0.3,firstExc+3.5*i);
    synapse->RebuildInternalLinks();
    if(!synapse_existed && activate_new_synapses)
    {
@@ -456,8 +477,7 @@ bool NPulseMembrane::ABuild(void)
 
 //  InhibitoryChannels.resize(1);
 //  InhibitoryChannels[0]=inh_channel;
-  const double inh_y0 = membraneInhRowY0(num_exc);
-  inh_channel->SetCoord(membraneChannelCoord(inh_y0, num_inh));
+  layout.place(*inh_channel,17.8,firstInh+1.75*std::max(0,inhCount-1));
   if(!channel_existed && activate_new_synapses)
   {
    inh_channel->SetActivity(true);
@@ -492,7 +512,7 @@ bool NPulseMembrane::ABuild(void)
 
  //  InhibitorySynapses.push_back(synapse);
    res&=CreateLink(synapse->GetName(),"Output","InhChannel","SynapticInputs");
-   synapse->SetCoord(membraneSynapseCoord(inh_y0, i));
+   layout.place(*synapse,0.3,firstInh+3.5*i);
    synapse->RebuildInternalLinks();
    if(!synapse_existed && activate_new_synapses)
    {
@@ -505,6 +525,7 @@ bool NPulseMembrane::ABuild(void)
 
  if(!NPulseMembraneCommon::ABuild())
   return false;
+ initMembraneChildren(*this);
  return true;
 }
 
@@ -513,6 +534,7 @@ bool NPulseMembrane::AReset(void)
 {
  if(!NPulseMembraneCommon::AReset())
   return false;
+ initMembraneChildren(*this);
  return true;
 }
 

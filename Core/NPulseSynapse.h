@@ -42,6 +42,9 @@ UProperty<bool,NPulseSynapse, ptPubParameter> UsePulseSignal;
 /// Флаг включения пресинаптического торможения
 UProperty<bool,NPulseSynapse, ptPubParameter> UsePresynapticInhibition;
 
+/// CEUR 1452 (2015), eq. (2). Clip negative conductance even during a pulse.
+UProperty<bool,NPulseSynapse, ptPubParameter> UseClippedInhibition;
+
 public: //   
 
 protected: //  
@@ -136,14 +139,14 @@ virtual bool ACalculate2(void);
 /// never started. Apply a small residual only while input is active — flooring
 /// the gate during dissociation leaked DC and inflated soma amp at long L.
 inline double PresynapticInhibitionConductance(
- double output_const, double inhibition_coeff, double pre, bool input_active)
+ double output_const, double inhibition_coeff, double pre, bool input_active, bool clip=false)
 {
  if(inhibition_coeff <= 0.0)
   return output_const * pre;
  double gate = 1.0 - inhibition_coeff * pre;
  if(gate >= 0.0)
   return output_const * gate * pre;
- if(!input_active)
+ if(clip || !input_active)
   return 0.0;
  constexpr double kPsiMinGate = 0.05;
  double min_gate = kPsiMinGate;

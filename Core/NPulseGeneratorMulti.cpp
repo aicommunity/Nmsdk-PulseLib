@@ -19,6 +19,7 @@ See file license.txt for more information
 #include <cstdlib>
 #include <cstdio>
 #include "NPulseGeneratorMulti.h"
+#include "NPulseEventHistory.h"
 //#include "NPulseChannel.h"
 
 
@@ -109,10 +110,7 @@ bool NPulseGeneratorMulti::SetDelays(const MDMatrix<double> &value)
  if(value.GetRows()!=1)
      return false;
 
- //int c = value.GetCols();
- //int r = value.GetRows();
- int num_pulses = value.GetCols();
- PulseCount.SetDataDirect(num_pulses);
+ PulseCount.SetDataDirect(value.GetCols());
  Ready=false;
  return true;
 }
@@ -178,9 +176,8 @@ bool NPulseGeneratorMulti::ADefault(void)
  Output.Assign(1,1,0.0);
  OutputPotential.Assign(1,1,0.0);
  OutputFrequency.Assign(1,1,0.0);
- // No emission is an empty list; time zero is a valid actual event.
- OutputPulseTimes.Resize(1,0);
  AvgFrequencyCounter->clear();
+ OutputPulseTimes.Resize(1,0);
 
  return NSource::ADefault();
 }
@@ -373,31 +370,8 @@ bool NPulseGeneratorMulti::ACalculate(void)
   */
  }
 
- list<double>::iterator I,J,K;
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
-
- if(AvgFrequencyCounter->size()>1)
- {
-  while(I != J)
-  {
-   double diff=Environment->GetTime().GetDoubleTime()-*I;
-   if(diff>AvgInterval)// && AvgFrequencyCounter->size()>3)
-   {
-	K=I;
-	++I;
-	AvgFrequencyCounter->erase(K);
-   }
-   else
-	++I;
-  }
- }
-
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
- OutputPulseTimes.Resize(1,int(AvgFrequencyCounter->size()));
- for(int i=0;i<OutputPulseTimes.GetCols();i++,++I)
-  OutputPulseTimes(0,i)=*I;
+ detail::PublishPulseTimes(AvgFrequencyCounter,OutputPulseTimes,
+                           Environment->GetTime().GetDoubleTime(),AvgInterval.GetData());
 
  return true;
 }

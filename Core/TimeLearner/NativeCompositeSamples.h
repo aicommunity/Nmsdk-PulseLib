@@ -37,7 +37,7 @@ class NativeCompositeSamples {
     std::shared_ptr<Data> data;
     Data& Writable() {
         if(!data)data=std::make_shared<Data>();
-        else if(!data.unique())data=std::make_shared<Data>(*data);
+        else if(data.use_count() != 1)data=std::make_shared<Data>(*data);
         return *data;
     }
     std::vector<NativeProbeSample>& Rich() {

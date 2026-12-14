@@ -176,8 +176,7 @@ bool NPulseSynapseCommon::AReset(void)
 {
  // Сброс временных переменных
  PreOutput=0;
- // Reset the exposed conductance together with secretion. A consumer must
- // not see the preceding trial's conductance before this synapse calculates.
+ // Clear the conductance together with its underlying state.
  Output.ToZero();
  InputPulseSignal=false;
  PulseSignalTemp=false;

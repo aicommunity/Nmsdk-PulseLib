@@ -87,7 +87,7 @@ bool NConstGenerator::AReset(void)
  // the model's constant rest value now, rather than retaining old dynamics.
  Output.Assign(1,1,Amplitude.GetData());
  UpdateOutputFlag=true;
- return NSource::AReset();
+ return true;
 }
 
 // Выполняет расчет этого объекта

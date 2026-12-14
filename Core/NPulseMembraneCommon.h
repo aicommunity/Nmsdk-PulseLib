@@ -72,6 +72,14 @@ bool SetUseAveragePotential(const bool &value);
 // Ионные механизмы
 // --------------------------
 size_t GetNumChannels(void) const;
+// Prepare a copied membrane for neuron wiring without changing synapse counts.
+bool BuildForWiring()
+{
+ if(!GetComponent("ExcChannel",true) || GetNumChannels()==0)
+  Ready=false;
+ return Build();
+}
+
 NPulseChannelCommon* GetChannel(size_t i);
 // --------------------------
 
