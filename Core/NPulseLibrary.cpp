@@ -14,6 +14,13 @@ See file license.txt for more information
 #define NPULSE_LIBRARY_CPP
 
 #include "NPulseLibrary.h"
+#include "NArticleNeuron.h"
+#include "NPulseProfile.h"
+#include "NPulseGridChannels.h"
+#include "NPulseChannelV01.h"
+#ifndef NMSDK_HISTORICAL_PULSE_GENERATOR
+#include "NPulseGeneratorGrid.h"
+#endif
 
 namespace NMSDK {   
 
@@ -62,6 +69,120 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
 
  {
  UContainer *cont;
+
+ cont=new NPulseRestSource;
+ cont->SetName("Source");
+ cont->Default();
+ UploadClass("NPulseRestSource",cont);
+ cont=new NPulseSynapseMidpoint;
+ cont->SetName("Synapse");
+ cont->Default();
+ UploadClass("NPulseSynapseMidpoint",cont);
+ cont=new NPulseSynapseEdges;
+ cont->SetName("Synapse");
+ cont->Default();
+ UploadClass("NPulseSynapseEdges",cont);
+ cont=new NPulseLTZoneProfile;
+ cont->SetName("PulseLTZone");
+ cont->Default();
+ UploadClass("NPulseLTZoneProfile",cont);
+ cont=new NPulseChannelCascade;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelCascade",cont);
+ cont=new NPulseChannelProfile;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelProfile",cont);
+ cont=new NPulseSynapseProfile;
+ cont->SetName("Synapse");
+ cont->Default();
+ UploadClass("NPulseSynapseProfile",cont);
+ cont=new NPulseChannelMidpoint;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelMidpoint",cont);
+ cont=new NPulseChannelRestMidpoint;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelRestMidpoint",cont);
+ cont=new NPulseLTZoneMidpoint;
+ cont->SetName("PulseLTZone");
+ cont->Default();
+ UploadClass("NPulseLTZoneMidpoint",cont);
+ cont=new NPulseChannelZeroStart;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelZeroStart",cont);
+ cont=new NPulseChannelV01;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelV01",cont);
+ cont=new NPulseChannelV01Midpoint;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelV01Midpoint",cont);
+ cont=new NPulseChannelGrid;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelGrid",cont);
+ cont=new NPulseChannelIaFGrid;
+ cont->SetName("Channel");
+ cont->Default();
+ UploadClass("NPulseChannelIaFGrid",cont);
+ cont=new NPulseLTZoneIaFGrid;
+ cont->SetName("PulseLTZone");
+ cont->Default();
+ UploadClass("NPulseLTZoneIaFGrid",cont);
+
+ cont=new NArticleNeuron;
+ cont->SetName("ArticleNeuron");
+ cont->Default();
+ UploadClass("NArticleNeuron",cont);
+
+ // Editable initial settings. The 2015 relay uses a filtered, zero-based
+ // potential. Historical experiments provide their own physical parameters.
+ auto article2015=new NArticleNeuron;
+ article2015->Default();
+ article2015->SetName("Article2015");
+ article2015->ModelVariant=1;
+ article2015->UseGeneratorInertia=true;
+ article2015->PositiveRestPotential=1.;
+ article2015->ThresholdOn=.0117;
+ article2015->ThresholdOff=0.;
+ article2015->Build();
+ UploadClass("NArticleNeuron2015",article2015);
+
+ // N01 / SimpleNeuronTest. Unit input/output levels represent the MDL
+ // pulses of 100. The feedback gain restores their original amplitude.
+ auto early=new NArticleNeuron;
+ early->Default();
+ early->SetName("ArticleN01");
+ early->ModelVariant=2;
+ early->Nd=4;
+ early->UseGeneratorInertia=true;
+ early->UsePresynapticInhibition=true;
+ early->InhibitionCoeff=1.;
+ early->SynapseResistance=1.;
+ early->MembraneResistance=1.;
+ early->FeedbackResistance=1.;
+ early->MembraneCapacity=.1;
+ early->DissociationTC=.1;
+ early->PositiveRestPotential=100.;
+ early->NegativeRestPotential=-100.;
+ early->ThresholdOn=10.;
+ early->ThresholdOff=0.;
+ early->FeedbackCoefficient=100.;
+ early->Build();
+ UploadClass("NArticleNeuronN01",early);
+
+ auto article2022=new NArticleNeuron;
+ article2022->Default();
+ article2022->SetName("Article2022");
+ article2022->UsePresynapticInhibition=true;
+ article2022->UseGeneratorInertia=true;
+ article2022->Build();
+ UploadClass("NArticleNeuron2022Table",article2022);
 
  cont=new NNet;
  cont->SetName("Net");
@@ -125,6 +246,13 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("PGenerator");
  cont->Default();
  UploadClass("NPulseGeneratorTransit",cont);
+
+#ifndef NMSDK_HISTORICAL_PULSE_GENERATOR
+ cont=new NPulseGeneratorGrid;
+ cont->SetName("PGeneratorGrid");
+ cont->Default();
+ UploadClass("NPulseGeneratorGrid",cont);
+#endif
 
  cont=new NPulseGeneratorMulti;
  cont->SetName("PGeneratorMulti");
@@ -1598,6 +1726,21 @@ cont->Build();
 UploadClass("NOdeSolver",cont);
 
 #endif
+
+ // The historical 1x4 and 4x4 prototypes set only the scalar length.
+ // Keep them available for projects that inherit their original topology.
+ // Mode 2 reads one dendrite length per soma compartment.
+ auto registerDendrites = [&](const char *name,int soma) {
+  auto cell=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  cell->LTMembraneClassName="";
+  cell->StructureBuildMode=2;
+  cell->NumSomaMembraneParts=soma;
+  cell->NumDendriteMembranePartsVec=std::vector<int>(soma,3);
+  if(cell->Build())
+   UploadClass(name,cell);
+ };
+ registerDendrites("NPNeuron1x4Dendrites",1);
+ registerDendrites("NPNeuron4x4Dendrites",4);
 
  return;
 

@@ -113,6 +113,9 @@ virtual bool AReset(void);
 
 // Выполняет расчет этого объекта
 virtual bool ACalculate(void);
+
+private:
+bool CheckParameters(size_t width, double rate);
 // --------------------------
 };
 

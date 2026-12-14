@@ -200,7 +200,7 @@ graph TB
 - **`UsePresynapticInhibition`** (bool) — использовать пресинаптическое торможение. Если `true`, выходной ток рассчитывается с учетом пресинаптического торможения. Значение по умолчанию: false
 
 **Наследуемые параметры от NPulseSynapseCommon:**
-- `Type` (double) — тип синапса (<0 — тормозной, >0 — возбуждающий)
+- `Type` (double) — тип синапса (<0 — возбуждающий, >0 — тормозной)
 - `PulseAmplitude` (double) — амплитуда импульса
 - `Resistance` (double) — сопротивление синапса (по умолчанию: 1.0e9)
 - `Weight` (double) — вес синапса
@@ -286,7 +286,7 @@ synapse->UsePulseSignal = true;         // Использовать импуль
 synapse->UsePresynapticInhibition = false; // Без пресинаптического торможения
 
 // Настройка типа и веса
-synapse->Type = 1.0;                    // Возбуждающий синапс
+synapse->Type = -1.0;                    // Возбуждающий синапс
 synapse->PulseAmplitude = 1.0;          // Амплитуда импульса
 synapse->Resistance = 1.0e9;            // Сопротивление синапса
 synapse->Weight = 1.0;                  // Вес синапса

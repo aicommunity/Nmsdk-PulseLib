@@ -171,6 +171,8 @@ bool NPulseSynapseCommon::AReset(void)
 {
  // Сброс временных переменных
  PreOutput=0;
+ // Clear the conductance together with its underlying state.
+ Output.ToZero();
  InputPulseSignal=false;
  PulseSignalTemp=false;
 

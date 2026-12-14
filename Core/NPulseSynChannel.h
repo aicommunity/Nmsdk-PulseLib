@@ -20,12 +20,20 @@ See file license.txt for more information
 
 namespace NMSDK {
 
+enum class SynChannelInput { Potential, Level, Conductance };
+
 class RDK_LIB_TYPE NPulseSynChannel: public NPulseChannel
 {
 public: //  
 /// Параметры синапсов
 /// Амплитуда входных импульсов
 UProperty<double,NPulseSynChannel, ptPubParameter> PulseAmplitude;
+/// 0: historical parent routing, 1: direct sources, 2: separate ports.
+UProperty<int,NPulseSynChannel, ptPubParameter> SynapticInputMode;
+bool SetSynapticInputMode(const int &value);
+/// PulseLib 2012 reset convention. Only applied during AReset.
+UProperty<bool,NPulseSynChannel, ptPubParameter> ZeroInitialPotential;
+bool SetZeroInitialPotential(const bool &value);
 
 /// Постоянная времени выделения медиатора
 UProperty<double,NPulseSynChannel, ptPubParameter> SecretionTC;
@@ -54,7 +62,7 @@ double syn_output;
 
 protected: //  
 /// Массив признаков является ли вход синапсом или нет
-std::vector<bool> SynapseInputFlagsList;
+std::vector<SynChannelInput> InputRoles;
 
 public: // 
 // --------------------------
@@ -157,6 +165,9 @@ public: //
 /// Параметры синапсов
 /// Амплитуда входных импульсов
 UProperty<double,NContinuesSynChannel, ptPubParameter> PulseAmplitude;
+/// 0: historical parent routing, 1: direct sources, 2: separate ports.
+UProperty<int,NContinuesSynChannel, ptPubParameter> SynapticInputMode;
+bool SetSynapticInputMode(const int &value);
 
 /// Постоянная времени выделения медиатора
 UProperty<double,NContinuesSynChannel, ptPubParameter> SecretionTC;
@@ -184,7 +195,7 @@ protected: //
 
 protected: //  
 /// Массив признаков является ли вход синапсом или нет
-std::vector<bool> SynapseInputFlagsList;
+std::vector<SynChannelInput> InputRoles;
 
 public: // 
 // --------------------------

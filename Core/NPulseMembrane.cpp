@@ -19,36 +19,9 @@ See file license.txt for more information
 #include <algorithm>
 #include "NPulseMembrane.h"
 
+#include "PulseChildLayout.h"
+
 namespace NMSDK {
-
-namespace {
-// Default Modern Diagram layout (Dendrite1_85 exemplar for N=1).
-// Synapses in a left column; channel to the right at mid-Y of that column.
-constexpr double kMemSynX0     = 0.3;
-constexpr double kMemBlockW    = 7.0;   // ~one diagram card width in Coord
-// Was Syn→Channel ΔX≈7; add 1.5 blocks so multi-synapse links stay readable.
-constexpr double kMemChannelX  = kMemSynX0 + kMemBlockW + 1.5 * kMemBlockW; // 17.8
-constexpr double kMemExcRowY0  = 1.6;
-constexpr double kMemInhRowY0  = 5.25;
-constexpr double kMemSynPitchY = 3.5;
-
-inline MVector<double,3> membraneSynapseCoord(double rowY0, int index)
-{
- return MVector<double,3>(kMemSynX0, rowY0 + index * kMemSynPitchY, 0.0);
-}
-
-inline MVector<double,3> membraneChannelCoord(double rowY0, int numSynapses)
-{
- const int n = numSynapses > 0 ? numSynapses : 1;
- return MVector<double,3>(kMemChannelX, rowY0 + (n - 1) * kMemSynPitchY * 0.5, 0.0);
-}
-
-inline double membraneInhRowY0(int numExcSynapses)
-{
- const int nExc = numExcSynapses > 0 ? numExcSynapses : 0;
- return std::max(kMemInhRowY0, kMemExcRowY0 + nExc * kMemSynPitchY);
-}
-} // namespace
 
 // Методы
 // --------------------------
@@ -353,16 +326,32 @@ bool NPulseMembrane::ADefault(void)
 // после настройки параметров
 // Автоматически вызывает метод Reset() и выставляет Ready в true
 // в случае успешной сборки
+static void initMembraneChildren(NPulseMembrane &part)
+{
+ // Structural edits and XML loading can replace children after Init() has
+ // already visited this membrane. Ready does not imply InitFlag. Respect
+ // deliberately disabled components and never reset a running sibling.
+ if(!part.IsInit() || !part.GetActivity()) return;
+ for(int i=0;i<part.GetNumComponents();++i)
+ {
+  auto child=part.GetComponentByIndex(i);
+  if(child && child->GetActivity() && !child->IsInit())
+   child->Init();
+ }
+}
+
 bool NPulseMembrane::ABuild(void)
 {
  if(!Storage)
   return true;
+ PulseChildLayout layout(*this);
+ const int excCount=NumExcitatorySynapses.GetData();
+ const int inhCount=NumInhibitorySynapses.GetData();
+ const double firstExc=1.6;
+ const double firstInh=std::max(5.25,firstExc+3.5*excCount);
  UEPtr<NPulseChannelCommon> exc_channel;
  UEPtr<NPulseChannelCommon> inh_channel;
  bool res=true;
-
- const int num_exc = int(NumExcitatorySynapses);
- const int num_inh = int(NumInhibitorySynapses);
 
  if(!ExcChannelClassName->empty())
  {
@@ -375,7 +364,7 @@ bool NPulseMembrane::ABuild(void)
   }
 //  ExcitatoryChannels.resize(1);
 //  ExcitatoryChannels[0]=exc_channel;
-  exc_channel->SetCoord(membraneChannelCoord(kMemExcRowY0, num_exc));
+  layout.place(*exc_channel,17.8,firstExc+1.75*std::max(0,excCount-1));
 
   int old_ex_synapses=int(ExcitatorySynapses.size());
 
@@ -400,7 +389,7 @@ bool NPulseMembrane::ABuild(void)
    synapse->Type = -1;
 //   ExcitatorySynapses.push_back(synapse);
    res&=CreateLink(synapse->GetName(),"Output","ExcChannel","SynapticInputs");
-   synapse->SetCoord(membraneSynapseCoord(kMemExcRowY0, i));
+   layout.place(*synapse,0.3,firstExc+3.5*i);
    synapse->RebuildInternalLinks();
   }
  }
@@ -417,8 +406,7 @@ bool NPulseMembrane::ABuild(void)
 
 //  InhibitoryChannels.resize(1);
 //  InhibitoryChannels[0]=inh_channel;
-  const double inh_y0 = membraneInhRowY0(num_exc);
-  inh_channel->SetCoord(membraneChannelCoord(inh_y0, num_inh));
+  layout.place(*inh_channel,17.8,firstInh+1.75*std::max(0,inhCount-1));
 
   int old_in_synapses=int(InhibitorySynapses.size());
   for(int i=NumInhibitorySynapses;i<old_in_synapses;i++)
@@ -444,13 +432,14 @@ bool NPulseMembrane::ABuild(void)
 
  //  InhibitorySynapses.push_back(synapse);
    res&=CreateLink(synapse->GetName(),"Output","InhChannel","SynapticInputs");
-   synapse->SetCoord(membraneSynapseCoord(inh_y0, i));
+   layout.place(*synapse,0.3,firstInh+3.5*i);
    synapse->RebuildInternalLinks();
   }
  }
 
  if(!NPulseMembraneCommon::ABuild())
   return false;
+ initMembraneChildren(*this);
  return true;
 }
 
@@ -459,6 +448,7 @@ bool NPulseMembrane::AReset(void)
 {
  if(!NPulseMembraneCommon::AReset())
   return false;
+ initMembraneChildren(*this);
  return true;
 }
 

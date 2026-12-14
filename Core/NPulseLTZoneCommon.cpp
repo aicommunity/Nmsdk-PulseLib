@@ -186,7 +186,8 @@ bool NPulseLTZoneCommon::ADefault(void)
 
  OutputPotential.Assign(1,1,0.0);
  OutputFrequency.Assign(1,1,0.0);
- OutputPulseTimes.Assign(1,1,0.0);
+ AvgFrequencyCounter->clear();
+ OutputPulseTimes.Resize(1,0);
 
  return true;
 }
@@ -213,7 +214,7 @@ bool NPulseLTZoneCommon::AReset(void)
  PulseFlag=false;
  OutputPotential.ToZero();
  OutputFrequency.ToZero();
- OutputPulseTimes.ToZero();
+ OutputPulseTimes.Resize(1,0);
 
  return true;
 }

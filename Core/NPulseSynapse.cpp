@@ -17,6 +17,7 @@ See file license.txt for more information
 #define NPULSE_SYNAPSE_CPP
 
 #include "NPulseSynapse.h"
+#include <cmath>
 #include "NPulseNeuron.h"
 #include "NPulseChannel.h"
 
@@ -33,7 +34,8 @@ NPulseSynapse::NPulseSynapse(void)
   InhibitionCoeff("InhibitionCoeff",this,&NPulseSynapse::SetInhibitionCoeff),
   TypicalPulseDuration("TypicalPulseDuration",this,&NPulseSynapse::SetTypicalPulseDuration),
   UsePulseSignal("UsePulseSignal",this,&NPulseSynapse::SetUsePulseSignal),
-  UsePresynapticInhibition("UsePresynapticInhibition",this,&NPulseSynapse::SetUsePresynapticInhibition)
+  UsePresynapticInhibition("UsePresynapticInhibition",this,&NPulseSynapse::SetUsePresynapticInhibition),
+  UseClippedInhibition("UseClippedInhibition",this)
 {
  VSecretionTC=1;
  VDissociationTC=1;
@@ -58,13 +60,13 @@ bool NPulseSynapse::SetPulseAmplitude(const double &value)
 // Постоянная времени выделения медиатора
 bool NPulseSynapse::SetSecretionTC(const double &value)
 {
- if(value <= 0)
+ if(!std::isfinite(value) || value <= 0)
   return false;
 
- // Do not clear Ready: mid-structure ApplyElementDefaults (and live tweaks)
- // must keep synapses calculable. Refresh discrete TC when TimeStep is set.
+ // A rebuild calls Reset and clears the accumulated transmitter.
+ // Only the coefficient changes. Build and Reset also refresh it.
  if(TimeStep != 0)
-  VSecretionTC = value * TimeStep;
+  VSecretionTC=value*TimeStep;
 
  return true;
 }
@@ -72,13 +74,13 @@ bool NPulseSynapse::SetSecretionTC(const double &value)
 // Постоянная времени распада медиатора
 bool NPulseSynapse::SetDissociationTC(const double &value)
 {
- if(value <= 0)
+ if(!std::isfinite(value) || value <= 0)
   return false;
 
- // Do not clear Ready: mid-structure ApplyElementDefaults (and live tweaks)
- // must keep synapses calculable. Refresh discrete TC when TimeStep is set.
+ // A rebuild calls Reset and clears the accumulated transmitter.
+ // Only the coefficient changes. Build and Reset also refresh it.
  if(TimeStep != 0)
-  VDissociationTC = value * TimeStep;
+  VDissociationTC=value*TimeStep;
 
  return true;
 }
@@ -185,6 +187,7 @@ bool NPulseSynapse::ADefault(void)
  Resistance=1.0e9;
 
  UsePresynapticInhibition=false;
+ UseClippedInhibition=false;
  UsePulseSignal=true;
 
  PulseCounter=0;
@@ -223,6 +226,9 @@ bool NPulseSynapse::AReset(void)
  if(!NPulseSynapseCommon::AReset())
   return false;
 
+ // The scheduler can change frequency without rebuilding a ready synapse.
+ VSecretionTC=SecretionTC*TimeStep;
+ VDissociationTC=DissociationTC*TimeStep;
  PulseCounter=0;
 
  return true;
@@ -257,10 +263,18 @@ bool NPulseSynapse::ACalculate2(void)
 
  if(is_spike && MainOwner && Owner)
  {
-  if(static_pointer_cast<NPulseChannel>(Owner)->Type() < 0)
-   static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActivePosInputs.GetData() + 1;
-  else
-   static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs = static_pointer_cast<NPulseNeuron>(MainOwner)->NumActiveNegInputs.GetData() + 1;
+  // A membrane owns its synapses directly. Older channel-owned layouts
+  // use the channel polarity, as before.
+  if(auto neuron=dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner))
+  {
+   auto channel=dynamic_pointer_cast<NPulseChannelCommon>(Owner);
+   const double polarity=channel ? channel->Type.GetData() : Type.GetData();
+   if(polarity<0. || polarity>0.)
+   {
+    auto &counter=polarity<0. ? neuron->NumActivePosInputs : neuron->NumActiveNegInputs;
+    counter=counter.GetData()+1;
+   }
+  }
  }
 
  double pulseAmplitudeVal = PulseAmplitude.GetData();
@@ -278,7 +292,7 @@ bool NPulseSynapse::ACalculate2(void)
   if(r > 0.0 && inhibitionCoeffVal > 0.0)
    OutputConstData=4.0*inhibitionCoeffVal/r;
   Output(0,0)=PresynapticInhibitionConductance(
-   OutputConstData, inhibitionCoeffVal, preOutputNewVal, input>0);
+   OutputConstData, inhibitionCoeffVal, preOutputNewVal, input>0, UseClippedInhibition.GetData());
  }
  else
   Output(0,0)=OutputConstData*preOutputNewVal;

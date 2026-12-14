@@ -83,8 +83,12 @@ bool NConstGenerator::ABuild(void)
 // Сброс процесса счета.
 bool NConstGenerator::AReset(void)
 {
+ if(!NSource::AReset()) return false;
+ // Preserve the first tick of existing models. NPulseRestSource opts in
+ // to publishing the amplitude before the first calculation.
+ Output.Assign(1,1,0.);
  UpdateOutputFlag=true;
- return NSource::AReset();
+ return true;
 }
 
 // Выполняет расчет этого объекта

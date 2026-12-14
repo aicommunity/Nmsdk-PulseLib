@@ -16,6 +16,8 @@ See file license.txt for more information
 #define NPAC_CPP
 
 #include "NPac.h"
+#include <cmath>
+#include <string>
 
 namespace NMSDK {
 
@@ -132,13 +134,41 @@ bool NPac::ADefault(void)
  return true;
 }
 
-// Обеспечивает сборку внутренней структуры объекта
-// после настройки параметров
-// Автоматически вызывает метод Reset() и выставляет Ready в true
-// в случае успешной сборки
+// Validate the active rectangle before updating any channel. The input
+// vector and its coefficients can change independently after Build().
+bool NPac::CheckParameters(size_t width, double rate)
+{
+ const auto &amp=PulseAmplitude.GetData();
+ const auto &gain=Gain.GetData();
+ const auto &rise=SecretionTC.GetData();
+ const auto &fall=DissociationTC.GetData();
+ const bool integrate=TCMode.GetData()==1;
+ auto invalid=[&](const char *name,size_t i,size_t j) {
+  LogMessageEx(RDK_EX_ERROR,__FUNCTION__,GetFullName()+": invalid "+
+                   name+"["+std::to_string(i)+"]["+std::to_string(j)+"]");
+  return false;
+ };
+ auto available=[](const auto &v,size_t i,size_t j) {
+  return i<v.size() && j<v[i].size() && std::isfinite(v[i][j]);
+ };
+ for(size_t i=0;i<Inputs->size();++i)
+  for(size_t j=0;j<width;++j)
+  {
+   if(!available(amp,i,j) || amp[i][j]==0.) return invalid("PulseAmplitude",i,j);
+   if(!available(gain,i,j)) return invalid("Gain",i,j);
+   if(!integrate) continue;
+   if(!available(rise,i,j) || !(rise[i][j]*rate>0.) || !std::isfinite(rise[i][j]*rate))
+    return invalid("SecretionTC",i,j);
+   if(!available(fall,i,j) || !(fall[i][j]*rate>0.) || !std::isfinite(fall[i][j]*rate))
+    return invalid("DissociationTC",i,j);
+  }
+ return true;
+}
+
 bool NPac::ABuild(void)
 {
- return true;
+ // The environment may set its frequency later, before the first tick.
+ return CheckParameters(Output.GetCols(),1.);
 }
 
 // Сброс процесса счета.
@@ -163,6 +193,11 @@ bool NPac::ACalculate(void)
  }
 
  int size=(int(min_input_data_size)<Output.GetCols())?int(min_input_data_size):Output.GetCols();
+ // Inputs now contains matrices. MDMatrix::operator! returns the norm,
+ // so a former pointer check would skip every nonzero input.
+ for(size_t i=0;i<Inputs->size();++i)
+  if(size && Inputs[i].GetRows()<1) return false;
+ if(!CheckParameters(size,TimeStep)) return false;
  double Ts;
  double input;
 
@@ -178,8 +213,6 @@ bool NPac::ACalculate(void)
   {
    for(int j=0;j<size;j++)
    {
-    if(!Inputs[i])
-     continue;
     input=Inputs[i](0,j);
 
     PreOutput[i][j]=input/PulseAmplitude[i][j];
@@ -193,8 +226,6 @@ bool NPac::ACalculate(void)
   {
    for(int j=0;j<size;j++)
    {
-    if(!Inputs[i])
-     continue;
     input=Inputs[i](0,j);
 
     Ts=(fabs(input)>0)?SecretionTC[i][j]:DissociationTC[i][j];
