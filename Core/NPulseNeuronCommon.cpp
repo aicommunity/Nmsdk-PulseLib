@@ -341,6 +341,9 @@ bool NPulseNeuronCommon::AReset(void)
  // Число связей организованных другими нейронами на этом
  NumActivePosInputs=0;
  NumActiveNegInputs=0;
+ ActiveOutputs.ToZero();
+ ActivePosInputs.ToZero();
+ ActiveNegInputs.ToZero();
 
  DendriticSumPotential.ToZero();
  SomaSumPotential.ToZero();

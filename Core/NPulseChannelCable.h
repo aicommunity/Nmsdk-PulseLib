@@ -58,6 +58,10 @@ UProperty<double, NPulseChannelCable, ptPubState> dt;
 /// 1/true -  CableMembraneResistance   D
 UProperty<bool, NPulseChannelCable, ptPubParameter> CalcMode;
 
+/// Carry the interior profile between ticks and cover the entire tick.
+UProperty<bool, NPulseChannelCable, ptPubParameter> ContinuousCable;
+bool SetContinuousCable(const bool &value);
+
 
 
 protected: //  

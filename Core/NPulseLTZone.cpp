@@ -18,6 +18,7 @@ See file license.txt for more information
 
 #include <numeric>
 #include "NPulseLTZone.h"
+#include "NPulseEventHistory.h"
 #include "NPulseChannel.h"
 #include "NPulseNeuron.h"
 
@@ -117,42 +118,8 @@ bool NPulseLTZoneThreshold::ACalculate2(void)
 
  OutputPotential(0,0)=Potential.GetData();
 
- list<double>::iterator I,J,K;
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
-
- if(AvgFrequencyCounter->size()>1)
- {
-  while(I != J)
-  {
-   if(current_time-*I>AvgInterval)// && AvgFrequencyCounter->size()>3)
-   {
-	K=I;
-	++I;
-	AvgFrequencyCounter->erase(K);
-   }
-   else
-	++I;
-  }
-
-  double frequency=0;
-  frequency=static_cast<double>(AvgFrequencyCounter->size());//accumulate(AvgFrequencyCounter->begin(),AvgFrequencyCounter->end(),frequency);
-  double interval=AvgFrequencyCounter->back()-AvgFrequencyCounter->front();
-  if(interval>0 && frequency>2)
-   OutputFrequency(0,0)=frequency/interval;
-  else
-  if(interval==0 && frequency>2);
-  else
-   OutputFrequency(0,0)=0;
- }
- else
-  OutputFrequency(0,0)=0;
-
- I=AvgFrequencyCounter->begin();
- J=AvgFrequencyCounter->end();
- OutputPulseTimes->Resize(1,int(AvgFrequencyCounter->size()));
- for(int i=0;i<int(AvgFrequencyCounter->size());i++,++I)
-  OutputPulseTimes(0,i)=*I;
+ detail::PublishZoneHistory(AvgFrequencyCounter,OutputPulseTimes,OutputFrequency,
+                            current_time,AvgInterval.GetData());
 
  if(MainOwner)
   dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs = dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs.GetData() + CachedNumAConnectors;//static_cast<double>(GetNumAConnectors(0));
@@ -212,7 +179,8 @@ bool NPulseLTZone::SetLTZIntegtation(const bool &value)
 // Флаг включения стабилизации длительности импульса
 bool NPulseLTZone::SetUseSpikeStabilizer(const bool &value)
 {
- TimeConstant.SetDataDirect(0.00144); // Force change time constant
+ // Preserve explicit integration time when stabilization is disabled.
+ if(value) TimeConstant.SetDataDirect(0.00144);
  return true;
 }
 // --------------------------
@@ -289,6 +257,8 @@ bool NPulseLTZone::ACalculate2(void)
   double timeConstantVal = TimeConstant.GetData();
   double thresholdVal = Threshold.GetData();
   double neuralPotentialVal = NeuralPotential.GetData();
+  // The disabled stabilizer bypasses its clamp, not the membrane input.
+  input=neuralPotentialVal;
   if(UseSpikeStabilizer.GetData())
   {
    input=(Output(0,0)>0)?-thresholdVal:neuralPotentialVal;
@@ -350,14 +320,9 @@ bool NContinuesLTZone::CheckComponentType(UEPtr<UContainer> comp) const
 // Восстановление настроек по умолчанию и сброс процесса счета
 bool NContinuesLTZone::ADefault(void)
 {
- NLTZone::ADefault();
-
- // Начальные значения всем параметрам
- PulseAmplitude=1;
- PulseLength=0.001;
- Threshold=0.0;
- AvgInterval=1;
-
+ if(!NPulseLTZoneCommon::ADefault()) return false;
+ // Retain the continuous variant's legacy grouping (one input per group).
+ NumChannelsInGroup=0;
  return true;
 }
 
@@ -373,17 +338,7 @@ bool NContinuesLTZone::ABuild(void)
 // Сброс процесса счета.
 bool NContinuesLTZone::AReset(void)
 {
- NLTZone::AReset();
- // Сброс временных переменных
- NeuralPotential=0;
- PrePotential=0;
- PulseCounter=0;
- AvgFrequencyCounter->clear();
- PulseFlag=false;
-
- OutputPotential.ToZero();
-
- return true;
+ return NPulseLTZoneCommon::AReset();
 }
 
 // Выполняет расчет этого объекта
@@ -498,12 +453,15 @@ bool NPulseSimpleLTZone::AReset(void)
 bool NPulseSimpleLTZone::ACalculate2(void)
 {
  // Кэшируем часто используемые значения в начале метода
- const double potential = Potential.GetData();
+ double potential = Potential.GetData();
  const double maxFrequency = MaxFrequency.GetData();
  
  generator.Amplitude=PulseAmplitude;
  if(potential > maxFrequency)
-  Potential = maxFrequency;
+ {
+  potential = maxFrequency;
+  Potential = potential;
+ }
  if(potential > 0)
  {
   const double generatorFreq = generator.Frequency.GetData();
@@ -523,7 +481,7 @@ bool NPulseSimpleLTZone::ACalculate2(void)
  OutputPotential(0,0)=generator.OutputPotential(0,0);
  OutputFrequency(0,0)=potential;
 
- OutputPulseTimes(0,0)=generator.OutputPulseTimes(0,0);
+ OutputPulseTimes=generator.OutputPulseTimes.GetData();
 
  if(MainOwner)
   dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs = dynamic_pointer_cast<NPulseNeuronCommon>(MainOwner)->NumActiveOutputs.GetData() + CachedNumAConnectors;//static_cast<double>(GetNumAConnectors(0));
