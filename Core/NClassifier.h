@@ -111,6 +111,7 @@ UProperty<bool, NClassifier, ptPubParameter> DataFromFile;
 
 /// Включить латеральное торможение
 UProperty<bool, NClassifier, ptPubParameter> UseLateralInhibition;
+UProperty<bool, NClassifier, ptPubParameter> UseAutoPreset;
 
 protected:
 
@@ -144,10 +145,10 @@ protected:
  // Генераторы импульсов
  std::vector<UEPtr<NPulseGeneratorTransit> > generators;
  // Обученные (обучающиеся) нейроны
- //std::vector<UEPtr<NNeuronTrainer> > trainers;
+ //std::vector<UEPtr<UNet> > trainers;
 
  // Группы обучающих нейронов
- std::vector<std::vector<UEPtr<NNeuronTrainer> > >groups_trainers;
+ std::vector<std::vector<UEPtr<UNet> > >groups_trainers;
 
 public: // 
 // --------------------------
