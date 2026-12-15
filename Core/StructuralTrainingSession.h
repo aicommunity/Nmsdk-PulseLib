@@ -41,7 +41,7 @@ public:
     ~StructuralTrainingSession();
     SessionView inspect() const;
     std::string save(bool wholeModel = false) const;
-    void restore(const std::string& xml);
+    void restore(const std::string& xml, double step = 0);
     void reset();
     void applyThreshold(double threshold, double outputThreshold);
     void begin(const TrainingRequest& request);

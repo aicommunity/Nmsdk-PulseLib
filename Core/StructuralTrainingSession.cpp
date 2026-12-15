@@ -386,9 +386,17 @@ std::string StructuralTrainingSession::save(bool wholeModel) const
     check(xml && *xml,"Snapshot failed");
     return xml;
 }
-void StructuralTrainingSession::restore(const std::string& xml)
+void StructuralTrainingSession::restore(const std::string& xml,double step)
 {
     p->state = Phase::Ready;
+    if(step!=0)
+    {
+        check(step>=1e-6 && step<=1,"Invalid snapshot step");
+        p->access([&](Network&,UNet& model){
+            const auto rate=static_cast<unsigned>(std::round(1./step));
+            if(model.GetTimeStep()!=rate) check(model.SetGlobalTimeStep(rate),"Step restore failed");
+        });
+    }
     check(!xml.empty() && MModel_LoadComponent(p->channel,p->path.c_str(),xml.c_str()) == RDK_SUCCESS,
           "Snapshot restore failed");
     p->access([](Network& net,UNet&){initialize(net.subject.Get());});
@@ -576,6 +584,12 @@ void StructuralTrainingSession::begin(const TrainingRequest& request)
                 StructuralNeuronController(node).visit([&](auto& n){
                     update(n.SynapseResistanceStep,config.addedResistance);
                 });
+                if (auto* trainer = dynamic_cast<NNeuronTrainer*>(node.Get()))
+                {
+                    update(trainer->AmplitudeNormalizationMode,config.normalization);
+                    update(trainer->AmplitudeNormalizationTolerance,config.tolerance);
+                    update(trainer->MaxNormalizationSynapses,config.maxSynapses);
+                }
                 if (auto* l = dynamic_cast<NNeuronLearner*>(node.Get()))
                     check(!config.preset || l->HasAnalyticalSeed(),"Analytical preset unavailable");
             }
@@ -628,6 +642,17 @@ void StructuralTrainingSession::present(const SpikePattern& pattern, double thre
     });
     p->state = Phase::Checking;
     p->restart();
+    p->access([&](Network& net,UNet&){
+        net.visit([&](auto& n){
+            if (net.kind==ModelKind::PCA) return;
+            for(int i=0;i<int(pattern.seconds.size());++i)
+            {
+                auto source=need<NPulseGeneratorTransit>(net.subject,"Source"+std::to_string(i+1));
+                check(std::abs(source->Delay.GetData()-n.Delay.GetData()-pattern.seconds[i])<1e-10,
+                    "Generator did not receive pattern "+pattern.id+", input "+std::to_string(i+1));
+            }
+        });
+    });
     p->limit = duration;
 }
 
@@ -663,17 +688,34 @@ void StructuralTrainingSession::tick()
                                                    : net.outputs.at(i)->Potential.GetData();
                 if (!training) p->response.prototypes.at(i).observe(t,output,potential);
                 if (!net.multi) frame.potentials.push_back(potential);
-                if (i) return;
-                frame.sum = sum;
-                frame.output = output;
+                if (count>1)
+                {
+                    if (!i) frame.details.reserve(count*(2+3*net.inputs));
+                    frame.details.push_back(potential);
+                    frame.details.push_back(sum);
+                }
+                if (!i) { frame.sum = sum; frame.output = output; }
                 for (int j = 0; j < net.inputs; ++j)
                 {
-                    frame.somas.push_back(n.SomaNeuronAmplitude(j+1,0));
+                    const double soma=n.SomaNeuronAmplitude(j+1,0);
+                    double dendrite;
                     if constexpr (std::is_same_v<std::decay_t<decltype(n)>,NNeuronLearner>)
-                        frame.dendrites.push_back(n.DendriteNeuronAmplitude(j+1,0));
-                    else frame.dendrites.push_back(n.NeuronAmplitude(j+1,0));
-                    auto src = need<NPulseGeneratorTransit>(node,"Source"+std::to_string(j+1));
-                    frame.sources.push_back(value(src->Output));
+                        dendrite=n.DendriteNeuronAmplitude(j+1,0);
+                    else dendrite=n.NeuronAmplitude(j+1,0);
+                    auto src=need<NPulseGeneratorTransit>(node,"Source"+std::to_string(j+1));
+                    const double signal=value(src->Output);
+                    if (count>1)
+                    {
+                        frame.details.push_back(soma);
+                        frame.details.push_back(dendrite);
+                        frame.details.push_back(signal);
+                    }
+                    if (!i)
+                    {
+                        frame.somas.push_back(soma);
+                        frame.dendrites.push_back(dendrite);
+                        frame.sources.push_back(signal);
+                    }
                 }
             });
         }

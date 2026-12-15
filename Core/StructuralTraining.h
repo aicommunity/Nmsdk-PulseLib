@@ -65,6 +65,8 @@ struct Sample
 {
     double time = 0, sum = 0, output = 0;
     Values sources, dendrites, somas, classes, potentials, prototypes;
+    // Per prototype: LTZ, sum, then soma/dendrite/input triples.
+    Values details;
 };
 
 struct TrainingIterationRecord
