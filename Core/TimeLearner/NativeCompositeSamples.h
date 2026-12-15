@@ -68,6 +68,10 @@ public:
     NativeCompositeSamples(std::initializer_list<NativeProbeSample> values){for(const auto& v:values)push_back(v);}
     std::size_t size() const {return data?data->Size():0;}
     bool empty() const {return !size();}
+    double TimeAt(std::size_t i) const {
+        if(!data)throw std::out_of_range("native_composite_sample_index");
+        return data->rich?data->rich->at(i).time:data->frames.at(i).time;
+    }
     void clear(){data.reset();}
     NativeProbeSample Value(std::size_t i) const {
         if(!data)throw std::out_of_range("native_composite_sample_index");return data->Value(i);
