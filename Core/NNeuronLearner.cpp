@@ -662,7 +662,7 @@ bool NNeuronLearner::ComputeInitialStructureByAutoPreset(void)
   return true;
 
  // Build may run several times during project loading. A persisted seed owns
- // its original contacts and RC, while current lengths/counts belong to learning.
+ // its original synapses and RC, while current lengths/counts belong to learning.
  const size_t size=static_cast<size_t>(n);
  std::vector<double> inputs;
  if(InputPattern.GetRows()==n && InputPattern.GetCols()==1)
@@ -1032,7 +1032,7 @@ ComputeInitialStructureByAutoPreset();
     continue;
    }
 
-   // Contacts added by structural learning use the same increment as classical learning.
+   // Synapses added by structural learning use the same increment as classical learning.
    if(numsyn != 0 && !IsPresetContact(numdend,numsyn))
      synapse->Resistance = SynapseResistanceStep;
 

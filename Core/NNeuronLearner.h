@@ -222,7 +222,7 @@ protected:
   /// Значение <= 0 означает, что для этого дендрита расчёт не выполнен
   UProperty<std::vector<double>, NNeuronLearner, ptPubSysParameter> AutoPresetCapacity;
 
-  // Persist the seed boundary: only original normalized contacts use class resistance.
+  // Persist the seed boundary: only original normalized synapses use class resistance.
   UProperty<std::vector<int>, NNeuronLearner, ptPubSysParameter> AutoPresetContacts;
   UProperty<double, NNeuronLearner, ptPubSysParameter> AutoPresetBaseR;
   UProperty<double, NNeuronLearner, ptPubSysParameter> AutoPresetBaseC;
