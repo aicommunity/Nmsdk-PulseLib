@@ -8,6 +8,7 @@
 #include "MeasuredCapacitanceSearch.h"
 #include "CapacitanceRegion.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -234,10 +235,47 @@ void ValidateInputRanges(const BoundedTrainingConfig& config)
 }
 }
 
+namespace {
+// A signed protocol may nominate one first Branch candidate for a focused
+// replication. No reference, measurement or decision is imported with it.
+// The remaining proposals, action counters and physical checks are unchanged.
+std::optional<std::pair<int,int>> FirstBranchProposal(const VerificationProtocol& protocol,
+                                                       const BoundedTrainingConfig& config)
+{
+    std::string_view text=protocol.revision;
+    constexpr std::string_view tag="/first-n0-v1/";
+    const auto at=text.find("/first-n0-");
+    if(at==text.npos)return {};
+    if(!at || !text.substr(at).starts_with(tag) || text.find("/first-n0-",at+1)!=text.npos ||
+       protocol.routing!=ProbeRouting::BranchSoloBurst || config.normalization!=Normalization::SynapseCount ||
+       config.capacitanceSearch || config.bounds.size()<2)
+        throw std::invalid_argument("invalid_first_n0_scope");
+    text.remove_prefix(at+tag.size());
+    const auto field=[&]() {
+        const auto end=text.find('/');
+        if(!end || end==text.npos || text.front()=='0')
+            throw std::invalid_argument("invalid_first_n0_integer");
+        int value{};
+        const auto result=std::from_chars(text.data(),text.data()+end,value);
+        if(result.ec!=std::errc{} || result.ptr!=text.data()+end || value<=0)
+            throw std::invalid_argument("invalid_first_n0_integer");
+        text.remove_prefix(end+1);
+        return value;
+    };
+    const int length=field(),count=field();
+    const auto& b=config.bounds[config.bounds.size()-2];
+    if(text.empty() || length<b.minimumLength || length>b.maximumLength ||
+       count<b.minimumSynapses || count>b.maximumSynapses)
+        throw std::invalid_argument("first_n0_outside_bounds");
+    return std::pair{length,count};
+}
+}
+
 void ValidateBoundedTrainingInputs(const VerificationProtocol& protocol,const BoundedTrainingConfig& config,
                                    const std::vector<InputParameters>& initial)
 {
     ValidateVerificationProtocol(protocol);
+    FirstBranchProposal(protocol,config);
     if(auto rule=TimingRuleFor(protocol))rule->CheckTolerance(config.tolerances.sync);
     if(protocol.schemaVersion==5)throw std::invalid_argument("candidate_window_training_requires_proposal_admission");
     ValidateInvalidMeasurementRecovery(config.invalidMeasurementRecovery,config.maximumInvalidObservations);
@@ -256,6 +294,7 @@ void ValidateBoundedTrainingInputs(const VerificationProtocol& protocol,const Bo
 void ValidateCandidateWindowTrainingConfiguration(const VerificationProtocol& protocol,const BoundedTrainingConfig& config,
     const std::vector<InputParameters>& initial) {
     ValidateVerificationProtocol(protocol);ValidateCandidateWindowMeasurementContract(protocol);
+    FirstBranchProposal(protocol,config);
     if(auto rule=TimingRuleFor(protocol))rule->CheckTolerance(config.tolerances.sync);
     ValidateInvalidMeasurementRecovery(config.invalidMeasurementRecovery,config.maximumInvalidObservations);
     BoundedTrainingDetail::ValidateInputShape(protocol.inputs.size(),config,initial);
@@ -322,6 +361,14 @@ void BoundedTrainingSession::InitializeDecisionState()
     for(std::size_t i=0;i+1<current.size();++i)
         order.push_back(references.Protocol().routing==ProbeRouting::ClassicBurst?i:current.size()-2-i);
     if(order.empty())BeginVerification();else BeginInputSweep();
+    if(const auto first=FirstBranchProposal(references.Protocol(),config))
+    {
+        auto proposal=current;
+        auto& p=proposal.at(order.at(0));
+        p.length=first->first;p.synapses=first->second;
+        if(!PrepareCandidate(proposal))throw std::invalid_argument("first_n0_illegal_branch_geometry");
+        inputSearch.cursor.n0Priority.push_back(std::move(proposal));
+    }
 }
 
 bool BoundedTrainingSession::Legal(const std::vector<InputParameters>& parameters) const

@@ -294,6 +294,12 @@ void NativeTrainingService::StageCandidateWindowReference(const std::shared_ptr<
 void NativeTrainingService::QueueComposite(const NativeTrainingAdapter& a,const VerificationRequest& request,
     CompositeMeasurementPurpose purpose,double m,double w) {
     const auto& p=*plan.composite;const auto n=plan.protocol.inputs.size();
+    // Reserve the entire declared group before issuing a probe. Legacy runs
+    // intentionally clip the last group to the remaining per-attempt limit.
+    if(plan.protocol.revision.starts_with("reserve-group-v1/") &&
+       (plan.maximumModelSeconds-(m-startModel)<p.maximumGroupModelSeconds ||
+        plan.maximumWallSeconds-(w-startWall)<p.maximumGroupWallSeconds))
+        throw CompositeBudget("native_composite_insufficient_group_reserve");
     if(purpose==CompositeMeasurementPurpose::Final && compositeFinalRun!=request.runId) {
         // A new sweep is fresh even when no physical edit was necessary.
         compositeFinalRun=request.runId;compositeFinalGroups.clear();finalPackets.clear();
