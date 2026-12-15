@@ -232,6 +232,8 @@ NativeTrainingPlan MakeConfiguredNativeTrainingPlan(const ConfiguredNativeTraini
         plan.composite=policy;
     }
     ValidateVerificationProtocol(p);ValidateInputTraversalConfiguration(p,c.search);
+    if(auto grid=ParseSampleTiming(p.revision,c.stimulusProfile.frequencyHz,p.maximumSampleGap))
+        grid->CheckTolerance(c.search.tolerances.sync);
     plan.search=c.search;plan.search.runId=c.runId;
     plan.maximumReferenceProbes=c.maximumReferenceProbes;plan.maximumInvalidReferenceProbes=c.maximumInvalidReferenceProbes;
     plan.maximumModelSeconds=c.maximumModelSeconds;plan.maximumWallSeconds=c.maximumWallSeconds;

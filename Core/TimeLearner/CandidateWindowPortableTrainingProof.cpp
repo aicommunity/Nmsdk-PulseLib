@@ -1,4 +1,5 @@
 #include "CandidateWindowPortableTrainingProof.h"
+#include "NativeSamplePlateau.h"
 #include "CandidateWindowPortableReferences.h"
 #include "CandidateWindowCoreValidation.h"
 #include "CandidateWindowMeasurementEvidence.h"
@@ -102,7 +103,7 @@ CandidateWindowPortableTrainingProof CandidateWindowPortableTrainingProof::Repla
         // Scalar arrival is relative to THIS full-before's actual protocol
         // origin, never absolute model time, assigned-delay or a predictor.
         replay.pending=r.logical;replay.AcceptValidatedScalar(input,peak.rawPotential,peak.time-originTime,peak.plateauEnd-originTime,
-            r.group.specification.effectiveModelRevision);
+            r.group.specification.effectiveModelRevision,NativeSamplePlateau(p,r.rawTrials,peak,originTime));
         auto& accepted=*replay.accepted[input];accepted.compositeProofId=r.semanticProofId;accepted.candidateWitnessId=witness;
         accepted.candidateWindowRecipeId=proposal.windowRecipeId;accepted.candidateWindowInstanceId=proposal.measurementInstanceId;
         accepted.candidateWindowAttemptId=proposal.attemptId;accepted.candidateWindowFinalRunId=proposal.runId;

@@ -1,4 +1,5 @@
 #include "NativeCompositeTrainingAttempt.h"
+#include "NativeSamplePlateau.h"
 #include "CompositePortableTrainingProof.h"
 #include "CompositeTrainingDeclarations.h"
 #include "NativeCompositeTrainingEvidence.h"
@@ -600,7 +601,8 @@ void NativeCompositeTrainingAttempt::CloseGroup() {
         // group declarations. Supplied hook clocks must use this same clock.
         const double now=NativeTrainingWallTime();CheckClock(lastModel,now);
         if(now-groupStartWall>=groupWallLimit)throw CompositeTrainingBudgetExhausted("composite_train_group_wall_budget_exhausted");
-        measurement=ValidatedCompositeMeasurement(*prepared,peak.rawPotential,peak.time-originTime,peak.plateauEnd-originTime,proof);
+        measurement=ValidatedCompositeMeasurement(*prepared,peak.rawPotential,peak.time-originTime,peak.plateauEnd-originTime,proof,
+            NativeSamplePlateau(*protocol,rawTrials,peak,originTime));
         if(protocol->schemaVersion==5 && purpose==CompositeMeasurementPurpose::Reference) {
             CandidateWindowArithmeticSeed seed;seed.inputIndex=activeIdentity->inputIndex;
             seed.firstFrame=peak.firstSample;seed.lastFrame=peak.lastSample;seed.referenceFrameCount=full.channels.at(activeIdentity->channel).samples.size();

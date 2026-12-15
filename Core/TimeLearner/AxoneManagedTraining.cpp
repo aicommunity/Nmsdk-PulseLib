@@ -141,11 +141,13 @@ struct AxoneManagedTraining::Impl {
     }
     void Search(const ValidatedProbeMeasurement& measured){
         Need(anchor.has_value(),"axone_training_missing_fresh_anchor");
-        const double low=measured.arrival-anchor->plateauEnd,high=measured.plateauEnd-anchor->arrival;
+        const auto comparison=CompareTiming(TimingRuleFor(config.protocol),config.tolerances.sync,
+            measured.arrival,measured.plateauEnd,measured.grid,anchor->arrival,anchor->plateauEnd,anchor->grid);
+        const double low=comparison.low,high=comparison.high;
         const double target=references->Inputs().at(input).rawPotential;
         const double residual=measured.rawPotential-target;
         const double tolerance=config.tolerances.amplitudeAbsolute+config.tolerances.amplitudeRelative*std::abs(target);
-        const bool timing=std::max(std::abs(low),std::abs(high))<=config.tolerances.sync;
+        const bool timing=comparison.within;
         const bool amplitude=std::abs(residual)<=tolerance;
         QJsonObject event{{"kind","candidate_measurement"},{"input_index",int(input)},{"epoch",int(epoch)},
             {"model_revision",Text(revision)},{"raw_potential",measured.rawPotential},{"target_raw_potential",target},
@@ -182,6 +184,7 @@ AxoneManagedTraining::AxoneManagedTraining(std::string runId,AxoneNativeProbeBin
     auto& s=*implementation;s.runId=std::move(runId);s.physical=physical;s.delays=std::move(delays);
     s.config=std::move(config);s.authority=std::move(authority);const auto& c=s.config;
     ValidateVerificationProtocol(c.protocol);
+    if(auto rule=TimingRuleFor(c.protocol))rule->CheckTolerance(c.tolerances.sync);
     Need(!s.runId.empty() && s.physical.network && s.physical.dataset && s.physical.tree && s.physical.receiver &&
         s.physical.paths.size()>=2 && s.delays.size()==s.physical.paths.size() && c.sourceIsi.size()==s.physical.paths.size() &&
         c.protocol.inputs.size()==s.physical.paths.size() && c.protocol.routing==ProbeRouting::AxoneFullBurst && c.protocol.schemaVersion==3,

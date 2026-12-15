@@ -1,4 +1,5 @@
 #include "CompositePortableTrainingProof.h"
+#include "NativeSamplePlateau.h"
 #include "ConfiguredNativeTraining.h"
 #include "ModelIdentity.h"
 #include <QJsonArray>
@@ -56,7 +57,8 @@ CompositePortableTrainingProof CompositePortableTrainingProof::Replay(DecodedNat
         replay.pending=r.logical;const auto& peak=*r.selection->geometry->measuredMaximum;
         const auto origin=std::find(p.stimulusIds.begin(),p.stimulusIds.end(),p.originStimulusId)-p.stimulusIds.begin();
         const double originTime=r.group.witness.fullBefore.observation.events.at(origin).time;
-        replay.AcceptValidatedScalar(input,peak.rawPotential,peak.time-originTime,peak.plateauEnd-originTime,r.group.specification.effectiveModelRevision);
+        replay.AcceptValidatedScalar(input,peak.rawPotential,peak.time-originTime,peak.plateauEnd-originTime,
+            r.group.specification.effectiveModelRevision,NativeSamplePlateau(p,r.rawTrials,peak,originTime));
         replay.accepted[input]->compositeProofId=r.semanticProofId;
         replay.accepted[input]->candidateWitnessId=NmsdkTools::CanonicalModelDataSha256(ParseStrictNativeJsonObject(r.candidateBindingJson)).toStdString();
         ++replay.issued;replay.CompleteValidatedInput();

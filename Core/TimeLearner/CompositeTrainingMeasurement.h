@@ -3,6 +3,7 @@
 #include "MatchedOmissionPolicy.h"
 #include "TrainingCapacitance.h"
 #include "CompositeInputWindow.h"
+#include "SampleTiming.h"
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -97,10 +98,12 @@ public:
     const std::string& CandidateBindingJson() const {return prepared.identity->candidateBindingJson;}
 private:
     ValidatedCompositeMeasurement(PreparedCompositeMeasurement prepared,double raw,double arrival,double plateau,
-        std::string proof):prepared(std::move(prepared)),rawPotential(raw),arrival(arrival),plateauEnd(plateau),semanticProofId(std::move(proof)){}
+        std::string proof,std::optional<SamplePlateau> grid):prepared(std::move(prepared)),rawPotential(raw),
+        arrival(arrival),plateauEnd(plateau),semanticProofId(std::move(proof)),grid(grid){}
     PreparedCompositeMeasurement prepared;
     double rawPotential=0.,arrival=0.,plateauEnd=0.;
     std::string semanticProofId;
+    std::optional<SamplePlateau> grid;
     void RequirePrepared(const PreparedCompositeMeasurement&) const;
     friend class NativeCompositeTrainingAttempt;
     friend class CapturedReferences;

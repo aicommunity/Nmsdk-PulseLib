@@ -17,6 +17,10 @@ struct Measurement { double raw,arrival,plateauEnd; };
 
 void ProtocolValid(const VerificationProtocol& p)
 {
+    // The configuration codec validates the common schema-3 fields before
+    // reconstructing a composite envelope. Require indices at measurement
+    // admission, not during that intermediate declaration.
+    ParseSampleTiming(p.revision,p.stimulusProfile?p.stimulusProfile->frequencyHz:0.,p.maximumSampleGap);
     const bool composite=p.schemaVersion==4 || p.schemaVersion==5;
     if(composite) {
         if(p.schemaVersion==4) {
@@ -58,6 +62,7 @@ std::map<std::string,double> CheckedProbeContext(const VerificationProtocol& p,s
 {
     const auto fail=[](const char* reason){throw std::invalid_argument(reason);};
     if(p.schemaVersion==4 || p.schemaVersion==5)fail("composite_measurement_requires_typed_admission");
+    TimingRuleFor(p);
     const auto& input=p.inputs.at(inputIndex);
     if(prepared.inputId!=input.id || prepared.routing!=p.routing ||
        prepared.protocolRevision!=p.revision || prepared.baseModelRevision.empty() ||
@@ -341,6 +346,7 @@ FinalVerificationSession::FinalVerificationSession(CapturedReferences refs,Verif
        !Detail::Finite(config.tolerances.sync) || config.tolerances.sync<0.)
         throw std::invalid_argument("invalid_verification_configuration");
     ProtocolValid(references.Protocol());
+    if(auto rule=TimingRuleFor(references.Protocol()))rule->CheckTolerance(config.tolerances.sync);
     const auto n=references.Inputs().size();
     if(!n || n!=references.Protocol().inputs.size())throw std::invalid_argument("incomplete_captured_references");
     accepted.resize(n);
@@ -500,7 +506,7 @@ void FinalVerificationSession::ConsumeTyped(const ValidatedCompositeMeasurement&
                     config.currentModelRevision,epoch,CompositeMeasurementPurpose::Final,closed->OwnerFamilyBinding(),closed->SourceOrigin(),true);
             }
         }
-        AcceptValidatedScalar(index,measured.rawPotential,measured.arrival,measured.plateauEnd,measured.prepared.identity->effectiveRevision);
+        AcceptValidatedScalar(index,measured.rawPotential,measured.arrival,measured.plateauEnd,measured.prepared.identity->effectiveRevision,measured.grid);
         accepted[index]->compositeProofId=measured.semanticProofId;
         accepted[index]->candidateWitnessId=measured.prepared.identity->candidateWitnessId;
         if(closed) {
@@ -526,9 +532,11 @@ void FinalVerificationSession::RejectCandidateWindow(const std::string& reason) 
     if(status==VerificationStatus::Collecting)Reject(reason);
 }
 
-void FinalVerificationSession::AcceptValidatedScalar(std::size_t index,double raw,double arrival,double plateauEnd,const std::string& effectiveRevision)
+void FinalVerificationSession::AcceptValidatedScalar(std::size_t index,double raw,double arrival,double plateauEnd,const std::string& effectiveRevision,
+                                                      std::optional<SamplePlateau> grid)
 {
     accepted[index]=Accepted{pending->trialId,effectiveRevision,raw,arrival,plateauEnd};
+    accepted[index]->grid=grid;
 }
 void FinalVerificationSession::CompleteValidatedInput()
 {
@@ -560,16 +568,16 @@ void FinalVerificationSession::Finish()
         residual.effectiveModelRevision=measured.effectiveRevision;residual.targetRawPotential=target.rawPotential;
         residual.measuredRawPotential=measured.raw;residual.amplitudeResidual=measured.raw-target.rawPotential;
         residual.amplitudeTolerance=config.tolerances.amplitudeAbsolute+config.tolerances.amplitudeRelative*std::fabs(target.rawPotential);
-        if(i+1!=accepted.size())
-        {
-            residual.timingResidualLow=measured.arrival-anchor.plateauEnd;
-            residual.timingResidualHigh=measured.plateauEnd-anchor.arrival;
-        }
+        const auto timing=CompareTiming(TimingRuleFor(result.protocol),config.tolerances.sync,
+            measured.arrival,measured.plateauEnd,measured.grid,anchor.arrival,anchor.plateauEnd,anchor.grid,
+            i+1==accepted.size());
+        residual.timingResidualLow=timing.low;
+        residual.timingResidualHigh=timing.high;
         if(!Detail::Finite(residual.amplitudeResidual) || !Detail::Finite(residual.timingResidualLow) ||
            !Detail::Finite(residual.timingResidualHigh))
         {status=VerificationStatus::InvalidObservation;rejected.push_back({measured.trialId,"nonfinite_residual"});return;}
         residual.withinAmplitude=std::fabs(residual.amplitudeResidual)<=residual.amplitudeTolerance;
-        residual.withinTiming=std::max(std::fabs(residual.timingResidualLow),std::fabs(residual.timingResidualHigh))<=config.tolerances.sync;
+        residual.withinTiming=timing.within;
         result.exact=result.exact && residual.withinAmplitude && residual.withinTiming;
         result.residuals.push_back(std::move(residual));
         if(result.protocol.schemaVersion==4 || result.protocol.schemaVersion==5)result.compositeProofIds.push_back(measured.compositeProofId);

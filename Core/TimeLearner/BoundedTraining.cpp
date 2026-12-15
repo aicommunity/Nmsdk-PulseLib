@@ -238,6 +238,7 @@ void ValidateBoundedTrainingInputs(const VerificationProtocol& protocol,const Bo
                                    const std::vector<InputParameters>& initial)
 {
     ValidateVerificationProtocol(protocol);
+    if(auto rule=TimingRuleFor(protocol))rule->CheckTolerance(config.tolerances.sync);
     if(protocol.schemaVersion==5)throw std::invalid_argument("candidate_window_training_requires_proposal_admission");
     ValidateInvalidMeasurementRecovery(config.invalidMeasurementRecovery,config.maximumInvalidObservations);
     if(config.invalidMeasurementRecovery==InvalidMeasurementRecovery::AdvanceRejectedCandidateWindow)
@@ -255,6 +256,7 @@ void ValidateBoundedTrainingInputs(const VerificationProtocol& protocol,const Bo
 void ValidateCandidateWindowTrainingConfiguration(const VerificationProtocol& protocol,const BoundedTrainingConfig& config,
     const std::vector<InputParameters>& initial) {
     ValidateVerificationProtocol(protocol);ValidateCandidateWindowMeasurementContract(protocol);
+    if(auto rule=TimingRuleFor(protocol))rule->CheckTolerance(config.tolerances.sync);
     ValidateInvalidMeasurementRecovery(config.invalidMeasurementRecovery,config.maximumInvalidObservations);
     BoundedTrainingDetail::ValidateInputShape(protocol.inputs.size(),config,initial);
     BoundedTrainingDetail::ValidateInputRanges(config);
@@ -1659,7 +1661,7 @@ void BoundedTrainingSession::ConsumeTyped(const ValidatedCompositeMeasurement& m
     catch(const CompositeTrainingStopped&){ExternalStop();return;}
     catch(const std::exception& error){Reject(error.what());return;}
     const auto before=evidence.size();const bool wasAnchor=phase==Phase::Anchor;
-    AcceptValidatedScalar({measured.rawPotential,measured.arrival,measured.plateauEnd});
+    AcceptValidatedScalar({measured.rawPotential,measured.arrival,measured.plateauEnd,measured.grid});
     if((wasAnchor && anchor && anchorTrial==measured.prepared.LogicalTrialId()) || evidence.size()>before)++acceptedComposite;
 }
 void BoundedTrainingSession::RejectComposite(const std::string& reason)
@@ -1753,8 +1755,10 @@ void BoundedTrainingSession::AcceptValidatedScalar(const ValidatedProbeMeasureme
     e.fullParameters=current;
     e.capacitance=currentCapacitance;
     e.modelRevision=revision;e.trialId=trial;e.anchorTrialId=anchorTrial;
-    e.timingResidualLow=measurement.arrival-anchor->plateauEnd;
-    e.timingResidualHigh=measurement.plateauEnd-anchor->arrival;
+    const auto timing=CompareTiming(TimingRuleFor(references.Protocol()),config.tolerances.sync,
+        measurement.arrival,measurement.plateauEnd,measurement.grid,anchor->arrival,anchor->plateauEnd,anchor->grid);
+    e.timingResidualLow=timing.low;
+    e.timingResidualHigh=timing.high;
     e.amplitudeResidual=measurement.rawPotential-reference.rawPotential;
     e.measuredRawPotential=measurement.rawPotential;
     for(std::size_t i=0;i<current.size();++i)
@@ -1770,7 +1774,7 @@ void BoundedTrainingSession::AcceptValidatedScalar(const ValidatedProbeMeasureme
         }
     if(!Finite(e.timingResidualLow) || !Finite(e.timingResidualHigh) || !Finite(e.amplitudeResidual))
     {Reject("nonfinite_training_residual");return;}
-    e.withinTiming=std::max(std::fabs(e.timingResidualLow),std::fabs(e.timingResidualHigh))<=config.tolerances.sync;
+    e.withinTiming=timing.within;
     e.withinAmplitude=std::fabs(e.amplitudeResidual)<=AmplitudeTolerance(config,reference);
     evidence.push_back(e);
     if(requireResistanceDomains && !inputSearch.selectingProposals && !inputSearch.restoringBest && !inputSearch.cursor.candidateResistanceScope.empty())
