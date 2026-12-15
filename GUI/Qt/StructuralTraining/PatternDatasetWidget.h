@@ -48,4 +48,3 @@ private:
     void mutate(const std::function<void(PatternDataset&)>& fn);
 };
 }
-

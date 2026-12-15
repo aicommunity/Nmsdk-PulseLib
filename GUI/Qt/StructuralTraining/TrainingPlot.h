@@ -15,6 +15,7 @@ public:
     std::function<void(int,double)> moved;
     std::function<void(int)> selected;
     int seriesCount() const { return int(lines.size()); }
+    bool focusPositive=false;
     static QColor color(int i);
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -35,4 +36,3 @@ private:
     double xValue(int x) const;
 };
 }
-

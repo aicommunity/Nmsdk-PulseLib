@@ -98,4 +98,3 @@ inline void alert(QWidget* parent, const std::exception& e)
     QMessageBox::warning(parent,trText("Проверь данные","Check input"),QString::fromUtf8(e.what()));
 }
 }
-

@@ -1,0 +1,105 @@
+#pragma once
+#include "ExperimentArchive.h"
+#include "NeuronParametersWidget.h"
+#include "TrainingMonitorWidget.h"
+#include "../../../../../Rdk/GUI/Qt/UVisualControllerWidget.h"
+#include "../../../../../Rdk/GUI/Qt/IComponentControllerWidget.h"
+#include "../../../../../Rdk/GUI/Qt/UComponentGuiContext.h"
+#include <QElapsedTimer>
+#include <QProgressBar>
+#include <QTimer>
+#include <deque>
+#include <optional>
+
+class UGEngineControlWidget;
+namespace NMSDK::structural::ui
+{
+class StructuralTrainingWorkspace : public UVisualControllerWidget, public IComponentControllerWidget
+{
+    Q_OBJECT
+public:
+    explicit StructuralTrainingWorkspace(QWidget* parent, RDK::UApplication* app);
+    void setComponentContext(const UComponentGuiContext& context) override;
+    void refreshFromModel(bool force) override;
+    QString componentGuiId() const override;
+    QSize sizeHint() const override { return {1100,655}; }
+    const std::vector<SavedExperiment>& results() const { return runs; }
+    void saveReport(const QString& path);
+    void openReport(const QString& path);
+signals:
+    void stateChanged(QString state);
+    void experimentFinished(QString name);
+private:
+    bool event(QEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void arrange();
+    QHBoxLayout *headline,*actions;
+    QSplitter* panes;
+    QPushButton *more,*datasetButton;
+    QList<QPushButton*> secondary;
+    QList<QAction*> overflow;
+    QSpacerItem* reserve;
+    int liveRun=-1;
+    struct Job
+    {
+        std::optional<TrainingRequest> training;
+        SpikePattern row;
+        QString stage;
+        double threshold=0;
+        bool finish=false;
+        double output=0;
+    };
+    RDK::UApplication* app;
+    UComponentGuiContext context;
+    QString project,configs;
+    std::unique_ptr<StructuralTrainingSession> session;
+    SessionView view;
+    std::vector<SavedExperiment> runs;
+    std::deque<Job> queue;
+    std::vector<PatternResponse> calibration;
+    std::optional<double> candidate;
+    QComboBox* sweepAxis;
+    QLineEdit* sweepFactors;
+    double candidateOutput=0;
+    bool networkCalibration=false, tuneOutput=false;
+    void scoreNetwork();
+    void showScores(const std::vector<ThresholdScore>& values,double best);
+    void activateLiveRun();
+    std::vector<Job> repeatJobs;
+    QTimer* timer;
+    QElapsedTimer uiTime;
+    bool started=false,paused=false,stepping=false,loaded=false;
+    int stepFrom=0,currentRun=-1;
+    QByteArray rollback;
+    PatternDatasetWidget* patterns;
+    NeuronParametersWidget* params;
+    TrainingMonitorWidget* monitor;
+    QLabel *title,*statusLabel,*thresholdInfo,*comparison;
+    QProgressBar* progress;
+    QPushButton *train,*pause,*stopButton,*step,*checkButton,*report,*apply,*restore,*repeat;
+    QComboBox *protocol,*criterion;
+    QDoubleSpinBox* fpr;
+    QTableWidget *scores,*saved;
+    QCheckBox* fullTraces;
+    void guard(const std::function<void()>& operation);
+    void training(int row=-1,int group=-1);
+    void verify(bool testSet=false);
+    void calibrate();
+    void estimate();
+    void beginJob();
+    void tick();
+    void finishJob();
+    void controls();
+    void setStatus(QString state,QString text);
+    void cancel();
+    void snapshot();
+    void reload();
+    void displayRun(int i);
+    void refreshRuns();
+    void addRun();
+    void completeRun();
+    void ensureIdleChannel() const;
+    void schedule();
+};
+void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app);
+}

@@ -3,55 +3,24 @@
 #include "PulseLibNeuronLearnerComponentControllerWidget.h"
 #include "PulseLibNeuronTrainerComponentControllerWidget.h"
 
-namespace
-{
-UComponentFormDescriptor MakePulseDescriptor(const QString& id, const QString& title)
-{
-    UComponentFormDescriptor descriptor;
-    descriptor.formId = id;
-    descriptor.title = title;
-    descriptor.singleInstance = true;
-    descriptor.factory = [id, title](RDK::UApplication* app) -> UVisualControllerWidget*
-    {
-        Q_UNUSED(id);
-        Q_UNUSED(title);
-        return new PulseLibComponentControllerWidget(nullptr, app);
-    };
-    return descriptor;
-}
-
-UComponentFormDescriptor MakePulseNeuronTrainerDescriptor(const QString& id, const QString& title)
-{
-    UComponentFormDescriptor descriptor;
-    descriptor.formId = id;
-    descriptor.title = title;
-    descriptor.singleInstance = true;
-    descriptor.factory = [](RDK::UApplication* app) -> UVisualControllerWidget*
-    {
-        return new PulseLibNeuronTrainerComponentControllerWidget(nullptr, app);
-    };
-    return descriptor;
-}
-
-UComponentFormDescriptor MakePulseNeuronLearnerDescriptor(const QString& id, const QString& title)
-{
-    UComponentFormDescriptor descriptor;
-    descriptor.formId = id;
-    descriptor.title = title;
-    descriptor.singleInstance = true;
-    descriptor.factory = [](RDK::UApplication* app) -> UVisualControllerWidget*
-    {
-        return new PulseLibNeuronLearnerComponentControllerWidget(nullptr, app);
-    };
-    return descriptor;
-}
-}
+#include "StructuralTraining/StructuralTrainingWorkspace.h"
 
 void RegisterPulseLibComponentGuiForms()
 {
-    UComponentFormRegistry& registry = UComponentFormRegistry::instance();
-    registry.registerFormFactory("NNeuronTrainer",
-                                 MakePulseNeuronTrainerDescriptor("pulse.neuron.trainer", "PulseLib: Neuron Trainer"));
-    registry.registerFormFactory("NNeuronLearner",
-                                 MakePulseNeuronLearnerDescriptor("pulse.neuron.learner", "PulseLib: Neuron Learner"));
+    auto& registry = UComponentFormRegistry::instance();
+    auto add = [&](const QString& name, const QString& id) {
+        UComponentFormDescriptor descriptor;
+        descriptor.formId = id;
+        descriptor.title = QStringLiteral("PulseLib • ") + name;
+        descriptor.singleInstance = true;
+        descriptor.factory = [](RDK::UApplication* app) -> UVisualControllerWidget* {
+            return new NMSDK::structural::ui::StructuralTrainingWorkspace(nullptr,app);
+        };
+        registry.registerFormFactory(name,descriptor);
+    };
+    add("NNeuronLearner","pulse.neuron.learner");
+    add("NNeuronTrainer","pulse.neuron.trainer");
+    add("NClassifier","pulse.classifier.multiclass");
+    add("NSpikeClassifier","pulse.classifier.spike");
+    add("NPCAClassifier","pulse.classifier.pca");
 }

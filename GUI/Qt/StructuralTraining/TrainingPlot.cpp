@@ -113,6 +113,7 @@ void TrainingPlot::paintEvent(QPaintEvent*)
     }
     if(xMax<xMin) return;
     if(xMax==xMin) xMax=xMin+1;
+    if(focusPositive && hi>0 && lo<-.1*hi) lo=-.1*hi;
     if(hi==lo) hi=lo+1;
     auto X=[&](double v){ return bounds.left()+bounds.width()*(v-xMin)/(xMax-xMin); };
     auto Y=[&](double v){ return bounds.bottom()-bounds.height()*(v-lo)/(hi-lo); };
@@ -171,8 +172,10 @@ void TrainingPlot::paintEvent(QPaintEvent*)
         p.setPen(QPen(color(i),1.65,l.dashed?Qt::DashLine:Qt::SolidLine));
         QPolygonF scaled;
         for (const auto& pt:l.points) scaled << QPointF(X(pt.x()),Y(pt.y()));
+        p.save(); p.setClipRect(bounds.adjusted(-2,-2,2,2));
         if(scaled.size()==1) p.drawEllipse(scaled.front(),3,3);
         else p.drawPolyline(scaled);
+        p.restore();
         int lw=fontMetrics().horizontalAdvance(l.name)+14;
         if(lx-lw>width()/3)
         {
@@ -210,4 +213,3 @@ void TrainingPlot::mouseReleaseEvent(QMouseEvent*)
     update();
 }
 }
-

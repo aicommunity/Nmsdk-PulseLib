@@ -101,11 +101,13 @@ PatternDataset decodeDataset(const QByteArray& buffer,double secondsPerUnit,bool
 {
     PatternDataset data;
     const auto text=QString::fromUtf8(buffer).trimmed();
+    require(!text.isEmpty(),trText("Пустой файл","Empty file"));
     if(text.startsWith('{'))
     {
         const auto root=QJsonDocument::fromJson(text.toUtf8()).object();
         require((!root.contains("schema") || root["schema"]=="pulse.patterns/1") &&
             root["dataset"].isArray(),trText("Неизвестный формат JSON","Unknown JSON schema"));
+        require(!root.contains("units") || root["units"]=="s","JSON delays must be in seconds");
         auto obj=root["profile"].toObject();
         data.profile={vectorOf(obj["min"]),vectorOf(obj["max"]),vectorOf(obj["first"]),vectorOf(obj["last"]),
             obj["calibration"].toDouble(.2),obj["clamp"].toBool()};
@@ -200,7 +202,8 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     units=choice("delayUnit",{trText("мс","ms"),trText("с","s"),trText("Такты","Ticks")});
     auto* menu=new QMenu(actions);
     actions->setMenu(menu);
-    add->setMaximumWidth(32);
+    add->setStyleSheet("min-width: 20px; padding: 4px;");
+    add->setFixedWidth(32);
     top->addWidget(add); top->addWidget(edit); top->addWidget(actions); top->addWidget(units,1);
     layout->addLayout(top);
     table=grid("patterns");
@@ -271,7 +274,17 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             item->setData(Qt::ToolTipRole,text);
             preview(); emit changed();
         }
-        catch(const std::exception& e) { alert(this,e); QTimer::singleShot(0,this,[this,row]{ display(row); }); }
+        catch(const std::exception& e)
+        {
+            // Defer restoration until the cell editor has closed. Showing a
+            // modal dialog from itemChanged reenters the delegate.
+            auto reason=QString::fromUtf8(e.what());
+            QTimer::singleShot(0,this,[this,row,reason]{
+                display(row);
+                status->setText(trText("Изменение отменено • ","Edit rejected • ")+reason);
+                status->setStyleSheet("color:#b24b16;font-weight:bold");
+            });
+        }
     });
     raster->moved=[this](int i,double seconds){
         auto indices=selection();
@@ -414,7 +427,12 @@ void PatternDatasetWidget::display(int row)
     const int widths[]={58,62,107,102};
     for(int i=0;i<table->columnCount();++i) table->setColumnWidth(i,i<4?widths[i]:96);
     table->setUpdatesEnabled(true);
-    if(table->rowCount()>0) table->selectRow(std::clamp(row,0,table->rowCount()-1));
+    if(table->rowCount()>0)
+    {
+        const int chosen=std::clamp(row,0,table->rowCount()-1);
+        table->setCurrentCell(chosen,0);
+        table->selectRow(chosen);
+    }
     preview();
 }
 std::vector<int> PatternDatasetWidget::selection() const
@@ -440,6 +458,7 @@ void PatternDatasetWidget::preview()
     std::vector<SpikePattern> rows;
     for(int i:indices) if(i>=0 && i<int(dataset.rows.size())) rows.push_back(dataset.rows[i]);
     raster->showRaster(rows,step);
+    status->setStyleSheet({});
     int counts[3]={};
     for(auto& row:dataset.rows) ++counts[int(row.split)];
     status->setText(trText("Выбрано %1 из %2   •   Обучение %3   /   Калибровка %4   /   Тест %5",
@@ -603,4 +622,3 @@ void PatternDatasetWidget::editFeatures(PatternDataset data)
     layout->addWidget(buttons);dialog.exec();
 }
 }
-
