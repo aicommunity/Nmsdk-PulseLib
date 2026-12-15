@@ -15,7 +15,13 @@ struct AxoneNativeModelSpec {
     double internodeDelay=.002,maximumInternodeDelay=.6;
     double sourceAmplitude=1.,sourcePulseWidth=.001,sourceRepeatDelay=2.;
     unsigned maximumPresentations=128;
+    // Seconds. Zero preserves the original inertial links.
+    double localRecoveryTau=0.;
 };
+// Cold sections only. Configure after building the nodes, before setting
+// channel capacities. A failed operation invalidates the cold network.
+RDK_LIB_TYPE void ConfigureAxoneSectionRecovery(NAxoneCommon& section,int nodes,double tau);
+RDK_LIB_TYPE void CheckAxoneSectionRecovery(NAxoneCommon& section,int nodes,double tau);
 struct AxoneNativeModelBuildResult {
     NativeModelBuildStatus status=NativeModelBuildStatus::Rejected;
     bool modelMayHaveChanged=false;
