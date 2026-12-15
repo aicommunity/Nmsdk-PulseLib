@@ -50,7 +50,8 @@ NSpikeClassifier::NSpikeClassifier(void)
   UseTransitSignal("UseTransitSignal",this,&NSpikeClassifier::SetUseTransitSignal),
   DataFromFile("DataFromFile",this,&NSpikeClassifier::SetDataFromFile),
   UseLateralInhibition("UseLateralInhibition",this,&NSpikeClassifier::SetUseLateralInhibition),
-  UseAutoPreset("UseAutoPreset",this)
+  UseAutoPreset("UseAutoPreset",this),
+  SynapseResistanceStep("SynapseResistanceStep",this)
 {
  OldNumNeurons=0;
  OldNumInputDendrite=0;
@@ -357,7 +358,10 @@ bool NSpikeClassifier::AReset(void)
  {
 //  trainers[i]->IsNeedToTrain = IsNeedToTrain;
 	if(!IsNeedToTrain)
-		StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.LTZThreshold = FixedLTZThreshold.GetData(); });
+		StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.LTZThreshold = FixedLTZThreshold.GetData();
+                if (SynapseResistanceStep.GetData() > 0 &&
+                    n.SynapseResistanceStep.GetData() != SynapseResistanceStep.GetData())
+                    n.SynapseResistanceStep = SynapseResistanceStep.GetData(); });
 
     }
 
@@ -389,6 +393,7 @@ bool NSpikeClassifier::ADefault(void)
  DataFromFile = false;
  UseLateralInhibition = true;
  UseAutoPreset = false;
+ SynapseResistanceStep = 0.;
 
  return true;
 }

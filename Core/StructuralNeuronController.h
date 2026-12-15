@@ -86,6 +86,8 @@ public:
             n.FixedLTZThreshold = classifier.FixedLTZThreshold.GetData();
             if (train || n.IsNeedToTrain.GetData()) n.IsNeedToTrain = train;
             if (n.NumInputDendrite.GetData() != inputs) n.NumInputDendrite = inputs;
+            if (classifier.SynapseResistanceStep.GetData() > 0)
+                n.SynapseResistanceStep = classifier.SynapseResistanceStep.GetData();
             if (train) n.MaxDendriteLength = classifier.MaxDendriteLength.GetData();
             n.SpikesFrequency = classifier.SpikesFrequency.GetData();
             n.Delay = classifier.Delay.GetData();

@@ -99,6 +99,8 @@ UProperty<bool, NSpikeClassifier, ptPubParameter> DataFromFile;
 /// Включить латеральное торможение
 UProperty<bool, NSpikeClassifier, ptPubParameter> UseLateralInhibition;
 UProperty<bool, NSpikeClassifier, ptPubParameter> UseAutoPreset;
+/// Zero preserves the original controller setting on old projects.
+UProperty<double, NSpikeClassifier, ptPubParameter> SynapseResistanceStep;
 
 
 protected:

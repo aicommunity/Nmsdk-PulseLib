@@ -430,7 +430,8 @@ bool NNeuronLearner::SetSynapseResistanceStep(const double &value)
 
  // Меняем сопротивления у существующих нарощенных синапсов
  // Предполгается, что такие синапсы есть только на входных сегментах дендритов
- if (NumSynapse.empty() || !Neuron)
+ if (!Neuron || int(NumSynapse.size())<NumInputDendrite ||
+     int(DendriteLength.size())<NumInputDendrite)
   return true;
 
  for(int numdend = 1; numdend <= NumInputDendrite; numdend++)
@@ -1757,7 +1758,7 @@ bool NNeuronLearner::PatternRecognition(void)
  {
   // Подготовка к работе с файлами
   Fin.open(Environment->GetCurrentDataDir()+"input_data.txt");
-  if (!managedPresentation) Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
+  Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
   Inputs.Assign(NumInputDendrite, 1, 0.0);  // Входные данные
   Outputs.assign(NumInputDendrite, 0);  // Выходные данные
 

@@ -59,7 +59,8 @@ NClassifier::NClassifier(void)
   TrainingSetSizes("TrainingSetSizes",this,&NClassifier::SetTrainingSetSizes),
   DataFromFile("DataFromFile",this,&NClassifier::SetDataFromFile),
   UseLateralInhibition("UseLateralInhibition",this,&NClassifier::SetUseLateralInhibition),
-  UseAutoPreset("UseAutoPreset",this)
+  UseAutoPreset("UseAutoPreset",this),
+  SynapseResistanceStep("SynapseResistanceStep",this)
 {
  OldNumClasses=0;
  OldNumInputDendrite=0;
@@ -492,6 +493,9 @@ bool NClassifier::AReset(void)
         for (auto& child : group)
             if (!IsNeedToTrain && !StructuralNeuronController(child).visit([&](auto& n) {
                 n.LTZThreshold = FixedLTZThreshold.GetData();
+                if (SynapseResistanceStep.GetData() > 0 &&
+                    n.SynapseResistanceStep.GetData() != SynapseResistanceStep.GetData())
+                    n.SynapseResistanceStep = SynapseResistanceStep.GetData();
             })) return false;
     return StructureBuildMode != 2 || RebuildOutputLayer();
 }
@@ -528,6 +532,7 @@ bool NClassifier::ADefault(void)
 	DataFromFile = false;
 	UseLateralInhibition = true;
  UseAutoPreset = false;
+ SynapseResistanceStep = 0.;
 
 	return true;
 }

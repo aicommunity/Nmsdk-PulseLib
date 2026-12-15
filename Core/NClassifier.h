@@ -120,6 +120,8 @@ UProperty<bool, NClassifier, ptPubParameter> DataFromFile;
 /// Включить латеральное торможение
 UProperty<bool, NClassifier, ptPubParameter> UseLateralInhibition;
 UProperty<bool, NClassifier, ptPubParameter> UseAutoPreset;
+/// Zero preserves the original controller setting on old projects.
+UProperty<double, NClassifier, ptPubParameter> SynapseResistanceStep;
 
 protected:
 

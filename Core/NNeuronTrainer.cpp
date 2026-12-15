@@ -2002,8 +2002,6 @@ bool NNeuronTrainer::CalculateProcess(void)
 	bool res(true);
 	//static bool first_iter = 1;//теперь флаг в конструкторе
 	static MDMatrix<double> auto_puttern;
-	static ofstream fout("C:\\Test_out2.txt"); // брать оттуда где проект
-	static ifstream fin("C:\\Test.txt");// сохранять туда же где и проект?
 	static double local_trainigLTZtresh = 0;
 
 	if (EnableDebug && RDK::GetLogger())
@@ -2073,6 +2071,7 @@ bool NNeuronTrainer::CalculateProcess(void)
 	// Проверяем необходимость обучения
 	if(CalculateMode==5)
 	{
+		static ofstream fout("C:\\Test_out2.txt");
 		static double time_spike = 0;
 		if(!IsNeedToTrain)
 		{
