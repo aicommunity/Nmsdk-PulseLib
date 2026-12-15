@@ -1,5 +1,6 @@
 #include "Normalization.h"
 #include <cmath>
+#include <limits>
 #include <algorithm>
 #include <sstream>
 
@@ -19,7 +20,7 @@ double peakTime(double tau, double T, int N)
 {
     if (N <= 1) return tau;       // один сегмент: пик в конце импульса
     // f(x1) = f(x2), x1 - x2 = tau/T  =>  t_peak = tau / (1 - exp(-tau / (T (N-1))))
-    return tau / (1.0 - std::exp(-tau / (T * (N - 1.0))));
+    return -tau / std::expm1(-tau / (T * (N - 1.0)));
 }
 
 double shapeFactor(double tau, double T, int N)
@@ -37,6 +38,10 @@ DendriteNorm normalizeDendrite(const NormParams& p, int N, double T)
     r.T = T;
 
     const SegmentParams& b = p.base;
+    if (!std::isfinite(p.tau) || !std::isfinite(p.E) || !std::isfinite(T) ||
+        !std::isfinite(p.tolerance) || !std::isfinite(b.g) || !std::isfinite(b.w) || !std::isfinite(b.C_m)) {
+        r.message = "non-finite normalization input"; return r;
+    }
     if (p.tau <= 0.0) { r.message = "tau must be > 0"; return r; }
     if (p.E <= 0.0)   { r.message = "E must be > 0"; return r; }
     if (N < 1)        { r.message = "N must be >= 1"; return r; }
@@ -70,35 +75,56 @@ DendriteNorm normalizeDendrite(const NormParams& p, int N, double T)
     r.ampCurrent = p.E * k0 * SN;
 
     // Подгонка. Нужный коэффициент передачи: E * k * S_N = ampRef
+    if (!(SN > 0) || !(r.ampRef > 0) || !std::isfinite(r.ampRef)) {
+        r.message = "degenerate amplitude"; return r;
+    }
     double kt = r.ampRef / (p.E * SN);
     if (kt > p.kMax) {              // эталон недостижим: берём лучшее достижимое приближение
         kt = p.kMax;
         r.clamped = true;
     }
 
-    // n ближайшее к тому, при котором C_m остаётся базовой: k = n*g*w*T/C0
-    int n = std::max(1, static_cast<int>(std::lround(kt * b.C_m / (gOne * T))));
+    // The historical learner retains one original synapse and adds
+    // synapses with a different conductance. Invert G(n) before rounding.
+    if (!std::isfinite(p.addedConductance) || p.addedConductance < 0 ||
+        (p.addedConductance > 0 && b.n != 1)) {
+        r.message = "invalid added conductance or initial count"; return r;
+    }
+    const double step = p.addedConductance > 0 ? p.addedConductance : gOne;
+    const auto conductance = [gOne,step](int count) {
+        return step == gOne ? gOne * count : gOne + (count - 1) * step;
+    };
+    const double count = step == gOne ? kt * b.C_m / (gOne * T)
+        : std::max(1.0, 1.0 + (kt * b.C_m / T - gOne) / step);
+    if (!(count > 0) || count > std::numeric_limits<int>::max()) {
+        r.message = "invalid synapse count"; return r;
+    }
+    int n = std::max(1, static_cast<int>(std::lround(count)));
 
     if (p.exactRC) {
         // R_m, C_m подгоняются: T не меняется
         //   C_m = g_sum*T/k,  R_m = k / (g_sum (1-k))
-        const double gSum = gOne * n;
+        const double gSum = conductance(n);
         r.n = n;
         r.k = kt;
         r.C_m = gSum * T / kt;
         r.R_m = kt / (gSum * (1.0 - kt));
     } else {
         // меняется только n; C_m базовая, R' = T/C0, R_m выводится из T
-        double nMax = std::ceil(b.C_m / (gOne * T)) - 1.0;   // наибольшее n с k < 1
+        double nMax = step == gOne ? std::ceil(b.C_m / (gOne * T)) - 1.0
+            : std::ceil((b.C_m / T - gOne) / step);   // наибольшее n с k < 1
         if (nMax < 1.0) { r.message = "no n gives k < 1 with base C_m"; return r; }
-        n = std::min(n, static_cast<int>(nMax));
-        const double gSum = gOne * n;
+        if (nMax < n) n = static_cast<int>(nMax);
+        const double gSum = conductance(n);
         r.n = n;
         r.C_m = b.C_m;
         r.k = gSum * T / b.C_m;
         r.R_m = r.k / (gSum * (1.0 - r.k));
     }
 
+    if (!std::isfinite(r.R_m) || !std::isfinite(r.C_m) || r.R_m <= 0 || r.C_m <= 0) {
+        r.message = "invalid RC"; return r;
+    }
     r.ampAchieved = p.E * r.k * SN;
     r.relErr = (r.ampAchieved - r.ampRef) / r.ampRef;
 
@@ -134,6 +160,8 @@ NormOutput normalize(const NormParams& p,
         DendriteNorm r;
         if (i >= recomT.size()) {
             r.message = "recom_T has no value for this dendrite";
+        } else if (!std::isfinite(lengths[i]) || lengths[i] < 0 || lengths[i] > std::numeric_limits<int>::max()) {
+            r.message = "invalid length";
         } else {
             // длина < 1 (в т.ч. 0 для t_bias = 0) трактуется как один сегмент
             int N = std::max(1, static_cast<int>(std::lround(lengths[i])));

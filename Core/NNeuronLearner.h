@@ -127,8 +127,6 @@ public:
  /// Режим проведения экспериментов
  UProperty<bool, NNeuronLearner, ptPubParameter> ExperimentMode;
 
- ///   DEBUG-  :      
- ///   ,       
   /// Признак необходимости предварительного расчёта начальных параметров структуры нейрона.
   /// При поднятом флаге перед началом обучения один раз выполняются модули Auto_Preset и Normalization:
   /// по паттерну TTFS и длительности импульса рассчитываются длины дендритов, число возбуждающих
@@ -218,11 +216,22 @@ protected:
 
   /// Целевое сопротивление мембраны сегментов дендрита, рассчитанное модулем Normalization.
   /// Значение <= 0 означает, что для этого дендрита расчёт не выполнен
-  std::vector<double> AutoPresetResistance;
+  UProperty<std::vector<double>, NNeuronLearner, ptPubSysParameter> AutoPresetResistance;
 
   /// Целевая ёмкость мембраны сегментов дендрита, рассчитанная модулем Normalization.
   /// Значение <= 0 означает, что для этого дендрита расчёт не выполнен
-  std::vector<double> AutoPresetCapacity;
+  UProperty<std::vector<double>, NNeuronLearner, ptPubSysParameter> AutoPresetCapacity;
+
+  // Persist the seed boundary: only original normalized synapses use class resistance.
+  UProperty<std::vector<int>, NNeuronLearner, ptPubSysParameter> AutoPresetContacts;
+  UProperty<double, NNeuronLearner, ptPubSysParameter> AutoPresetBaseR;
+  UProperty<double, NNeuronLearner, ptPubSysParameter> AutoPresetBaseC;
+
+  // Pattern, pulse settings and length limit at the last successful calculation.
+  UProperty<std::vector<double>, NNeuronLearner, ptPubSysParameter> AutoPresetInputs;
+
+  bool IsPresetContact(int dendrite, int index);
+  void ClearAutoPreset();
 
 
  // Параметры для экспериментов
