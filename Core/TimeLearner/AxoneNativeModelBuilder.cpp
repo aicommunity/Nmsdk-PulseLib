@@ -1,4 +1,5 @@
 #include "AxoneNativeModelBuilder.h"
+#include "../NAxoneSegment.h"
 #include "../NPulseChannel.h"
 #include "../NPulseSynapseCommon.h"
 #include <QJsonArray>
@@ -41,6 +42,28 @@ void Capacity(UEPtr<UContainer> section,int count,double capacity,bool write){
 std::string Leaf(std::size_t i){return "Leaf"+std::to_string(i+1);}
 std::string Port(std::size_t i){return "p"+std::to_string(i+1);}
 }
+void CheckAxoneSectionRecovery(NAxoneCommon& section,int nodes,double tau){
+    Need(nodes>0 && std::isfinite(tau) && tau>=0.,"axone_builder_recovery_configuration");
+    for(int i=1;i<=nodes;++i){
+        auto segment=section.GetComponentL<NAxoneSegment>("Segment"+std::to_string(i),true);
+        Need(segment && segment->Inertial,"axone_builder_missing_inertial");
+        auto link=dynamic_pointer_cast<NAxoneRecoveryLink>(segment->Inertial);
+        if(tau==0.)Need(!link && segment->Inertial->GetCompClassName()=="NAperiodicLink","axone_builder_stock_link_changed");
+        else Need(link && link->RecoveryTau.GetData()==tau && tau<=link->Tau.GetData() &&
+                  tau*segment->GetTimeStep()>=1.,"axone_builder_recovery_readback");
+    }
+}
+void ConfigureAxoneSectionRecovery(NAxoneCommon& section,int nodes,double tau){
+    Need(nodes>0 && std::isfinite(tau) && tau>=0.,"axone_builder_recovery_configuration");
+    if(tau>0.)for(int i=1;i<=nodes;++i){
+        auto segment=section.GetComponentL<NAxoneSegment>("Segment"+std::to_string(i),true);
+        Need(bool(segment),"axone_builder_missing_segment");
+        segment->UnInit();
+        Need(segment->ConfigureLocalRecovery(tau),"axone_builder_recovery_install");
+        Built(segment);
+    }
+    CheckAxoneSectionRecovery(section,nodes,tau);
+}
 AxoneNativeModelBuildResult ConstructAxoneLearnerModel(RDK::UNet& owner,const AxoneNativeModelSpec& s){
     AxoneNativeModelBuildResult result;
     try{
@@ -53,6 +76,8 @@ AxoneNativeModelBuildResult ConstructAxoneLearnerModel(RDK::UNet& owner,const Ax
         for(std::size_t i=0;i<count;++i)Need(s.receiver.inputs[i].attachment==1 && s.receiver.allocatedCableLengths[i]==1,"axone_builder_cable_must_remain_short");
         Need(!s.nodeLtZoneClass.empty() && owner.GetStorage()->CheckClass(s.nodeLtZoneClass),"axone_builder_missing_node_lt_image");
         Need(Positive(s.nodeChannelCapacity) && s.stemNodes>=1 && s.stemNodes<=128 && s.privateNodes>=2 && s.privateNodes<=128,"axone_builder_node_profile");
+        Need(std::isfinite(s.localRecoveryTau) && (s.localRecoveryTau==0. || s.localRecoveryTau*frequency>=1.),
+             "axone_builder_recovery_time_step");
         Need(Positive(s.internodeDelay) && Positive(s.maximumInternodeDelay) && s.internodeDelay<=s.maximumInternodeDelay &&
             Positive(s.sourceAmplitude) && Positive(s.sourcePulseWidth) && Positive(s.sourceRepeatDelay) &&
             s.maximumPresentations>=2*count && s.maximumPresentations<=2048,"axone_builder_controls");
@@ -82,10 +107,14 @@ AxoneNativeModelBuildResult ConstructAxoneLearnerModel(RDK::UNet& owner,const Ax
         b.tree->Topology=QJsonDocument(QJsonObject{{"schema_version",1},{"sections",sections},{"ports",ports},
             {"output_port",QString::fromStdString(Port(count-1))}}).toJson(QJsonDocument::Compact).toStdString();
         Built(b.tree);auto stem=b.tree->GetComponentL<NAxoneChain>("Stem",true);Need(bool(stem),"axone_builder_stem");
-        stem->LTZoneClassName=s.nodeLtZoneClass;Built(stem);Capacity(stem,s.stemNodes,s.nodeChannelCapacity,true);
+        stem->LTZoneClassName=s.nodeLtZoneClass;Built(stem);
+        ConfigureAxoneSectionRecovery(*stem,s.stemNodes,s.localRecoveryTau);
+        Capacity(stem,s.stemNodes,s.nodeChannelCapacity,true);
         for(std::size_t i=0;i<count;++i){
             auto leaf=dynamic_pointer_cast<NAxoneChainAndDelay>(b.tree->GetPortComponent(Port(i)));Need(bool(leaf),"axone_builder_leaf");
-            leaf->LTZoneClassName=s.nodeLtZoneClass;Built(leaf);Capacity(leaf,s.privateNodes,s.nodeChannelCapacity,true);
+            leaf->LTZoneClassName=s.nodeLtZoneClass;Built(leaf);
+            ConfigureAxoneSectionRecovery(*leaf,s.privateNodes,s.localRecoveryTau);
+            Capacity(leaf,s.privateNodes,s.nodeChannelCapacity,true);
         }
         Need(owner.CreateLink("DatasetMatrix.Generator1","Output","Axon","Input"),"axone_builder_stem_source_link");
         for(std::size_t i=0;i<count;++i){
@@ -106,9 +135,11 @@ AxoneNativeModelBuildResult ConstructAxoneLearnerModel(RDK::UNet& owner,const Ax
         const auto marker=owner.OperationFailureSequence();owner.Init();owner.Reset();
         Need(!owner.HasOperationFailureSince(marker),"axone_builder_initialization_failed");ReadyTree(UEPtr<UContainer>(&owner),frequency);
         Capacity(stem,s.stemNodes,s.nodeChannelCapacity,false);
+        CheckAxoneSectionRecovery(*stem,s.stemNodes,s.localRecoveryTau);
         for(std::size_t i=0;i<count;++i){
             auto section=b.tree->GetPortComponent(Port(i));
             Capacity(section,s.privateNodes,s.nodeChannelCapacity,false);
+            CheckAxoneSectionRecovery(*section,s.privateNodes,s.localRecoveryTau);
         }
         Need(source==b.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true) &&
             source->Amplitude.GetData()==s.sourceAmplitude && source->PulseLength.GetData()==s.sourcePulseWidth &&
