@@ -21,7 +21,8 @@ struct TrainingRequest
 
 struct SessionView
 {
-    ModelKind kind;
+    ModelKind kind = ModelKind::Learner;
+    int excitatoryLinks = 0, inhibitoryLinks = 0;
     TrainingConfiguration config;
     PatternDataset dataset;
     std::vector<NeuronStructureSnapshot> structures;
@@ -45,7 +46,7 @@ public:
     void applyThreshold(double threshold, double outputThreshold);
     void begin(const TrainingRequest& request);
     void present(const SpikePattern& pattern, double threshold, double duration,
-                 const std::string& stage);
+                 const std::string& stage, double outputThreshold = 0);
     void tick();
     void stop();
     Phase phase() const;

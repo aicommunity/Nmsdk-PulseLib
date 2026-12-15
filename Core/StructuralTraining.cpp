@@ -71,6 +71,9 @@ void PatternDataset::validate(bool checkLeakage) const
     for (const auto& row : rows)
     {
         require(!row.id.empty() && ids.insert(row.id).second, "Missing or duplicate ID: " + row.id);
+        require((row.role==Role::Target || row.role==Role::Distractor) &&
+                (row.split==Split::Train || row.split==Split::Calibration || row.split==Split::Test),
+                "Unknown role or split: "+row.id);
         require(row.seconds.size() >= 2 && row.seconds.size() == rows.front().seconds.size(),
                 "Input count: " + row.id);
         require(std::all_of(row.seconds.begin(), row.seconds.end(), valid), "Invalid delay: " + row.id);
@@ -215,7 +218,7 @@ std::vector<int> PatternResponse::decision(Rule rule) const
     for (int i = 0; i < int(outputs.size()); ++i)
     {
         const auto& out = outputs[i];
-        if (out.rises.empty() && rule != Rule::Potential) continue;
+        if (rule==Rule::Potential ? out.peak<=0 : out.rises.empty()) continue;
         double score = 1;
         if (rule == Rule::First) score = -out.rises.front();
         if (rule == Rule::MostSpikes) score = double(out.rises.size());
@@ -257,6 +260,7 @@ std::vector<ThresholdScore> sweep(const std::vector<PatternResponse>& data, cons
         ThresholdScore score;
         score.threshold = i == levels.size() ? levels.back()+std::max(1e-9,levels.back()*.001) :
             (levels[i]+(i ? levels[i-1] : 0))*.5;
+        if (score.threshold<=0) continue;
         for (auto [peak,positive] : peaks)
             if (peak > score.threshold) ++(positive ? score.tp : score.fp);
             else ++(positive ? score.fn : score.tn);

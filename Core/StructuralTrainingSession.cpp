@@ -22,6 +22,18 @@ void check(bool good, std::string message)
 {
     if (!good) throw std::runtime_error(std::move(message));
 }
+void initialize(UContainer* node)
+{
+    if (!node->GetActivity()) return;
+    if (!node->IsInit()) node->Init();
+    check(node->IsInit(),"Initialization failed: "+node->GetName());
+    for (int i=0; i<node->GetNumComponents(); ++i)
+    {
+        auto child = node->GetComponentByIndex(i);
+        if (child) initialize(child.Get());
+    }
+}
+
 using Net = UEPtr<UNet>;
 template<class T> UEPtr<T> need(Net parent, const std::string& path)
 {
@@ -226,6 +238,7 @@ template<class T> void setupClassifier(T& n, const TrainingRequest& request, Exp
     common(n,inputs,config);
     update(n.NeuronTrainerClassName,std::string(config.learner ? "NNeuronLearner" : "NNeuronTrainer"));
     update(n.UseAutoPreset,config.preset && config.learner);
+    update(n.SynapseResistanceStep,config.addedResistance);
     update(n.UseLateralInhibition,config.lateral);
     update(n.DataFromFile,false);
     update(n.UseTransitSignal,false);
@@ -327,6 +340,13 @@ struct StructuralTrainingSession::Impl
     PatternResponse response;
     std::vector<NeuronStructureSnapshot> frozen;
     std::vector<unsigned long long> previous;
+    MDMatrix<double> priorPattern;
+    double priorThreshold=0, priorOutput=0;
+    void finishPresentation(Network& net)
+    {
+        net.visit([&](auto& n){ n.InputPattern = priorPattern; });
+        net.threshold(priorThreshold,priorOutput);
+    }
     bool writeGraph = false;
     bool adjustNext = false;
     bool additional = false;
@@ -368,11 +388,18 @@ std::string StructuralTrainingSession::save(bool wholeModel) const
 }
 void StructuralTrainingSession::restore(const std::string& xml)
 {
+    p->state = Phase::Ready;
     check(!xml.empty() && MModel_LoadComponent(p->channel,p->path.c_str(),xml.c_str()) == RDK_SUCCESS,
           "Snapshot restore failed");
+    p->access([](Network& net,UNet&){initialize(net.subject.Get());});
     reset();
 }
-void StructuralTrainingSession::stop() { p->state = Phase::Stopped; }
+void StructuralTrainingSession::stop()
+{
+    if (p->state == Phase::Checking)
+        p->access([&](Network& net,UNet&){ net.bind(); p->finishPresentation(net); });
+    p->state = Phase::Stopped;
+}
 void StructuralTrainingSession::reset()
 {
     p->restart();
@@ -397,7 +424,21 @@ SessionView StructuralTrainingSession::inspect() const
         net.visit(read);
         net.bind();
         config.learner = dynamic_cast<NNeuronLearner*>(net.nodes.front().Get()) != nullptr;
-        if (net.multi) config.outputThreshold = net.outputs.front()->Threshold.GetData();
+        if (net.multi)
+        {
+            config.outputThreshold = net.outputs.front()->Threshold.GetData();
+            for (int i=0;i<int(net.counts.size());++i)
+            {
+                auto soma = need<UNet>(net.subject,"OrNeuron"+std::to_string(i+1)+".Soma1");
+                auto connected=[&](const std::string& name){
+                    return int(need<UNet>(soma,name)->GetNumActiveInputs("Input"));
+                };
+                for(int j=1;j<=net.counts[i];++j)
+                    view.excitatoryLinks+=connected("ExcSynapse"+std::to_string(j));
+                for(int j=1;j<int(net.counts.size());++j)
+                    view.inhibitoryLinks+=connected("InhSynapse"+std::to_string(j));
+            }
+        }
         if (net.spike || net.multi)
             config.lateral = net.multi ? net.multi->UseLateralInhibition.GetData() : net.spike->UseLateralInhibition.GetData();
         auto gen = need<NPulseGeneratorTransit>(net.subject,"Source1");
@@ -518,6 +559,7 @@ void StructuralTrainingSession::begin(const TrainingRequest& request)
             p->result.prototypeIds.push_back(rows[0].id);
             p->result.counts.push_back(1);
         }
+        initialize(net.subject.Get());
     });
     p->restart();
     p->access([&](Network& net, UNet&) {
@@ -556,8 +598,10 @@ void StructuralTrainingSession::begin(const TrainingRequest& request)
 }
 
 void StructuralTrainingSession::present(const SpikePattern& pattern, double threshold,
-                                       double duration, const std::string& stage)
+                                       double duration, const std::string& stage, double outputThreshold)
 {
+    check(p->state != Phase::Training && p->state != Phase::Checking,"Session busy");
+    check(threshold>0 && std::isfinite(threshold),"Invalid threshold");
     PatternDataset{{pattern}}.validate(false);
     check(duration > 0 && std::isfinite(duration),"Invalid presentation duration");
     p->frozen.clear();
@@ -567,18 +611,24 @@ void StructuralTrainingSession::present(const SpikePattern& pattern, double thre
         net.bind();
         check(int(pattern.seconds.size())==net.inputs,"Pattern width differs from model");
         for (auto& node : net.nodes) p->frozen.push_back(graph(node));
-        net.threshold(threshold,p->result.config.outputThreshold);
+        net.visit([&](auto& n){
+            p->priorPattern=n.InputPattern.GetData();
+            p->priorThreshold=n.FixedLTZThreshold.GetData();
+        });
+        p->priorOutput=net.multi ? net.outputs.front()->Threshold.GetData() : 0;
+        net.threshold(threshold,outputThreshold>0 ? outputThreshold : p->priorOutput);
         net.visit([&](auto& n){ n.InputPattern = column(pattern.seconds); });
         p->response = {};
         p->response.pattern = pattern;
         p->response.stage = stage;
         p->response.threshold = threshold;
+        p->response.outputThreshold = outputThreshold>0 ? outputThreshold : p->priorOutput;
         p->response.outputs.resize(net.outputs.size());
         p->response.prototypes.resize(net.nodes.size());
     });
+    p->state = Phase::Checking;
     p->restart();
     p->limit = duration;
-    p->state = Phase::Checking;
 }
 
 void StructuralTrainingSession::tick()
@@ -608,8 +658,11 @@ void StructuralTrainingSession::tick()
                 const double output = value(n.Output);
                 const double sum = value(n.SomaNeuronAmplitude);
                 frame.prototypes.push_back(output);
-                if (!training) p->response.prototypes.at(i).observe(t,output,sum);
-                if (!net.multi) frame.potentials.push_back(sum);
+                // LTZ can average and filter the somatic sum before thresholding.
+                const double potential = net.multi ? need<NLTZone>(node,"Neuron.LTZone")->Potential.GetData()
+                                                   : net.outputs.at(i)->Potential.GetData();
+                if (!training) p->response.prototypes.at(i).observe(t,output,potential);
+                if (!net.multi) frame.potentials.push_back(potential);
                 if (i) return;
                 frame.sum = sum;
                 frame.output = output;
@@ -629,8 +682,7 @@ void StructuralTrainingSession::tick()
             frame.classes.push_back(value(net.outputs[i]->Output));
             if (net.multi)
             {
-                auto soma = need<NPulseMembrane>(net.subject,"OrNeuron"+std::to_string(i+1)+".Soma1");
-                frame.potentials.push_back(value(soma->SumPotential));
+                frame.potentials.push_back(net.outputs[i]->Potential.GetData());
             }
             if (!training) p->response.outputs.at(i).observe(t,frame.classes[i],frame.potentials[i]);
         }
@@ -642,6 +694,7 @@ void StructuralTrainingSession::tick()
             check(net.nodes.size()==p->frozen.size(),"Prototype count changed");
             for (int i = 0; i < count; ++i)
                 check(p->frozen[i].sameGraph(graph(net.nodes[i])),"Verification changed structure");
+            p->finishPresentation(net);
             p->response.seconds = p->now;
             p->state = Phase::Complete;
             return;
@@ -670,7 +723,8 @@ void StructuralTrainingSession::tick()
             p->result.history.push_back(std::move(current));
             current = {};
         }
-        p->result.seconds = p->now;
+        // ACalculate saw t. The environment advances its clock after this tick.
+        p->result.seconds = net.training() ? p->now : t;
         if (!net.training() || p->now >= p->limit)
         {
             p->result.complete = !net.training();

@@ -90,7 +90,7 @@ struct PatternResponse
 {
     SpikePattern pattern;
     std::string stage;
-    double threshold = 0, seconds = 0;
+    double threshold = 0, seconds = 0, outputThreshold = 0;
     std::vector<SpikeTrain> outputs, prototypes;
     std::vector<Sample> trace;
     std::vector<int> decision(Rule rule = Rule::Native) const;
