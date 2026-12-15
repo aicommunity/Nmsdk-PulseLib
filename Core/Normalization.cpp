@@ -84,8 +84,18 @@ DendriteNorm normalizeDendrite(const NormParams& p, int N, double T)
         r.clamped = true;
     }
 
-    // n ближайшее к тому, при котором C_m остаётся базовой: k = n*g*w*T/C0
-    const double count = kt * b.C_m / (gOne * T);
+    // The historical learner retains one original synapse and adds
+    // synapses with a different conductance. Invert G(n) before rounding.
+    if (!std::isfinite(p.addedConductance) || p.addedConductance < 0 ||
+        (p.addedConductance > 0 && b.n != 1)) {
+        r.message = "invalid added conductance or initial count"; return r;
+    }
+    const double step = p.addedConductance > 0 ? p.addedConductance : gOne;
+    const auto conductance = [gOne,step](int count) {
+        return step == gOne ? gOne * count : gOne + (count - 1) * step;
+    };
+    const double count = step == gOne ? kt * b.C_m / (gOne * T)
+        : std::max(1.0, 1.0 + (kt * b.C_m / T - gOne) / step);
     if (!(count > 0) || count > std::numeric_limits<int>::max()) {
         r.message = "invalid synapse count"; return r;
     }
@@ -94,17 +104,18 @@ DendriteNorm normalizeDendrite(const NormParams& p, int N, double T)
     if (p.exactRC) {
         // R_m, C_m подгоняются: T не меняется
         //   C_m = g_sum*T/k,  R_m = k / (g_sum (1-k))
-        const double gSum = gOne * n;
+        const double gSum = conductance(n);
         r.n = n;
         r.k = kt;
         r.C_m = gSum * T / kt;
         r.R_m = kt / (gSum * (1.0 - kt));
     } else {
         // меняется только n; C_m базовая, R' = T/C0, R_m выводится из T
-        double nMax = std::ceil(b.C_m / (gOne * T)) - 1.0;   // наибольшее n с k < 1
+        double nMax = step == gOne ? std::ceil(b.C_m / (gOne * T)) - 1.0
+            : std::ceil((b.C_m / T - gOne) / step);   // наибольшее n с k < 1
         if (nMax < 1.0) { r.message = "no n gives k < 1 with base C_m"; return r; }
-        n = std::min(n, static_cast<int>(nMax));
-        const double gSum = gOne * n;
+        if (nMax < n) n = static_cast<int>(nMax);
+        const double gSum = conductance(n);
         r.n = n;
         r.C_m = b.C_m;
         r.k = gSum * T / b.C_m;

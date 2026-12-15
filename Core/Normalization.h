@@ -46,6 +46,9 @@ struct NormParams
 
     double tolerance = 0.05;
     double kMax = 0.999;              // верхний предел k = g_sum*R' (k -> 1 означает R_m -> inf)
+    // Optional effective conductance (S) for synapses 2..n, including weight.
+    // Zero retains identical synapses. The first synapse still defines the reference.
+    double addedConductance = 0.0;
 };
 
 
