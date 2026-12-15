@@ -178,17 +178,22 @@ void PulseLibNeuronLearnerComponentControllerWidget::refreshFromModel(bool force
 
 void PulseLibNeuronLearnerComponentControllerWidget::onApplyClicked()
 {
+    applyForm();
+}
+
+bool PulseLibNeuronLearnerComponentControllerWidget::applyForm()
+{
     if(m_context.componentLongName.isEmpty())
-        return;
+        return false;
 
     auto model = RDK::GetModelLock<RDK::UContainer>(m_context.channelIndex);
     if(!model)
-        return;
+        return false;
 
     auto learner = RDK::dynamic_pointer_cast<NMSDK::NNeuronLearner>(
         model->GetComponentL(m_context.componentLongName.toUtf8().constData(), true));
     if(!learner)
-        return;
+        return false;
 
     const bool useFixed = m_useFixedThresholdCheck->isChecked();
     m_edits.apply(m_calculateModeCombo, learner->CalculateMode, m_calculateModeCombo->currentData().toInt());
@@ -211,6 +216,7 @@ void PulseLibNeuronLearnerComponentControllerWidget::onApplyClicked()
     refreshFromModel(true);
     if (!failed.isEmpty())
         QToolTip::showText(m_applyButton->mapToGlobal(QPoint()), tr("Could not apply %1").arg(failed), m_applyButton);
+    return failed.isEmpty();
 }
 
 void PulseLibNeuronLearnerComponentControllerWidget::onResetClicked()
@@ -231,7 +237,8 @@ void PulseLibNeuronLearnerComponentControllerWidget::onCalculateClicked()
 
 void PulseLibNeuronLearnerComponentControllerWidget::onRebuildClicked()
 {
-    if(m_context.componentLongName.isEmpty())
+    // Commit pending edits before refreshFromModel overwrites the checkbox.
+    if(!applyForm())
         return;
 
     auto model = RDK::GetModelLock<RDK::UContainer>(m_context.channelIndex);

@@ -29,6 +29,7 @@ private slots:
     void onRebuildClicked();
 
 private:
+    bool applyForm();
     UComponentGuiContext m_context;
     UParameterFormEdits m_edits;
 
