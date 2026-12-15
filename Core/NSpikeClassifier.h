@@ -96,10 +96,14 @@ UProperty<bool,NSpikeClassifier, ptPubParameter> UseTransitSignal;
 /// Признак необходимости чтения и записи данных из файла
 UProperty<bool, NSpikeClassifier, ptPubParameter> DataFromFile;
 
+/// Включить латеральное торможение
+UProperty<bool, NSpikeClassifier, ptPubParameter> UseLateralInhibition;
+
 
 protected:
 
  // Старое значение числа нейронов
+ bool LateralInhibitionBuilt;
  int OldNumNeurons;
  // Старое значение числа входных дендритов
  int OldNumInputDendrite;
@@ -195,6 +199,9 @@ bool SetUseTransitSignal(const bool &value);
 
 // Устанавливает необходимости чтения и записи данных из файла
 bool SetDataFromFile(const bool &value);
+void ClearLateralInhibition(void);
+bool BuildLateralInhibition(void);
+bool SetUseLateralInhibition(const bool &value);
 // --------------------------
 
 // --------------------------
