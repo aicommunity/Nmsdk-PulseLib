@@ -6,6 +6,7 @@ struct SavedExperiment
 {
     ExperimentResult result;
     PatternDataset dataset;
+    SessionView trained;
     QByteArray before, after, initialModel, finalModel;
     QString subject;
     QString path;

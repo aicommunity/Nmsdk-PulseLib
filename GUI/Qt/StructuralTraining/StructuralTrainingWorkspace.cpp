@@ -5,17 +5,88 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QMenuBar>
-#include <QStandardPaths>
+#include <QPointer>
+#include <QHash>
 #include <QScreen>
 #include <QToolBar>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace NMSDK::structural::ui
 {
 namespace
 {
+// Sessions are driven exclusively from the GUI event loop. A paused
+// experiment still owns its model, including during a single-step request.
+QHash<int,QPointer<StructuralTrainingWorkspace>> owners;
+
+// Model snapshots identify the outputs by position. Recover the user's names
+// only if the grouped dataset still describes the actual input patterns.
+void describeLayout(ExperimentResult& result,const SessionView& view,const PatternDataset& data)
+{
+    std::vector<std::string> labels;
+    std::map<std::string,std::vector<const SpikePattern*>> groups;
+    for(const auto& row:data.rows)
+        if(row.role==Role::Target && row.split==Split::Train)
+        {
+            if(groups[row.label].empty()) labels.push_back(row.label);
+            groups[row.label].push_back(&row);
+        }
+    std::vector<const SpikePattern*> ordered;
+    for(const auto& label:labels)
+        for(auto* row:groups.at(label)) ordered.push_back(row);
+    const auto& physical=view.dataset.rows;
+    bool matched=ordered.size()==physical.size();
+    for(size_t i=0;matched && i<physical.size();++i)
+        matched=ordered[i]->seconds==physical[i].seconds &&
+            (!i || (ordered[i-1]->label==ordered[i]->label)==(physical[i-1].label==physical[i].label));
+    for(size_t i=0;i<physical.size();++i)
+    {
+        const auto& row=matched?*ordered[i]:physical[i];
+        if(!i) result.pattern=row.id;
+        if(!i || physical[i].label!=physical[i-1].label)
+        {
+            result.labels.push_back(row.label);
+            result.counts.push_back(0);
+        }
+        ++result.counts.back();
+        result.prototypeIds.push_back(row.id);
+    }
+}
+
+// A row can move between splits or be reimported with a new ID after a run.
+// Check the actual training inputs and previous presentations, not just the editor.
+void validateEvaluation(const PatternDataset& data,const SessionView& view,const SavedExperiment* live)
+{
+    data.validate();
+    std::map<Values,Split> delays,features;
+    auto remember=[&](const SpikePattern& row) {
+        delays.emplace(row.seconds,row.split);
+        if(!row.features.empty()) features.emplace(row.features,row.split);
+    };
+    for(const auto& row:view.dataset.rows) remember(row);
+    if(live)
+    {
+        const auto& ids=live->result.prototypeIds;
+        for(const auto& row:live->dataset.rows)
+            if(row.split==Split::Train && std::find(ids.begin(),ids.end(),row.id)!=ids.end()) remember(row);
+        for(const auto& response:live->result.responses) remember(response.pattern);
+    }
+    for(const auto& row:data.rows)
+    {
+        if(row.split==Split::Train) continue;
+        auto conflict=[&](const auto& seen,const auto& key) {
+            const auto it=seen.find(key);
+            return it!=seen.end() && it->second!=row.split;
+        };
+        require(!conflict(delays,row.seconds) && !conflict(features,row.features),
+            trText("Паттерн %1 уже использован в другой выборке этого опыта",
+                   "Pattern %1 was already used in another split in this run").arg(qs(row.id)));
+    }
+}
+
 QString projectPath(RDK::UApplication* app)
 {
     return QDir::cleanPath(QString::fromLocal8Bit(app->GetProjectPath().c_str()));
@@ -135,6 +206,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     form->addRow(trText("Критерий","Criterion"),criterion);
     form->addRow(trText("Ложные срабатывания ≤","False positives ≤"),fpr);
     sweepAxis=choice("sweepAxis",{trText("Порог прототипов","Prototype threshold"),trText("Порог ИЛИ","OR threshold")});
+    sweepAxis->setMinimumContentsLength(19);
     sweepFactors=new QLineEdit("0.8 0.9 1 1.1 1.2");
     sweepFactors->setObjectName("sweepFactors");
     sweepFactors->setToolTip(trText("Множители текущего порога через пробел","Space-separated factors of the current threshold"));
@@ -168,6 +240,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     comparison->setWordWrap(true);
     rl->addWidget(comparison);
     fullTraces=new QCheckBox(trText("Сохранить полные трассы","Include full traces"));
+    fullTraces->setObjectName("fullTraces");
     fullTraces->setChecked(true);
     rl->addWidget(fullTraces);
     auto* recover=button("restoreRun",trText("Загрузить выбранную структуру","Load selected structure"));
@@ -232,6 +305,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         run.result.config.outputThreshold=candidateOutput;
         run.after=QByteArray::fromStdString(session->save());
         run.finalModel=QByteArray::fromStdString(session->save(true));
+        view=session->inspect();
+        run.trained=view;
         params->threshold(*candidate);
         setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12)+" V");
         candidate.reset();controls();
@@ -240,8 +315,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     connect(read,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();reload();});});
     connect(restore,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
-        auto target=rollback;
-        snapshot();session->restore(target.toStdString());reload();
+        undoSnapshot();
     });});
     connect(recover,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
@@ -249,7 +323,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         require(i>=0,trText("Выбери опыт","Select a run"));
         const auto& run=runs.at(i);
         require(run.subject==context.componentClassName,trText("Другой тип компонента","Different component type"));
-        snapshot();session->restore(run.after.toStdString());
+        require(!run.after.isEmpty(),trText("Нет конечной структуры","No final graph"));
+        snapshot();session->restore(run.after.toStdString(),run.result.config.step);
         reload();patterns->replace(run.dataset);
         liveRun=i;
         displayRun(i);
@@ -272,7 +347,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     connect(saved,&QTableWidget::cellDoubleClicked,this,[this](int i,int){displayRun(i);monitor->tabs->setCurrentIndex(0);});
     connect(saved,&QTableWidget::itemSelectionChanged,this,[this]{
         auto selected=saved->selectionModel()->selectedRows();
-        if(selected.size()==1){ currentRun=selected.first().row();controls(); }
+        if(selected.size()==1) displayRun(selected.first().row());
         if(selected.size()!=2){comparison->setText(trText("Выбери два опыта для сравнения","Select two experiments to compare"));return;}
         const auto& a=runs.at(std::min(selected[0].row(),selected[1].row())).result;
         const auto& b=runs.at(std::max(selected[0].row(),selected[1].row())).result;
@@ -284,7 +359,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         if(currentRun>=0) monitor->showResponses(runs.at(currentRun).result);
     });
     monitor->responsePicked=[this](int i) {
-        if(currentRun<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
+        if(currentRun<0 || i<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
         const auto& row=runs.at(currentRun).result.responses[i];
         monitor->showTrace(row.trace,row.threshold);
         monitor->networkMap->showResponse(row);
@@ -358,6 +433,15 @@ void StructuralTrainingWorkspace::arrange()
 QString StructuralTrainingWorkspace::componentGuiId() const { return "pulse.structural.training"; }
 void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext& value)
 {
+    if(loaded && context.channelIndex==value.channelIndex &&
+       context.componentLongName==value.componentLongName && context.componentClassName==value.componentClassName &&
+       project==projectPath(app)) return;
+    if(!queue.empty()) cancel();
+    loaded=false;
+    rollback.clear();rollbackRun=-1;
+    currentRun=liveRun=-1;
+    runs.clear();
+    saved->setRowCount(0);
     context=value;
     project=projectPath(app);configs=configPath(app);
     patterns->setDirectory(configs);
@@ -370,12 +454,7 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
         if(view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike)
         {
             ExperimentResult mapping;
-            for(const auto& row:patterns->data().rows)
-            {
-                if(row.split!=Split::Train || row.role!=Role::Target) continue;
-                if(mapping.labels.empty() || mapping.labels.back()!=row.label) mapping.labels.push_back(row.label);
-                mapping.prototypeIds.push_back(row.id);
-            }
+            describeLayout(mapping,view,patterns->data());
             if(mapping.prototypeIds.size()==view.structures.size()) monitor->showNetwork(view,&mapping);
         }
     });
@@ -402,6 +481,7 @@ void StructuralTrainingWorkspace::reload()
         else while(protocol->count()>2) protocol->removeItem(protocol->count()-1);
     }
     monitor->tabs->setTabEnabled(5,view.kind!=ModelKind::PCA);
+    monitor->tabs->setTabEnabled(4,view.kind!=ModelKind::PCA);
     findChild<QWidget*>("networkSweep")->setVisible(network);
     sweepAxis->setEnabled(view.kind==ModelKind::Multiclass);
     if(view.kind!=ModelKind::Multiclass) sweepAxis->setCurrentIndex(0);
@@ -420,6 +500,8 @@ void StructuralTrainingWorkspace::ensureIdleChannel() const
 {
     require(app && session && app->GetProjectOpenFlag() && project==projectPath(app),
             trText("Проект изменился. Открой форму заново.","Project changed. Reopen this form."));
+    auto owner=owners.value(context.channelIndex);
+    require(!owner || owner==this,trText("В этом канале уже идёт другой опыт","Another experiment owns this channel"));
     require(!app->IsChannelStarted(context.channelIndex),
             trText("Сначала приостанови канал NeuroModeler","Pause the NeuroModeler channel first"));
 }
@@ -450,7 +532,7 @@ void StructuralTrainingWorkspace::controls()
     step->setEnabled(canTrain && (idle || paused));
     checkButton->setEnabled(loaded && idle && !view.training && view.kind!=ModelKind::PCA);
     restore->setEnabled(idle && !rollback.isEmpty());
-    report->setEnabled(idle && currentRun>=0);
+    report->setEnabled(idle && currentRun>=0 && !runs.at(currentRun).after.isEmpty());
     repeat->setEnabled(canTrain && idle && !repeatJobs.empty());
     apply->setEnabled(idle && candidate.has_value() && liveRun==currentRun);
     saved->setEnabled(idle);criterion->setEnabled(idle);fpr->setEnabled(idle);sweepFactors->setEnabled(idle);
@@ -463,18 +545,60 @@ void StructuralTrainingWorkspace::controls()
         findChild<QPushButton*>(id)->setEnabled(idle && loaded && !view.training);
     sweepAxis->setEnabled(idle && view.kind==ModelKind::Multiclass);
 }
+void StructuralTrainingWorkspace::releaseChannel()
+{
+    if(owners.value(context.channelIndex)==this) owners.remove(context.channelIndex);
+}
 void StructuralTrainingWorkspace::cancel()
 {
     timer->stop();
-    if(session && started && app->GetProjectOpenFlag() && project==projectPath(app) && !app->IsChannelStarted(context.channelIndex))
+    if(session && (started || session->phase()==Phase::Checking) && app->GetProjectOpenFlag() && project==projectPath(app) && !app->IsChannelStarted(context.channelIndex))
     {
-        try { session->stop(); view=session->inspect(); } catch(...) { loaded=false; }
+        try
+        {
+            bool interrupted=session->phase()==Phase::Training;
+            session->stop();
+            view=session->inspect();
+            if(interrupted && liveRun>=0)
+            {
+                auto& run=runs.at(liveRun);
+                auto id=run.result.id;
+                run.result=session->result();
+                run.result.id=id;
+                run.trained=view;
+                if(!view.structures.empty()) run.result.finalStructure=view.structures.front();
+                run.after=QByteArray::fromStdString(session->save());
+                run.finalModel=QByteArray::fromStdString(session->save(true));
+                refreshRuns();
+            }
+        }
+        catch(...) { loaded=false; }
     }
+    releaseChannel();
     queue.clear();started=paused=stepping=false;
     setStatus("stopped",trText("Остановлено. Можно вернуть предыдущую структуру.","Stopped. The previous graph can be restored."));
     controls();
 }
-void StructuralTrainingWorkspace::snapshot() {rollback=QByteArray::fromStdString(session->save());}
+void StructuralTrainingWorkspace::snapshot()
+{
+    rollback=QByteArray::fromStdString(session->save());
+    rollbackDataset=patterns->data();
+    rollbackStep=session->inspect().config.step;
+    rollbackRun=liveRun;
+}
+void StructuralTrainingWorkspace::undoSnapshot()
+{
+    auto target=rollback;
+    auto dataset=rollbackDataset;
+    double step=rollbackStep;
+    int index=rollbackRun;
+    snapshot();
+    session->restore(target.toStdString(),step);
+    reload();
+    patterns->replace(dataset,false);
+    liveRun=index;
+    if(index>=0) displayRun(index);
+}
 
 void StructuralTrainingWorkspace::training(int row,int group)
 {
@@ -564,7 +688,7 @@ void StructuralTrainingWorkspace::verify(bool testSet)
 {
     ensureIdleChannel();
     require(!view.training && queue.empty(),trText("Сначала закончи обучение","Finish training first"));
-    patterns->data().validate();
+    validateEvaluation(patterns->data(),view,liveRun>=0?&runs.at(liveRun):nullptr);
     const auto selected=patterns->selection();
     int index=0;
     for(const auto& row:patterns->data().rows)
@@ -585,7 +709,7 @@ void StructuralTrainingWorkspace::calibrate()
     ensureIdleChannel();
     require(!view.training && queue.empty(),trText("Сначала закончи обучение","Finish training first"));
     const auto& data=patterns->data();
-    data.validate();
+    validateEvaluation(data,view,liveRun>=0?&runs.at(liveRun):nullptr);
     calibration.clear();candidate.reset();
     scores->setRowCount(0);
     thresholdInfo->setText(trText("Измерение без выходного импульса","Measuring below firing threshold"));
@@ -672,6 +796,7 @@ void StructuralTrainingWorkspace::activateLiveRun()
 void StructuralTrainingWorkspace::schedule()
 {
     started=false;paused=false;stepping=false;
+    owners.insert(context.channelIndex,this);
     uiTime.start();timer->start();
     setStatus("running",trText("Подготовка","Preparing"));
     controls();
@@ -683,20 +808,12 @@ void StructuralTrainingWorkspace::addRun()
     record.before=QByteArray::fromStdString(session->save());
     record.initialModel=QByteArray::fromStdString(session->save(true));
     record.dataset=patterns->data();
+    record.trained=view;
     record.result.id=runId().toStdString();
     record.result.backend=context.componentClassName.toStdString();
     record.result.config=view.config;
     record.result.complete=!view.training;
-    record.result.pattern=view.dataset.rows.empty()?"":view.dataset.rows.front().id;
-    for(auto& p:view.dataset.rows)
-    {
-        if(record.result.labels.empty() || record.result.labels.back()!=p.label)
-        {
-            record.result.labels.push_back(p.label);
-            record.result.counts.push_back(0);
-        }
-        ++record.result.counts.back();
-    }
+    describeLayout(record.result,view,record.dataset);
     if(!view.structures.empty()) record.result.initial=record.result.finalStructure=view.structures.front();
     runs.push_back(std::move(record));
     currentRun=liveRun=int(runs.size())-1;
@@ -707,7 +824,16 @@ void StructuralTrainingWorkspace::beginJob()
     if(job.training)
     {
         addRun();
-        session->begin(*job.training);
+        try {session->begin(*job.training);}
+        catch(...)
+        {
+            auto failed=runs.back().before;
+            runs.pop_back();
+            liveRun=currentRun=-1;
+            session->restore(failed.toStdString(),view.config.step);
+            view=session->inspect();
+            throw;
+        }
         auto& run=runs.at(currentRun);
         run.initialModel=QByteArray::fromStdString(session->save(true));
         monitor->showResult(session->result());
@@ -765,7 +891,18 @@ void StructuralTrainingWorkspace::finishJob()
         auto id=run.result.id;
         run.result=session->result();
         run.result.id=id;
+        if(job.training->additional && currentRun>0)
+        {
+            const auto& previous=runs.at(currentRun-1).result.responses;
+            if(!previous.empty())
+            {
+                auto baseline=previous.front();
+                baseline.stage="before";
+                run.result.responses.push_back(std::move(baseline));
+            }
+        }
         view=session->inspect();
+        run.trained=view;
         run.after=QByteArray::fromStdString(session->save());
         run.finalModel=QByteArray::fromStdString(session->save(true));
         monitor->showResult(run.result);
@@ -812,6 +949,7 @@ void StructuralTrainingWorkspace::finishJob()
     }
     if(queue.empty())
     {
+        releaseChannel();
         timer->stop();stepping=paused=false;
         progress->setValue(1000);
         const auto& r=run.result;
@@ -860,13 +998,14 @@ void StructuralTrainingWorkspace::displayRun(int i)
     currentRun=i;
     const auto& r=runs[i].result;
     monitor->showResult(r);
+    if(!runs[i].trained.structures.empty()) monitor->showNetwork(runs[i].trained,&r);
     monitor->showResponses(r);
     if(!r.responses.empty()) monitor->showTrace(r.responses.back().trace,r.responses.back().threshold);
     controls();
 }
 void StructuralTrainingWorkspace::saveReport(const QString& path)
 {
-    require(currentRun>=0,trText("Нет опыта","No experiment"));
+    require(currentRun>=0 && !runs.at(currentRun).after.isEmpty(),trText("Нет опыта","No experiment"));
     saveExperiment(runs.at(currentRun),path,fullTraces->isChecked());
 }
 void StructuralTrainingWorkspace::openReport(const QString& path)

@@ -77,14 +77,14 @@ void serializeTrace(QDataStream& stream,const std::vector<Sample>& trace)
     for(const auto& frame:trace)
     {
         stream<<frame.time<<frame.sum<<frame.output;
-        for(auto* v:{&frame.sources,&frame.dendrites,&frame.somas,&frame.classes,&frame.potentials,&frame.prototypes})
+        for(auto* v:{&frame.sources,&frame.dendrites,&frame.somas,&frame.classes,&frame.potentials,&frame.prototypes,&frame.details})
         {
             stream<<quint32(v->size());
             for(double d:*v) stream<<d;
         }
     }
 }
-void readTrace(QDataStream& stream,std::vector<Sample>& trace)
+void readTrace(QDataStream& stream,std::vector<Sample>& trace,bool expanded)
 {
     quint32 size;
     stream>>size;
@@ -93,8 +93,9 @@ void readTrace(QDataStream& stream,std::vector<Sample>& trace)
     {
         Sample frame;
         stream>>frame.time>>frame.sum>>frame.output;
-        for(auto* v:{&frame.sources,&frame.dendrites,&frame.somas,&frame.classes,&frame.potentials,&frame.prototypes})
+        for(auto* v:{&frame.sources,&frame.dendrites,&frame.somas,&frame.classes,&frame.potentials,&frame.prototypes,&frame.details})
         {
+            if(!expanded && v==&frame.details) continue;
             quint32 count=0;stream>>count;
             require(count<100000 && stream.status()==QDataStream::Ok,"Invalid trace width");
             v->resize(count);
@@ -155,6 +156,13 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         {"pattern",qs(r.pattern)},{"backend",qs(r.backend)},{"settings",params},{"labels",array(r.labels)},
         {"counts",array(r.counts)},{"prototypeIds",array(r.prototypeIds)},{"effective",r.effective},
         {"seconds",r.seconds},{"complete",r.complete},{"initial",graph(r.initial)},{"final",graph(r.finalStructure)}};
+    QJsonArray graphs;
+    for(const auto& item:run.trained.structures) graphs.append(graph(item));
+    experiment.insert("structures",graphs);
+    experiment.insert("layout",encodeDataset(run.trained.dataset));
+    experiment.insert("excitatoryLinks",run.trained.excitatoryLinks);
+    experiment.insert("inhibitoryLinks",run.trained.inhibitoryLinks);
+    experiment.insert("traceVersion",2);
     QJsonArray records,results;
     QByteArray binary;
     QDataStream stream(&binary,QIODevice::WriteOnly);
@@ -179,7 +187,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         for(auto& train:spikes) a.append(QJsonObject{{"rises",array(train.rises)},{"peak",train.peak}});
         return a;
     };
-    QString responses="id,class,stage,threshold_V,window_s,output,spike_times_s,peak_V\n";
+    QString responses="id,class,stage,threshold_V,or_threshold_V,window_s,output,spike_times_s,peak_V\n";
     QString classification="id,stage,expected,native,first,most_spikes,potential\n";
     QString htmlRows;
     for(const auto& response:r.responses)
@@ -202,13 +210,13 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         for(int i=0;i<int(response.outputs.size());++i)
         {
             auto& out=response.outputs[i];peaks<<num(out.peak*1000,5);
-            responses+=QStringList{csv(id),csv(label),csv(stage),num(response.threshold,17),num(response.seconds,17),
+            responses+=QStringList{csv(id),csv(label),csv(stage),num(response.threshold,17),num(response.outputThreshold,17),num(response.seconds,17),
                 QString::number(i+1),csv(list(out.rises)),num(out.peak,17)}.join(',')+"\n";
         }
         classification+=QStringList{csv(id),csv(stage),csv(label),csv(answer),csv(predicted(Rule::First)),
             csv(predicted(Rule::MostSpikes)),csv(predicted(Rule::Potential))}.join(',')+"\n";
         htmlRows+=QString("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td></tr>")
-            .arg(id.toHtmlEscaped(),label.toHtmlEscaped(),stage.toHtmlEscaped(),answer.isEmpty()?"—":answer.toHtmlEscaped(),peaks.join(" / "));
+            .arg(id.toHtmlEscaped(),label.toHtmlEscaped(),stageName(response.stage).toHtmlEscaped(),answer.isEmpty()?"—":answer.toHtmlEscaped(),peaks.join(" / "));
     }
     save("responses.csv",responses.toUtf8());save("classification.csv",classification.toUtf8());
     if(traces) save("traces.bin",binary);
@@ -238,7 +246,21 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             trText("Активные классы","Active classes"),htmlRows,
             trText("Для сети графики обучения и D, S относятся к первому прототипу. Время измерено на общем канале.",
                    "For networks, training plots and D, S refer to the first prototype. Time is measured on the shared channel."));
-    save("report.html",html.toUtf8());
+    QString tableHtml;
+    QString topology="prototype,class,D,S\n";
+    for(int k=0;k<int(run.trained.structures.size());++k)
+    {
+        auto id=k<int(r.prototypeIds.size())?qs(r.prototypeIds[k]):QString::number(k+1);
+        auto& snap=run.trained.structures[k];
+        auto index=std::stoi(run.trained.dataset.rows.at(k).label)-1;
+        auto label=index>=0 && index<int(r.labels.size())?qs(r.labels[index]):QString::number(index+1);
+        tableHtml+="<tr><td>"+id.toHtmlEscaped()+"</td><td>"+label.toHtmlEscaped()+
+            "</td><td>"+numbers(snap.lengths)+"</td><td>"+numbers(snap.synapses)+"</td></tr>";
+        topology+=QStringList{csv(id),csv(label),csv(numbers(snap.lengths)),csv(numbers(snap.synapses))}.join(',')+"\n";
+    }
+    save("structures.csv",topology.toUtf8());
+    save("report.html",(html+"<h2>"+trText("Структуры","Structures")+"</h2><table><tr><th>ID</th><th>"+
+        trText("Класс","Class")+"</th><th>D</th><th>S</th></tr>"+tableHtml+"</table>").toUtf8());
     experiment.insert("sha256",hashes);
     writeFile(directory+"/experiment.json",QJsonDocument(experiment).toJson());
     run.path=directory;
@@ -283,6 +305,20 @@ SavedExperiment loadExperiment(const QString& path)
     c.normalization=settings["normalization"].toInt();c.tolerance=settings["tolerance"].toDouble();
     c.maxSynapses=settings["maxSynapses"].toInt();
     const bool traces=root["fullTraces"].toBool();
+    const bool expanded=root["traceVersion"].toInt()==2;
+    auto& view=record.trained;
+    view.kind=record.subject=="NClassifier"?ModelKind::Multiclass:record.subject=="NSpikeClassifier"?ModelKind::Spike:
+        record.subject=="NNeuronTrainer"?ModelKind::Trainer:ModelKind::Learner;
+    view.config=c;
+    view.training=!r.complete;
+    view.excitatoryLinks=root["excitatoryLinks"].toInt();
+    view.inhibitoryLinks=root["inhibitoryLinks"].toInt();
+    for(auto item:root["structures"].toArray()) view.structures.push_back(graph(item.toObject()));
+    if(!view.structures.empty())
+    {
+        view.dataset=decodeDataset(QJsonDocument(root["layout"].toObject()).toJson());
+        require(view.dataset.rows.size()==view.structures.size(),"Inconsistent prototype layout");
+    }
     QDataStream stream(traces?read("traces.bin"):QByteArray());
     stream.setVersion(QDataStream::Qt_5_12);
     for(auto item:root["history"].toArray())
@@ -294,7 +330,7 @@ SavedExperiment loadExperiment(const QString& path)
         require(h.peaks.size()==h.structure.lengths.size() && h.peaks.size()==h.times.size(),
             "Invalid history dimensions");
         h.probe=obj["probe"].toBool();h.rollback=obj["rollback"].toBool();h.effective=obj["effective"].toBool();
-        if(traces)readTrace(stream,h.trace);
+        if(traces)readTrace(stream,h.trace,expanded);
         r.history.push_back(std::move(h));
     }
     auto outputs=[](QJsonArray array) {
@@ -315,7 +351,7 @@ SavedExperiment loadExperiment(const QString& path)
         row.stage=obj["stage"].toString().toStdString();
         row.outputThreshold=obj["outputThreshold"].toDouble();
         row.outputs=outputs(obj["outputs"].toArray());row.prototypes=outputs(obj["prototypes"].toArray());
-        if(traces)readTrace(stream,row.trace);
+        if(traces)readTrace(stream,row.trace,expanded);
         r.responses.push_back(std::move(row));
     }
     return record;

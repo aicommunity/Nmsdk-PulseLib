@@ -61,7 +61,10 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     connect(detail,&QCheckBox::toggled,this,[this]{draw();});
     top->addWidget(detail);
     top->addWidget(signalsBox,3); top->addWidget(input,2); top->addWidget(overlay);
+    prototype=choice("tracePrototype",{});
+    prototype->hide();
     l->addLayout(top);
+    l->addWidget(prototype);
     auto* panes=new QSplitter(Qt::Vertical);
     wave=new TrainingPlot("waveform");
     panes->addWidget(wave);
@@ -151,7 +154,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
         if(responsePicked) responsePicked(r);
         tabs->setCurrentIndex(0);
     });
-    for(auto* box:{signalsBox,input}) connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{draw();});
+    for(auto* box:{signalsBox,input,prototype}) connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{draw();});
     connect(overlay,&QCheckBox::toggled,this,[this]{draw();});
     connect(convergence,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{plotProgress();});
 }
@@ -176,9 +179,17 @@ void TrainingMonitorWidget::draw()
     auto mode=signalsBox->currentIndex();
     const bool raster=mode==6 || mode==7;
     const bool potential=mode==0 || mode==2 || mode==3 || mode==4 || mode==8;
+    const int selected=std::max(0,prototype->currentIndex());
+    prototype->setVisible(!samples.empty() && !samples.front().details.empty() && mode<6);
+    input->setVisible(mode<4);
+    detail->setVisible(potential);
     auto add=[&](const std::vector<Sample>& trace,bool dashed) {
         if(trace.empty()) return;
         auto& first=trace.front();
+        const int stride=2+3*int(first.somas.size());
+        const int base=selected*stride;
+        const bool full=base+stride<=int(first.details.size());
+        if(selected && !full && mode<6) return;
         auto series=[&](QString title,auto f) {
             Line line{title,{},dashed};
             line.points.reserve(int(trace.size()));
@@ -187,13 +198,13 @@ void TrainingMonitorWidget::draw()
         };
         if(mode==0 || mode==4)
         {
-            if(mode==0) series("Σ",[](const auto& f){return 1000*f.sum;});
+            if(mode==0) series("Σ",[&](const auto& f){return 1000*(full?f.details.at(base+1):f.sum);});
             if(!first.potentials.empty())
-                series("LTZ",[](const auto& f){return 1000*f.potentials.front();});
+                series("LTZ",[&](const auto& f){return 1000*(full?f.details.at(base):f.potentials.front());});
             if(threshold>0 && threshold<1)
                 series("θ",[&](const auto&){return threshold*1000;});
         }
-        if(mode==5) series("LTZ",[](const auto& f){return f.output;});
+        if(mode==5) series("LTZ",[&](const auto& f){return full?f.prototypes.at(selected):f.output;});
         if(mode==5 || mode==4) return;
         auto field=mode==1?&Sample::sources:mode==2?&Sample::dendrites:mode==6?&Sample::classes:
             mode==7?&Sample::prototypes:mode==8?&Sample::potentials:&Sample::somas;
@@ -201,7 +212,7 @@ void TrainingMonitorWidget::draw()
         {
             if(mode<6 && input->currentIndex() && input->currentIndex()!=i+1) continue;
             series(QString::number(i+1),[&](const auto& f) {
-                auto v=(f.*field)[i];
+                auto v=full && mode<4 ? f.details.at(base+2+3*i+(mode==1?2:mode==2?1:0)) : (f.*field).at(i);
                 return raster ? i+(v>1e-5?.8:0.) : potential?1000*v:v;
             });
         }
@@ -317,7 +328,11 @@ void TrainingMonitorWidget::selectNode()
     if(!item) return;
     int index=item->data(0,Qt::UserRole).toInt();
     if(index<0 && item->childCount()) index=item->child(0)->data(0,Qt::UserRole).toInt();
-    if(index>=0 && index<int(graphs.size())) showGraph(graphs[index],{});
+    if(index>=0 && index<int(graphs.size()))
+    {
+        showGraph(graphs[index],{});
+        prototype->setCurrentIndex(index);
+    }
 }
 void TrainingMonitorWidget::showNetwork(const SessionView& view,const ExperimentResult* result)
 {
@@ -360,6 +375,13 @@ void TrainingMonitorWidget::showNetwork(const SessionView& view,const Experiment
         for(int j=0;j<item->childCount();++j) items<<item->child(j)->text(0);
     }
     networkMap->setNetwork(classes,items,counts,multi,multi?view.inhibitoryLinks:int(view.config.lateral));
+    QSignalBlocker blockSelection(prototype);
+    int prior=prototype->currentIndex();
+    prototype->clear();
+    for(auto& id:items)
+        prototype->addItem(trText("Сигналы прототипа ","Prototype signals ")+id+
+            trText("   •   история итераций по первому прототипу","   •   iteration history for the first prototype"));
+    prototype->setCurrentIndex(std::clamp(prior,0,std::max(0,items.size()-1)));
     if(expanded->isChecked()) tree->expandAll();
     tree->resizeColumnToContents(0);
     tree->setCurrentItem(tree->topLevelItem(0));
@@ -401,7 +423,7 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
         if(predicted>=header.size()) continue;
         cell(responses,i,0,qs(row.pattern.id));cell(responses,i,1,qs(row.pattern.label));
         cell(responses,i,2,header[predicted]);
-        cell(responses,i,3,qs(row.stage));
+        cell(responses,i,3,stageName(row.stage));
         QStringList countsText,times,peaks;
         for(auto& output:row.outputs)
         {
@@ -423,7 +445,25 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
     }
     confusion->resizeColumnsToContents();
     responses->resizeColumnsToContents();
+    responses->scrollToBottom();
     decision->setVisible(!single);
+    confusion->setVisible(total>0);
+    if(!total)
+    {
+        if(data.responses.size()>=3 && data.responses.front().stage=="before" &&
+           data.responses[1].stage=="prior" && !data.responses[0].outputs.empty() && !data.responses[1].outputs.empty())
+        {
+            auto& first=data.responses[0].outputs.front();
+            auto& after=data.responses[1].outputs.front();
+            QString status=first.rises.empty()?trText("До дообучения ответ отсутствовал","Silent before continuation"):
+                after.rises.empty()?trText("Первый ответ утрачен","First response lost"):
+                trText("Первый ответ сохранён","First response retained");
+            responseSummary->setText(status+trText("   •   Δ пика %1 мВ","   •   Δ peak %1 mV").arg(num(1000*(after.peak-first.peak))));
+        }
+        else responseSummary->setText(trText("Двойной щелчок по строке открывает сигналы. Матрица ошибок появится после проверки тестовых строк.",
+                "Double-click for signals. Evaluate test examples to populate the confusion matrix."));
+        return;
+    }
     responseSummary->setText(trText("Только тест • верно %1 из %2   /   тишина %3   /   несколько %4",
         "Test only • correct %1 of %2   /   silent %3   /   multiple %4").arg(correct).arg(total).arg(silent).arg(ambiguous));
 }

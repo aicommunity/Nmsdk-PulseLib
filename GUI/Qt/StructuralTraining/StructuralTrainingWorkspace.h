@@ -71,6 +71,11 @@ private:
     bool started=false,paused=false,stepping=false,loaded=false;
     int stepFrom=0,currentRun=-1;
     QByteArray rollback;
+    PatternDataset rollbackDataset;
+    double rollbackStep=0;
+    int rollbackRun=-1;
+    void releaseChannel();
+    void undoSnapshot();
     PatternDatasetWidget* patterns;
     NeuronParametersWidget* params;
     TrainingMonitorWidget* monitor;

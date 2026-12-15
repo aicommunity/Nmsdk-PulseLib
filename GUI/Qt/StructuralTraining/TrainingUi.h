@@ -30,6 +30,19 @@ inline QString trText(const char* ru, const char* en)
     const QString lang = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
     return QString::fromUtf8(lang == "en" || (lang.isEmpty() && QLocale().language()!=QLocale::Russian) ? en : ru);
 }
+inline QString stageName(const std::string& id)
+{
+    if(id=="before") return trText("Первый до обучения второму","First before continuation");
+    if(id=="prior") return trText("Первый после","First after continuation");
+    if(id=="additional") return trText("Второй после","Second after continuation");
+    if(id=="control") return trText("Контроль","Control");
+    if(id=="test") return trText("Тест","Test");
+    if(id=="check") return trText("Проверка","Check");
+    if(id=="confirm") return trText("Проверка порога","Threshold check");
+    if(id=="network-calibration") return trText("Пороги сети","Network calibration");
+    if(id=="calibration") return trText("Калибровка","Calibration");
+    return QString::fromStdString(id);
+}
 inline QString qs(const std::string& s) { return QString::fromStdString(s); }
 inline QString num(double v, int precision = 7) { return QString::number(v,'g',precision); }
 inline void require(bool ok, const QString& explanation)

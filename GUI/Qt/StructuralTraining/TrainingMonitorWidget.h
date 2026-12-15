@@ -22,7 +22,7 @@ public:
     TrainingPlot *wave,*progress,*structure;
     QTableWidget *history,*responses,*confusion,*details;
 private:
-    QComboBox *input,*convergence;
+    QComboBox *input,*convergence,*prototype;
     QTreeWidget* tree;
     QCheckBox *overlay,*expanded,*detail;
     QLabel *stats,*structureSummary,*responseSummary,*classSummary;
