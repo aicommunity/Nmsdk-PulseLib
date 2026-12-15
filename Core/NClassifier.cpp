@@ -18,6 +18,8 @@ See file license.txt for more information
 
 #include "NClassifier.h"
 #include "StructuralNeuronController.h"
+#include <algorithm>
+#include <climits>
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseLTZoneCommon.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseMembrane.h"
@@ -54,6 +56,7 @@ NClassifier::NClassifier(void)
   UseTransitSignal("UseTransitSignal",this,&NClassifier::SetUseTransitSignal),
   NumClasses("NumClasses",this,&NClassifier::SetNumClasses),
   SizeTrainingSet("SizeTrainingSet",this,&NClassifier::SetSizeTrainingSet),
+  TrainingSetSizes("TrainingSetSizes",this,&NClassifier::SetTrainingSetSizes),
   DataFromFile("DataFromFile",this,&NClassifier::SetDataFromFile),
   UseLateralInhibition("UseLateralInhibition",this,&NClassifier::SetUseLateralInhibition),
   UseAutoPreset("UseAutoPreset",this)
@@ -154,7 +157,7 @@ bool NClassifier::SetNeedToTrain(const bool &value)
 
 	 for(int i = 0; i < NumClasses; i++)
 	 {
-		for(int j = 0; j < SizeTrainingSet; j++)
+		for(int j = 0; j < GroupSize(i); j++)
 		{
 			trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)+"_"+sntoa(j+1)),true);
 			if(!trainer)
@@ -221,7 +224,9 @@ bool NClassifier::SetNumInputDendrite(const int &value)
 	OldNumInputDendrite = NumInputDendrite;
 	InputPattern.Resize(value,1);
 
-	TrainingPatterns.Resize(NumClasses*SizeTrainingSet,value);
+	if (value < 1) return false;
+    const int count = RowOffset(NumClasses.GetData());
+    if (count > 0) TrainingPatterns.Resize(count, value);
 
 	return true;
 }
@@ -327,21 +332,97 @@ bool NClassifier::SetUseTransitSignal(const bool &value)
 }
 
 /// Число классов
-bool NClassifier::SetNumClasses(const int &value)
+int NClassifier::GroupSize(int group) const
 {
-	Ready=false;
-	OldNumClasses = NumClasses;
-	TrainingPatterns.Resize(SizeTrainingSet*value,NumInputDendrite);
-	return true;
+    const auto& sizes = TrainingSetSizes.GetData();
+    if (group < 0 || group >= NumClasses.GetData()) return 0;
+    if (sizes.empty()) return SizeTrainingSet.GetData();
+    return int(sizes.size()) == NumClasses.GetData() ? sizes[group] : 0;
 }
 
-/// Число каждого класса обучающей выборки
-bool NClassifier::SetSizeTrainingSet(const int &value)
+int NClassifier::RowOffset(int group) const
 {
-	Ready=false;
-	OldSizeTrainingSet = SizeTrainingSet;
-	TrainingPatterns.Resize(NumClasses*value,NumInputDendrite);
-	return true;
+    if (group < 0 || group > NumClasses.GetData()) return -1;
+    int total = 0;
+    for (int i = 0; i < group; ++i)
+    {
+        const int count = GroupSize(i);
+        if (count < 1 || count > INT_MAX - total) return -1;
+        total += count;
+    }
+    return total;
+}
+
+bool NClassifier::SetTrainingSetSizes(const std::vector<int>& sizes)
+{
+    if (!sizes.empty() && int(sizes.size()) != NumClasses.GetData()) return false;
+    int total = 0;
+    for (int count : sizes)
+    {
+        if (count < 1 || count > INT_MAX - total) return false;
+        total += count;
+    }
+    if (sizes.empty())
+    {
+        if (SizeTrainingSet < 1 || NumClasses > INT_MAX / SizeTrainingSet.GetData()) return false;
+        total = NumClasses * SizeTrainingSet;
+    }
+    if (NumInputDendrite > 0 && total > INT_MAX / NumInputDendrite.GetData()) return false;
+    Ready = false;
+    if (TrainingPatterns.GetRows() != total)
+        TrainingPatterns.Resize(total, NumInputDendrite);
+    return true;
+}
+
+bool NClassifier::SetNumClasses(const int& value)
+{
+    if (value < 1 || value > INT_MAX / std::max(1, SizeTrainingSet.GetData())) return false;
+    Ready = false;
+    OldNumClasses = NumClasses;
+    if (TrainingSetSizes.empty()) TrainingPatterns.Resize(SizeTrainingSet * value, NumInputDendrite);
+    return true;
+}
+
+bool NClassifier::SetSizeTrainingSet(const int& value)
+{
+    if (value < 1 || value > INT_MAX / std::max(1, NumClasses.GetData())) return false;
+    Ready = false;
+    OldSizeTrainingSet = SizeTrainingSet;
+    if (TrainingSetSizes.empty()) TrainingPatterns.Resize(NumClasses * value, NumInputDendrite);
+    return true;
+}
+
+bool NClassifier::TrainRows(const std::vector<int>& rows)
+{
+    const int count = RowOffset(NumClasses.GetData());
+    if (rows.empty() || count <= 0 || count != TrainingPatterns.GetRows() ||
+        NumInputDendrite != TrainingPatterns.GetCols()) return false;
+    for (int row : rows)
+        if (row < 0 || row >= count) return false;
+    for (int i = 0; i < NumClasses; ++i)
+    {
+        for (int j = 0; j < GroupSize(i); ++j)
+        {
+            const int row = RowOffset(i) + j;
+            if (std::find(rows.begin(), rows.end(), row) != rows.end()) continue;
+            const auto name = std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1);
+            auto child = GetComponentL<UNet>(name, true);
+            if (!child || child->GetCompClassName() != NeuronTrainerClassName.GetData()) return false;
+            StructuralNeuronController controller(child);
+            MDMatrix<double> pattern;
+            pattern.Resize(NumInputDendrite, 1);
+            for (int k = 0; k < NumInputDendrite; ++k) pattern[k] = TrainingPatterns(row,k);
+            if (controller.training() || !controller.matches(pattern)) return false;
+        }
+    }
+    // The full-training setter discards all children. A partial run owns only
+    // selected subtrees. Clear this request even when rebuilding fails.
+    selectedRows = rows;
+    IsNeedToTrain.SetDataDirect(true);
+    Ready = false;
+    bool ok = Build();
+    selectedRows.clear();
+    return ok && Reset();
 }
 
 // Устанавливает необходимость транзита сигнала от внешнего источника
@@ -429,6 +510,8 @@ bool NClassifier::ADefault(void)
 	SynapseClassName="NPSynapseBio";   //NPSynapse
 	NumClasses = 1;
 	SizeTrainingSet = 1;
+    TrainingSetSizes.SetDataDirect({});
+    selectedRows.clear();
 	IsNeedToTrain = true;
 	Delay = 0.1;
 	SpikesFrequency = 1.5;
@@ -455,49 +538,37 @@ bool NClassifier::BuildStructure(void)
 	if(StructureBuildMode == 2)
 	{
     if (!StructuralNeuronController::supported(NeuronTrainerClassName.GetData()) ||
-        NumClasses < 1 || SizeTrainingSet < 1 || NumInputDendrite < 1 ||
-        TrainingPatterns.GetRows() != NumClasses*SizeTrainingSet ||
+        NumClasses < 1 || RowOffset(NumClasses.GetData()) < 1 || NumInputDendrite < 1 ||
+        TrainingPatterns.GetRows() != RowOffset(NumClasses.GetData()) ||
         TrainingPatterns.GetCols() != NumInputDendrite || InputPattern.GetRows() != NumInputDendrite ||
         InputPattern.GetCols() != 1) return false;
-		for(int i = NumClasses; i < OldNumClasses; i++)
-		{
-			DelComponent(std::string("OrNeuron"+sntoa(i+1)));
-
-			for(int j = 0; j < SizeTrainingSet; j++)
-			{
-				DelComponent(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1));
-			}
-		}
-
-		for(int j = SizeTrainingSet; j < OldSizeTrainingSet; j++)
-		{
-			for(int i = 0; i < NumClasses; i++)
-			{
-				DelComponent(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1));
-			}
-		}
-
-		// Инициализируем нейроны с возможностью обучения
-		groups_trainers.resize(NumClasses);
-		for(size_t i = 0; i < groups_trainers.size(); i++)
-		{
-			groups_trainers[i].resize(SizeTrainingSet);
-		}
-
-		for(int i = 0; i < NumClasses; i++)
-		{
-			for(int j = 0; j < SizeTrainingSet; j++)
-			{
-				groups_trainers[i][j] = AddMissingComponent<UNet>(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1), NeuronTrainerClassName);
-            auto child = groups_trainers[i][j];
+    // Delete stale children using the actual previous layout. A scalar
+    // OldSizeTrainingSet cannot describe a ragged class after an edit.
+    for (int i = 0; i < int(groups_trainers.size()); ++i)
+    {
+        if (i >= NumClasses) DelComponent(std::string("OrNeuron")+sntoa(i+1));
+        for (int j = GroupSize(i); j < int(groups_trainers[i].size()); ++j)
+            DelComponent(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1));
+    }
+    groups_trainers.resize(NumClasses);
+    for (int i = 0; i < NumClasses; ++i)
+    {
+        groups_trainers[i].resize(GroupSize(i));
+        const int first = RowOffset(i);
+        for (int j = 0; j < GroupSize(i); ++j)
+        {
+            const auto name = std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1);
+            const bool train = IsNeedToTrain.GetData() && (selectedRows.empty() ||
+                std::find(selectedRows.begin(), selectedRows.end(), first+j) != selectedRows.end());
+            if (train && !selectedRows.empty() && GetComponentL<UNet>(name,true)) DelComponent(name);
+            auto child = AddMissingComponent<UNet>(name, NeuronTrainerClassName);
             if (!child) return false;
+            groups_trainers[i][j] = child;
             child->SetCoord(MVector<double,3>(15.7+i*20,1.67+j*2,0));
-            if (!StructuralNeuronController(child).configure(*this, j+i*SizeTrainingSet.GetData(),
-                                                            CalculateMode.GetData(), IsNeedToTrain.GetData()))
-                return false;
-
-			}
-		}
+            if (!StructuralNeuronController(child).configure(*this, first+j,
+                                                            CalculateMode.GetData(), train)) return false;
+        }
+    }
 
 		// Удаляем старые генераторы
 		for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
@@ -528,7 +599,7 @@ bool NClassifier::BuildStructure(void)
 		{
 			for(int i = 0; i < NumClasses; i++)
 			{
-				for(int j = 0; j < SizeTrainingSet; j++)
+				for(int j = 0; j < GroupSize(i); j++)
 				{
 					UEPtr<UNet> trainer; // нейрон с возможностью обучения
 					UEPtr<NPulseGeneratorTransit> gen_in; // соответствующий вход нейрона с возможностью обучения
@@ -553,10 +624,11 @@ bool NClassifier::BuildStructure(void)
 		for(int i = 0; i < NumClasses; i++)
 		{
 			LogicalOrNeuron = AddMissingComponent<NPulseNeuron>(std::string("OrNeuron"+sntoa(i+1)), NeuronClassName);
-			LogicalOrNeuron->SetCoord(MVector<double,3>(8.7+1*7+i*20+10,(1.67+SizeTrainingSet)/2,0));
+			if (!LogicalOrNeuron) return false;
+            LogicalOrNeuron->SetCoord(MVector<double,3>(8.7+1*7+i*20+10,(1.67+GroupSize(i))/2,0));
 			// Finish the neuron's own structure before changing its soma synapse
 			// counts; resetting the whole neuron afterwards can rebuild that soma.
-        if (!LogicalOrNeuron || !LogicalOrNeuron->Reset()) return false;
+        if (!LogicalOrNeuron->Reset()) return false;
     }
 
 		if(!RebuildOutputLayer())
@@ -585,16 +657,17 @@ bool NClassifier::RebuildOutputLayer(void)
 		if(!soma)
 			return false;
 
-		soma->NumExcitatorySynapses = SizeTrainingSet;
+		const int examples = GroupSize(class_idx);
+        soma->NumExcitatorySynapses = examples;
 		soma->NumInhibitorySynapses = NumClasses - 1;
 		if(!soma->Reset())
 			return false;
-		if(!InitializeOutputSoma(soma))
+		if(!InitializeOutputSoma(soma, examples))
 			return false;
 
 		// Remove links restored from serialized classifiers before reconnecting
 		// the class-example inputs and the lateral inhibition fan-in.
-		for(int synapse_idx = 1; synapse_idx <= SizeTrainingSet; synapse_idx++)
+		for(int synapse_idx = 1; synapse_idx <= examples; synapse_idx++)
 		{
 			UEPtr<NPulseSynapseCommon> synapse = soma->GetComponentL<NPulseSynapseCommon>(
 			    std::string("ExcSynapse")+sntoa(synapse_idx), true);
@@ -614,7 +687,7 @@ bool NClassifier::RebuildOutputLayer(void)
 			synapse->DisconnectAllItems();
 		}
 
-		for(int example_idx = 0; example_idx < SizeTrainingSet; example_idx++)
+		for(int example_idx = 0; example_idx < examples; example_idx++)
 		{
 			UEPtr<UNet> trainer = GetComponentL<UNet>(
 			    std::string("NeuronTrainer")+sntoa(class_idx+1)+"_"+sntoa(example_idx+1), true);
@@ -669,7 +742,7 @@ bool NClassifier::RebuildOutputLayer(void)
 // Soma::Reset() can rebuild its channels and synapses after the application's
 // initial component Init() pass. Explicitly initialize the complete output
 // soma subtree before the classifier starts driving its inhibitory synapses.
-bool NClassifier::InitializeOutputSoma(UEPtr<NPulseMembrane> soma)
+bool NClassifier::InitializeOutputSoma(UEPtr<NPulseMembrane> soma, int examples)
 {
 	if(!soma)
 		return false;
@@ -696,7 +769,7 @@ bool NClassifier::InitializeOutputSoma(UEPtr<NPulseMembrane> soma)
 		}
 	}
 
-	for(int synapse_index = 1; synapse_index <= SizeTrainingSet; ++synapse_index)
+	for(int synapse_index = 1; synapse_index <= examples; ++synapse_index)
 	{
 		UEPtr<NPulseSynapseCommon> synapse = soma->GetComponentL<NPulseSynapseCommon>(
 		    std::string("ExcSynapse") + sntoa(synapse_index), true);
@@ -857,7 +930,7 @@ bool NClassifier::ACalculate(void)
 		// Проверяем обученность всех нейронов
 		for(int i = 0; i < NumClasses; i++)
 		{
-			for(int j = 0; j < SizeTrainingSet; j++)
+			for(int j = 0; j < GroupSize(i); j++)
 			{
 				trainer = GetComponentL<UNet>(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1),true);
 				if(!trainer)
@@ -878,7 +951,7 @@ bool NClassifier::ACalculate(void)
 			// Переводим все генераторы в режим транзита
 			for(int i = 0; i < NumClasses; i++)
 			{
-				for(int j = 0; j < SizeTrainingSet; j++)
+				for(int j = 0; j < GroupSize(i); j++)
 				{
 					trainer = GetComponentL<UNet>(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1),true);
 					if(!trainer)
@@ -906,7 +979,7 @@ bool NClassifier::ACalculate(void)
 		// Проверяем обученность всех нейронов
 		for(int i = 0; i < NumClasses; i++)
 		{
-			for(int j = 0; j < SizeTrainingSet; j++)
+			for(int j = 0; j < GroupSize(i); j++)
 			{
 				trainer = GetComponentL<UNet>(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1),true);
 				if(!trainer)
@@ -928,7 +1001,7 @@ bool NClassifier::ACalculate(void)
 			// Проверяем обученность всех нейронов
 			for(int i = 0; i < NumClasses; i++)
 			{
-				for(int j = 0; j < SizeTrainingSet; j++)
+				for(int j = 0; j < GroupSize(i); j++)
 				{
 					trainer = GetComponentL<UNet>(std::string("NeuronTrainer")+sntoa(i+1)+"_"+sntoa(j+1),true);
 					if(!trainer)

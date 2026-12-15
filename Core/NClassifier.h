@@ -106,6 +106,14 @@ UProperty<int,NClassifier, ptPubParameter> NumClasses;
 /// Число примеров каждого класса обучающей выборки
 UProperty<int,NClassifier, ptPubParameter> SizeTrainingSet;
 
+/// Пустой вектор сохраняет старую прямоугольную выборку SizeTrainingSet.
+UProperty<std::vector<int>, NClassifier, ptPubParameter> TrainingSetSizes;
+int GroupSize(int group) const;
+int RowOffset(int group) const;
+bool SetTrainingSetSizes(const std::vector<int>& sizes);
+/// Indices in the flattened training table. Retain all other trained networks.
+bool TrainRows(const std::vector<int>& rows);
+
 /// Признак необходимости чтения и записи данных из файла
 UProperty<bool, NClassifier, ptPubParameter> DataFromFile;
 
@@ -116,6 +124,7 @@ UProperty<bool, NClassifier, ptPubParameter> UseAutoPreset;
 protected:
 
  // Старое значение числа классов
+ std::vector<int> selectedRows;
  int OldNumClasses;
  // Старое значение числа классов
  int OldSizeTrainingSet;
@@ -227,7 +236,7 @@ bool SetSizeTrainingSet(const int &value);
 // Устанавливает необходимости чтения и записи данных из файла
 bool SetDataFromFile(const bool &value);
 bool RebuildOutputLayer(void);
-bool InitializeOutputSoma(UEPtr<NPulseMembrane> soma);
+bool InitializeOutputSoma(UEPtr<NPulseMembrane> soma, int examples);
 bool SetUseLateralInhibition(const bool &value);
 
 // --------------------------
