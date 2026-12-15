@@ -109,6 +109,9 @@ UProperty<int,NClassifier, ptPubParameter> SizeTrainingSet;
 /// Признак необходимости чтения и записи данных из файла
 UProperty<bool, NClassifier, ptPubParameter> DataFromFile;
 
+/// Включить латеральное торможение
+UProperty<bool, NClassifier, ptPubParameter> UseLateralInhibition;
+
 protected:
 
  // Старое значение числа классов
@@ -222,6 +225,9 @@ bool SetSizeTrainingSet(const int &value);
 
 // Устанавливает необходимости чтения и записи данных из файла
 bool SetDataFromFile(const bool &value);
+bool RebuildOutputLayer(void);
+bool InitializeOutputSoma(UEPtr<NPulseMembrane> soma);
+bool SetUseLateralInhibition(const bool &value);
 
 // --------------------------
 
