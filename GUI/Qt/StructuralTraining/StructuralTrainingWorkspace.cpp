@@ -1,0 +1,1053 @@
+#include "StructuralTrainingWorkspace.h"
+#include "../../../../../Rdk/GUI/Qt/UGEngineControlWidget.h"
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QMenuBar>
+#include <QPointer>
+#include <QHash>
+#include <QScreen>
+#include <QToolBar>
+#include <QUrl>
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+namespace NMSDK::structural::ui
+{
+namespace
+{
+// Sessions are driven exclusively from the GUI event loop. A paused
+// experiment still owns its model, including during a single-step request.
+QHash<int,QPointer<StructuralTrainingWorkspace>> owners;
+
+// Model snapshots identify the outputs by position. Recover the user's names
+// only if the grouped dataset still describes the actual input patterns.
+void describeLayout(ExperimentResult& result,const SessionView& view,const PatternDataset& data)
+{
+    std::vector<std::string> labels;
+    std::map<std::string,std::vector<const SpikePattern*>> groups;
+    for(const auto& row:data.rows)
+        if(row.role==Role::Target && row.split==Split::Train)
+        {
+            if(groups[row.label].empty()) labels.push_back(row.label);
+            groups[row.label].push_back(&row);
+        }
+    std::vector<const SpikePattern*> ordered;
+    for(const auto& label:labels)
+        for(auto* row:groups.at(label)) ordered.push_back(row);
+    const auto& physical=view.dataset.rows;
+    bool matched=ordered.size()==physical.size();
+    for(size_t i=0;matched && i<physical.size();++i)
+        matched=ordered[i]->seconds==physical[i].seconds &&
+            (!i || (ordered[i-1]->label==ordered[i]->label)==(physical[i-1].label==physical[i].label));
+    for(size_t i=0;i<physical.size();++i)
+    {
+        const auto& row=matched?*ordered[i]:physical[i];
+        if(!i) result.pattern=row.id;
+        if(!i || physical[i].label!=physical[i-1].label)
+        {
+            result.labels.push_back(row.label);
+            result.counts.push_back(0);
+        }
+        ++result.counts.back();
+        result.prototypeIds.push_back(row.id);
+    }
+}
+
+// A row can move between splits or be reimported with a new ID after a run.
+// Check the actual training inputs and previous presentations, not just the editor.
+void validateEvaluation(const PatternDataset& data,const SessionView& view,const SavedExperiment* live)
+{
+    data.validate();
+    std::map<Values,Split> delays,features;
+    auto remember=[&](const SpikePattern& row) {
+        delays.emplace(row.seconds,row.split);
+        if(!row.features.empty()) features.emplace(row.features,row.split);
+    };
+    for(const auto& row:view.dataset.rows) remember(row);
+    if(live)
+    {
+        const auto& ids=live->result.prototypeIds;
+        for(const auto& row:live->dataset.rows)
+            if(row.split==Split::Train && std::find(ids.begin(),ids.end(),row.id)!=ids.end()) remember(row);
+        for(const auto& response:live->result.responses) remember(response.pattern);
+    }
+    for(const auto& row:data.rows)
+    {
+        if(row.split==Split::Train) continue;
+        auto conflict=[&](const auto& seen,const auto& key) {
+            const auto it=seen.find(key);
+            return it!=seen.end() && it->second!=row.split;
+        };
+        require(!conflict(delays,row.seconds) && !conflict(features,row.features),
+            trText("Паттерн %1 уже использован в другой выборке этого опыта",
+                   "Pattern %1 was already used in another split in this run").arg(qs(row.id)));
+    }
+}
+
+QString projectPath(RDK::UApplication* app)
+{
+    return QDir::cleanPath(QString::fromLocal8Bit(app->GetProjectPath().c_str()));
+}
+QString configPath(RDK::UApplication* app)
+{
+    auto path=QString::fromLocal8Bit(app->GetConfigsMainPath().c_str());
+    if(path.isEmpty()) path=QCoreApplication::applicationDirPath()+"/../../Configs";
+    if(QDir(path+"/StructuralTraining").exists()) return QDir(path).absolutePath();
+    auto here=QDir(QCoreApplication::applicationDirPath());
+    for(int i=0;i<7;++i)
+    {
+        for(auto relative:{"Configs","Bin/Configs"})
+        {
+            auto dir=here.filePath(relative);
+            if(QFileInfo::exists(dir+"/StructuralTraining/Learner/project.ini")) return dir;
+        }
+        if(!here.cdUp()) break;
+    }
+    return QDir(path).absolutePath();
+}
+QString runId() {return QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");}
+QString elapsedText(double t) {return num(t,7)+trText(" с"," s");}
+QString filePath(const QString& dir,const QString& name) {return QDir(dir).filePath(name);}
+}
+
+StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UApplication* application)
+ : UVisualControllerWidget(parent,application),app(application)
+{
+    setObjectName("structuralTraining");
+    setAccessibleName(trText("Структурное обучение","Structural training"));
+    setMinimumSize(320,270);
+    auto* layout=new QVBoxLayout(this);
+    layout->setContentsMargins(8,7,8,7);
+    layout->setSpacing(6);
+    headline=new QHBoxLayout;
+    title=new QLabel;
+    title->setObjectName("experimentTitle");
+    title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    title->setStyleSheet("font-weight:600;font-size:14px");
+    protocol=choice("protocol",{trText("Один паттерн","One pattern"),
+        trText("Независимые опыты","Independent runs"),trText("Только приближение","Preset only"),
+        trText("Сравнить три режима","Compare three modes"),
+        trText("Второй паттерн • 1 + 4","Second pattern • 1 + 4"),
+        trText("Инкрементное обучение","Incremental training")});
+    protocol->setMaximumWidth(360);
+    headline->addWidget(title,2); headline->addWidget(protocol,1);
+    reserve=new QSpacerItem(0,29,QSizePolicy::Fixed,QSizePolicy::Fixed);
+    headline->addItem(reserve);
+    layout->addLayout(headline);
+
+    actions=new QHBoxLayout;
+    actions->setSpacing(4);
+    auto tool=[this](const char* id, const QString& text, const QString& help={}) {
+        auto* b=button(id,text,help);
+        b->setStyleSheet("min-width:0px;padding:4px 8px");
+        actions->addWidget(b);
+        return b;
+    };
+    datasetButton=tool("datasetTab",trText("Данные","Data"));
+    train=tool("train",trText("Обучить","Train"));
+    train->setStyleSheet("QPushButton:enabled{color:white;background:#087d79;padding:5px 13px;border-radius:4px;}"
+                         "QPushButton:hover{background:#096763;}");
+    pause=tool("pause",trText("Пауза","Pause"));
+    step=tool("step",trText("Итерация","Step"),trText("До следующей границы итерации","Advance one training iteration"));
+    stopButton=tool("stop",trText("Стоп","Stop"));
+
+    checkButton=tool("verify",trText("Проверить","Check"),trText("Предъявить выбранные строки без обучения","Present selected rows without training"));
+    repeat=tool("repeat",trText("Повторить","Repeat"));
+    restore=tool("undoRebuild",trText("Вернуть","Restore"),trText("Вернуть снимок перед последней операцией","Restore the previous snapshot"));
+    report=tool("report",trText("Отчёт","Report"));
+    more=tool("more",trText("Ещё","More"));
+    auto* menu=new QMenu(more);more->setMenu(menu);
+    secondary={pause,step,stopButton,checkButton,repeat,restore,report};
+    for(auto* b:secondary)
+    {
+        auto* proxy=menu->addAction(b->text(),b,&QPushButton::click);
+        overflow.append(proxy);
+    }
+    connect(menu,&QMenu::aboutToShow,this,[this]{
+        for(int i=0;i<secondary.size();++i)
+        {
+            auto* b=secondary[i];
+            overflow[i]->setText(b->text());
+            overflow[i]->setVisible(!b->isVisible());
+            overflow[i]->setEnabled(b->isEnabled());
+        }
+    });
+    menu->addSeparator();
+    auto* reset=menu->addAction(trText("Сбросить модель","Reset model"));
+    auto* read=menu->addAction(trText("Обновить из модели","Read from model"));
+    auto* open=menu->addAction(trText("Открыть опыт…","Open experiment…"));
+    actions->addStretch();
+    layout->addLayout(actions);
+
+    panes=new QSplitter;
+    panes->setObjectName("trainingPanes");
+    patterns=new PatternDatasetWidget;
+    panes->addWidget(patterns);
+    monitor=new TrainingMonitorWidget;
+    panes->addWidget(monitor);
+    panes->setChildrenCollapsible(false);
+    panes->setStretchFactor(0,0); panes->setStretchFactor(1,1);
+    panes->setSizes({335,715});
+    layout->addWidget(panes,1);
+    params=new NeuronParametersWidget;
+    params->stepChanged=[this](double step){patterns->setStep(step);};
+    monitor->tabs->addTab(scroller(params),trText("Параметры","Parameters"));
+    auto* thresholdPage=new QWidget;
+    auto* t=new QVBoxLayout(thresholdPage);
+    criterion=choice("criterion",{trText("Сбалансированная точность","Balanced accuracy"),
+        trText("Меньше ошибок","Fewest errors"),trText("Ограничить ложные срабатывания","Limit false positives")});
+    fpr=new QDoubleSpinBox;
+    fpr->setObjectName("maxFpr");
+    fpr->setRange(0,100); fpr->setSuffix("%"); fpr->setValue(5);
+    auto* form=new QFormLayout;
+    form->addRow(trText("Критерий","Criterion"),criterion);
+    form->addRow(trText("Ложные срабатывания ≤","False positives ≤"),fpr);
+    sweepAxis=choice("sweepAxis",{trText("Порог прототипов","Prototype threshold"),trText("Порог ИЛИ","OR threshold")});
+    sweepAxis->setMinimumContentsLength(19);
+    sweepFactors=new QLineEdit("0.8 0.9 1 1.1 1.2");
+    sweepFactors->setObjectName("sweepFactors");
+    sweepFactors->setToolTip(trText("Множители текущего порога через пробел","Space-separated factors of the current threshold"));
+    auto* options=new QWidget;
+    options->setObjectName("networkSweep");
+    auto* row=new QHBoxLayout(options);
+    row->setContentsMargins(0,0,0,0);
+    row->addWidget(sweepAxis);row->addWidget(new QLabel("×"));row->addWidget(sweepFactors);
+    t->addLayout(form);t->addWidget(options);
+    auto* choose=button("calibrate",trText("Подобрать и перепроверить порог","Find and verify threshold"));
+    apply=button("applyThreshold",trText("Применить","Apply"));
+    auto* test=button("testSplit",trText("Проверить на тесте","Evaluate test split"));
+    t->addWidget(choose);
+    thresholdInfo=new QLabel(trText("Используется только калибровочная выборка. Тестовые строки зарезервированы для проверки.",
+        "Calibration rows only. Test rows are reserved for evaluation."));
+    thresholdInfo->setWordWrap(true);
+    t->addWidget(thresholdInfo);
+    scores=grid("thresholdSweep",{"θ, V","TP","TN","FP","FN","BA"});
+    t->addWidget(scores,1);
+    t->addWidget(apply); t->addWidget(test);
+    monitor->tabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
+
+    auto* results=new QWidget;
+    auto* rl=new QVBoxLayout(results);
+    saved=grid("experiments",{trText("Паттерн","Pattern"),trText("Модель","Model"),
+        trText("Старт","Initial"),trText("Время, с","Time, s"),"N",trText("Эфф.","Eff."),"D","S"});
+    saved->setSelectionBehavior(QAbstractItemView::SelectRows);
+    saved->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    rl->addWidget(saved,1);
+    comparison=new QLabel;
+    comparison->setWordWrap(true);
+    rl->addWidget(comparison);
+    fullTraces=new QCheckBox(trText("Сохранить полные трассы","Include full traces"));
+    fullTraces->setObjectName("fullTraces");
+    fullTraces->setChecked(true);
+    rl->addWidget(fullTraces);
+    auto* recover=button("restoreRun",trText("Загрузить выбранную структуру","Load selected structure"));
+    rl->addWidget(recover);
+    monitor->tabs->addTab(results,trText("Опыты","Experiments"));
+    auto* topology=new QWidget;
+    auto* mapLayout=new QVBoxLayout(topology);
+    auto* legend=new QLabel(trText("Нажми на прототип, чтобы открыть его структуру. Выбери выход, чтобы увидеть его тормозные связи. Цветом отмечен последний ответ.",
+        "Select a prototype for its structure or an output for its inhibitory links. Filled nodes fired in the last response."));
+    legend->setWordWrap(true);
+    mapLayout->addWidget(legend);
+    mapLayout->addWidget(scroller(monitor->networkMap),1);
+    monitor->tabs->addTab(topology,trText("Сеть","Network"));
+    monitor->tabs->setTabVisible(7,false);
+    auto* footer=new QHBoxLayout;
+    statusLabel=new QLabel;statusLabel->setObjectName("trainingStatus");
+    statusLabel->setWordWrap(true);
+    progress=new QProgressBar;progress->setRange(0,1000);progress->setTextVisible(false);
+    progress->setFixedSize(95,6);
+    footer->addWidget(statusLabel,1);footer->addWidget(progress);
+    layout->addLayout(footer);
+
+    timer=new QTimer(this);
+    timer->setInterval(1);
+    connect(timer,&QTimer::timeout,this,[this]{guard([this]{tick();});});
+    connect(train,&QPushButton::clicked,this,[this]{guard([this]{training();});});
+    connect(repeat,&QPushButton::clicked,this,[this]{guard([this]{
+        ensureIdleChannel();
+        require(!repeatJobs.empty() && queue.empty(),"No previous request");
+        snapshot();
+        queue.assign(repeatJobs.begin(),repeatJobs.end());
+        candidate.reset();
+        monitor->tabs->setCurrentIndex(0);
+        schedule();
+    });});
+    connect(pause,&QPushButton::clicked,this,[this]{
+        paused=!paused;
+        stepping=false;
+        if(paused)timer->stop();else timer->start();
+        setStatus(paused?"paused":"running",paused?trText("Пауза","Paused"):trText("Расчёт","Running"));
+        controls();
+    });
+    connect(step,&QPushButton::clicked,this,[this]{guard([this]{
+        if(queue.empty()) training();
+        if(queue.empty()) return;
+        stepFrom=started?int(session->result().history.size()):0;
+        stepping=true; paused=false;setStatus("running",trText("Расчёт","Running"));timer->start();controls();
+    });});
+    connect(stopButton,&QPushButton::clicked,this,&StructuralTrainingWorkspace::cancel);
+    connect(checkButton,&QPushButton::clicked,this,[this]{guard([this]{verify();});});
+    connect(test,&QPushButton::clicked,this,[this]{guard([this]{verify(true);});});
+    connect(choose,&QPushButton::clicked,this,[this]{guard([this]{calibrate();});});
+    connect(apply,&QPushButton::clicked,this,[this]{guard([this]{
+        ensureIdleChannel();
+        require(candidate.has_value(),trText("Сначала выполни проверку","Verify first"));
+        require(liveRun>=0 && liveRun==currentRun,trText("Выбери текущий опыт","Select the live experiment"));
+        snapshot();
+        session->applyThreshold(*candidate,candidateOutput);
+        params->outputThreshold(candidateOutput);
+        auto& run=runs.at(liveRun);
+        run.result.config.threshold=*candidate;
+        run.result.config.outputThreshold=candidateOutput;
+        run.after=QByteArray::fromStdString(session->save());
+        run.finalModel=QByteArray::fromStdString(session->save(true));
+        view=session->inspect();
+        run.trained=view;
+        params->threshold(*candidate);
+        setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12)+" V");
+        candidate.reset();controls();
+    });});
+    connect(reset,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();session->reset();reload();});});
+    connect(read,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();reload();});});
+    connect(restore,&QPushButton::clicked,this,[this]{guard([this]{
+        ensureIdleChannel();
+        undoSnapshot();
+    });});
+    connect(recover,&QPushButton::clicked,this,[this]{guard([this]{
+        ensureIdleChannel();
+        int i=saved->currentRow();
+        require(i>=0,trText("Выбери опыт","Select a run"));
+        const auto& run=runs.at(i);
+        require(run.subject==context.componentClassName,trText("Другой тип компонента","Different component type"));
+        require(!run.after.isEmpty(),trText("Нет конечной структуры","No final graph"));
+        snapshot();session->restore(run.after.toStdString(),run.result.config.step);
+        reload();patterns->replace(run.dataset);
+        liveRun=i;
+        displayRun(i);
+    });});
+    connect(report,&QPushButton::clicked,this,[this]{guard([this]{
+        const auto path=filePath(filePath(project,"Experiments"),runId());
+        saveReport(path);
+        setStatus("saved",QDir::toNativeSeparators(path));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path+"/report.html"));
+    });});
+    connect(open,&QAction::triggered,this,[this]{ guard([this]{
+        ensureIdleChannel();
+        const auto path=QFileDialog::getOpenFileName(this,trText("Опыт","Experiment"),project,"experiment.json (experiment.json)");
+        if(!path.isEmpty()) openReport(QFileInfo(path).absolutePath());
+    });});
+    connect(patterns,&PatternDatasetWidget::changed,this,[this]{
+        if(!patterns->data().rows.empty()) params->resizeInputs(int(patterns->data().rows.front().seconds.size()));
+        candidate.reset();controls();
+    });
+    connect(saved,&QTableWidget::cellDoubleClicked,this,[this](int i,int){displayRun(i);monitor->tabs->setCurrentIndex(0);});
+    connect(saved,&QTableWidget::itemSelectionChanged,this,[this]{
+        auto selected=saved->selectionModel()->selectedRows();
+        if(selected.size()==1) displayRun(selected.first().row());
+        if(selected.size()!=2){comparison->setText(trText("Выбери два опыта для сравнения","Select two experiments to compare"));return;}
+        const auto& a=runs.at(std::min(selected[0].row(),selected[1].row())).result;
+        const auto& b=runs.at(std::max(selected[0].row(),selected[1].row())).result;
+        comparison->setText(trText("Δ времени %1 с   •   Δ итераций %2   •   Δ эффективных %3",
+            "Δ time %1 s   •   Δ iterations %2   •   Δ effective %3")
+            .arg(num(b.seconds-a.seconds)).arg(int(b.history.size())-int(a.history.size())).arg(b.effective-a.effective));
+    });
+    connect(monitor->decision,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
+        if(currentRun>=0) monitor->showResponses(runs.at(currentRun).result);
+    });
+    monitor->responsePicked=[this](int i) {
+        if(currentRun<0 || i<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
+        const auto& row=runs.at(currentRun).result.responses[i];
+        monitor->showTrace(row.trace,row.threshold);
+        monitor->networkMap->showResponse(row);
+    };
+    monitor->retrain=[this](int row,int group){guard([&]{training(row,group);});};
+    connect(datasetButton,&QPushButton::clicked,this,[this]{monitor->tabs->setCurrentWidget(patterns);});
+    monitor->tabs->setCurrentIndex(1);
+    controls();
+}
+bool StructuralTrainingWorkspace::event(QEvent* e)
+{
+    if(e->type()==QEvent::Show && window()->objectName()=="ComponentGuiSecondaryHostWindow")
+        QTimer::singleShot(0,this,[this]{
+            auto* host=window();
+            if(host->objectName()!="ComponentGuiSecondaryHostWindow" || host->property("structuralSized").toBool()) return;
+            host->setProperty("structuralSized",true);
+            if(host->width()<800 || host->height()<540)
+            {
+                auto bounds=QGuiApplication::primaryScreen()->availableGeometry().adjusted(0,0,-12,-46);
+                host->resize(QSize(1160,730).boundedTo(bounds.size()));
+                host->move(bounds.center()-host->rect().center());
+            }
+        });
+    if(e->type()==QEvent::DynamicPropertyChange && property("componentGuiQuickActionsHost").toBool())
+        QTimer::singleShot(0,this,[this]{arrange();});
+    return UVisualControllerWidget::event(e);
+}
+void StructuralTrainingWorkspace::resizeEvent(QResizeEvent* event)
+{
+    UVisualControllerWidget::resizeEvent(event);
+    arrange();
+}
+void StructuralTrainingWorkspace::arrange()
+{
+    auto* host=findChild<QWidget*>("ComponentGuiQuickActionsPanel");
+    int reserved=host ? std::max(host->width(),host->sizeHint().width())+14 : 0;
+    if(host && width()-reserved<155)
+    {
+        headline->setContentsMargins(0,host->height()+5,0,0);
+        reserved=0;
+    }
+    else headline->setContentsMargins(0,0,0,0);
+    reserve->changeSize(reserved,host?host->sizeHint().height()+2:29,QSizePolicy::Fixed,QSizePolicy::Fixed);
+    title->setVisible(width()-reserved>475);
+    headline->invalidate();
+    bool compact=width()<810;
+    if(compact && monitor->tabs->indexOf(patterns)<0)
+    {
+        monitor->tabs->addTab(patterns,trText("Паттерны","Patterns"));
+        if(queue.empty()) monitor->tabs->setCurrentWidget(patterns);
+    }
+    if(!compact && monitor->tabs->indexOf(patterns)>=0)
+    {
+        if(monitor->tabs->currentWidget()==patterns) monitor->tabs->setCurrentIndex(1);
+        monitor->tabs->removeTab(monitor->tabs->indexOf(patterns));
+        panes->insertWidget(0,patterns);
+        patterns->show();
+        panes->setSizes({335,width()-355});
+    }
+    datasetButton->setVisible(compact);
+    int left=width()-40-train->sizeHint().width()-more->sizeHint().width()-
+        (compact?datasetButton->sizeHint().width()+4:0);
+    for(auto* b:secondary)
+    {
+        const int cost=b->sizeHint().width()+5;
+        b->setVisible(left>=cost);
+        if(left>=cost) left-=cost;
+    }
+}
+
+QString StructuralTrainingWorkspace::componentGuiId() const { return "pulse.structural.training"; }
+void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext& value)
+{
+    if(loaded && context.channelIndex==value.channelIndex &&
+       context.componentLongName==value.componentLongName && context.componentClassName==value.componentClassName &&
+       project==projectPath(app)) return;
+    if(!queue.empty()) cancel();
+    loaded=false;
+    rollback.clear();rollbackRun=-1;
+    currentRun=liveRun=-1;
+    runs.clear();
+    saved->setRowCount(0);
+    context=value;
+    project=projectPath(app);configs=configPath(app);
+    patterns->setDirectory(configs);
+    repeatJobs.clear();
+    session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
+    guard([&]{
+        reload();
+        const auto file=filePath(project,"patterns.json");
+        if(QFileInfo::exists(file)) patterns->openFile(file);
+        if(view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike)
+        {
+            ExperimentResult mapping;
+            describeLayout(mapping,view,patterns->data());
+            if(mapping.prototypeIds.size()==view.structures.size()) monitor->showNetwork(view,&mapping);
+        }
+    });
+}
+void StructuralTrainingWorkspace::refreshFromModel(bool force)
+{
+    if(!session || !force || !queue.empty() || !app || !app->GetProjectOpenFlag()) return;
+    if(!loaded) guard([this]{reload();});
+}
+void StructuralTrainingWorkspace::reload()
+{
+    liveRun=-1;
+    view=session->inspect();
+    title->setText(context.componentClassName+"   /   "+context.componentLongName);
+    title->setToolTip(title->text());
+    params->load(view);
+    patterns->setStep(view.config.step);
+    patterns->replace(view.dataset,false);
+    monitor->showNetwork(view);
+    bool network=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike || view.kind==ModelKind::PCA;
+    if (network || view.kind==ModelKind::Trainer)
+    {
+        if(network) {protocol->clear();protocol->addItem(trText("Все прототипы","All prototypes"));}
+        else while(protocol->count()>2) protocol->removeItem(protocol->count()-1);
+    }
+    monitor->tabs->setTabEnabled(5,view.kind!=ModelKind::PCA);
+    monitor->tabs->setTabEnabled(4,view.kind!=ModelKind::PCA);
+    findChild<QWidget*>("networkSweep")->setVisible(network);
+    sweepAxis->setEnabled(view.kind==ModelKind::Multiclass);
+    if(view.kind!=ModelKind::Multiclass) sweepAxis->setCurrentIndex(0);
+    monitor->tabs->setTabVisible(7,network);
+    if(network)
+    {
+        monitor->signalsBox->setCurrentIndex(6);
+        monitor->tabs->setCurrentIndex(7);
+    }
+    loaded=true;
+    candidate.reset();
+    setStatus("ready",view.training?trText("Готово к обучению","Ready to train"):trText("Структура готова к проверке","Ready to verify"));
+    controls();
+}
+void StructuralTrainingWorkspace::ensureIdleChannel() const
+{
+    require(app && session && app->GetProjectOpenFlag() && project==projectPath(app),
+            trText("Проект изменился. Открой форму заново.","Project changed. Reopen this form."));
+    auto owner=owners.value(context.channelIndex);
+    require(!owner || owner==this,trText("В этом канале уже идёт другой опыт","Another experiment owns this channel"));
+    require(!app->IsChannelStarted(context.channelIndex),
+            trText("Сначала приостанови канал NeuroModeler","Pause the NeuroModeler channel first"));
+}
+void StructuralTrainingWorkspace::guard(const std::function<void()>& operation)
+{
+    try {operation();}
+    catch(const std::exception& e){cancel();setStatus("error",QString::fromUtf8(e.what()));}
+    catch(...){cancel();setStatus("error",trText("Сбой модели. Проверь журнал событий.","Model error. See the event log."));}
+}
+void StructuralTrainingWorkspace::setStatus(QString state,QString text)
+{
+    statusLabel->setText(text);
+    statusLabel->setToolTip(text);
+    statusLabel->setStyleSheet(state=="error"?"color:#be5225;font-weight:bold":"");
+    if(statusLabel->property("state").toString()!=state)
+    {
+        statusLabel->setProperty("state",state);
+        emit stateChanged(state);
+    }
+}
+void StructuralTrainingWorkspace::controls()
+{
+    bool idle=queue.empty();
+    bool canTrain=loaded && view.kind!=ModelKind::PCA;
+    train->setEnabled(idle && canTrain);
+    pause->setEnabled(!idle);pause->setText(paused?trText("Продолжить","Resume"):trText("Пауза","Pause"));
+    stopButton->setEnabled(!idle);
+    step->setEnabled(canTrain && (idle || paused));
+    checkButton->setEnabled(loaded && idle && !view.training && view.kind!=ModelKind::PCA);
+    restore->setEnabled(idle && !rollback.isEmpty());
+    report->setEnabled(idle && currentRun>=0 && !runs.at(currentRun).after.isEmpty());
+    repeat->setEnabled(canTrain && idle && !repeatJobs.empty());
+    apply->setEnabled(idle && candidate.has_value() && liveRun==currentRun);
+    saved->setEnabled(idle);criterion->setEnabled(idle);fpr->setEnabled(idle);sweepFactors->setEnabled(idle);
+    patterns->setEnabled(idle); params->setEnabled(idle);
+    if(isVisible()) arrange();
+    protocol->setEnabled(idle);
+    for(auto id:{"more","trainPrototype","restoreRun","testSplit","calibrate"})
+        if(auto* w=findChild<QPushButton*>(id)) w->setEnabled(idle && loaded);
+    for(auto id:{"testSplit","calibrate","trainPrototype"})
+        findChild<QPushButton*>(id)->setEnabled(idle && loaded && !view.training);
+    sweepAxis->setEnabled(idle && view.kind==ModelKind::Multiclass);
+}
+void StructuralTrainingWorkspace::releaseChannel()
+{
+    if(owners.value(context.channelIndex)==this) owners.remove(context.channelIndex);
+}
+void StructuralTrainingWorkspace::cancel()
+{
+    timer->stop();
+    if(session && (started || session->phase()==Phase::Checking) && app->GetProjectOpenFlag() && project==projectPath(app) && !app->IsChannelStarted(context.channelIndex))
+    {
+        try
+        {
+            bool interrupted=session->phase()==Phase::Training;
+            session->stop();
+            view=session->inspect();
+            if(interrupted && liveRun>=0)
+            {
+                auto& run=runs.at(liveRun);
+                auto id=run.result.id;
+                run.result=session->result();
+                run.result.id=id;
+                run.trained=view;
+                if(!view.structures.empty()) run.result.finalStructure=view.structures.front();
+                run.after=QByteArray::fromStdString(session->save());
+                run.finalModel=QByteArray::fromStdString(session->save(true));
+                refreshRuns();
+            }
+        }
+        catch(...) { loaded=false; }
+    }
+    releaseChannel();
+    queue.clear();started=paused=stepping=false;
+    setStatus("stopped",trText("Остановлено. Можно вернуть предыдущую структуру.","Stopped. The previous graph can be restored."));
+    controls();
+}
+void StructuralTrainingWorkspace::snapshot()
+{
+    rollback=QByteArray::fromStdString(session->save());
+    rollbackDataset=patterns->data();
+    rollbackStep=session->inspect().config.step;
+    rollbackRun=liveRun;
+}
+void StructuralTrainingWorkspace::undoSnapshot()
+{
+    auto target=rollback;
+    auto dataset=rollbackDataset;
+    double step=rollbackStep;
+    int index=rollbackRun;
+    snapshot();
+    session->restore(target.toStdString(),step);
+    reload();
+    patterns->replace(dataset,false);
+    liveRun=index;
+    if(index>=0) displayRun(index);
+}
+
+void StructuralTrainingWorkspace::training(int row,int group)
+{
+    ensureIdleChannel();
+    require(queue.empty(),"Busy");
+    const auto& data=patterns->data();
+    const auto selected=patterns->selection();
+    data.validate();
+    auto request=params->request();
+    candidate.reset();
+    auto response=[&](const SpikePattern& p,QString stage,bool finish) {
+        queue.push_back({{},p,stage,request.config.threshold,finish});
+    };
+    if(view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike)
+    {
+        for(auto& pattern:data.rows)
+            if(pattern.split==Split::Train && pattern.role==Role::Target) request.examples.push_back(pattern);
+        require(!request.examples.empty(),trText("Нет обучающих строк","No training rows"));
+        if(row>=0 || group>=0)
+        {
+            require(!view.training && request.config.learner==view.config.learner &&
+                    request.config.addedResistance==view.config.addedResistance &&
+                    request.examples.size()==view.structures.size(),
+                trText("После смены структуры сети или синапсов обучи все прототипы",
+                       "Retrain all prototypes after changing the network layout or synapses"));
+        }
+        if(row>=0) request.selectedRows={row};
+        else if(group>=0)
+        {
+            activateLiveRun();
+            auto& counts=runs.at(liveRun).result.counts;
+            int first=0;
+            for(int j=0;j<group;++j) first+=counts.at(j);
+            for(int j=0;j<counts.at(group);++j) request.selectedRows.push_back(first+j);
+        }
+        queue.push_back({request,{},"network"});
+        response(request.examples.front(),"control",true);
+    }
+    else
+    {
+        const int mode=protocol->currentIndex();
+        require(!selected.empty(),trText("Выбери паттерн","Select a pattern"));
+        if(mode>=4) require(selected.size()==2,trText("Выбери два паттерна в порядке обучения",
+            "Select two patterns in training order"));
+        else if(mode!=1) require(selected.size()==1,trText("Выбери один паттерн или серию опытов",
+            "Select one pattern or choose independent runs"));
+        for(int i:selected)
+        {
+            const auto& example=data.rows.at(i);
+            require(example.split==Split::Train && example.role==Role::Target,
+                trText("Для обучения нужны основные строки обучающей выборки","Use target rows of the training split"));
+        }
+        for(int i:selected)
+        {
+            const auto& example=data.rows.at(i);
+            auto add=[&](Initial init,bool learn) {
+                auto job=request;
+                job.initial=init;
+                job.train=learn;
+                job.examples={example};
+                job.config.preset=init==Initial::Analytical;
+                queue.push_back({job,{},init==Initial::Analytical?learn?"C":"B":"A"});
+                response(example,"control",true);
+            };
+            if(mode>=4)
+            {
+                add(request.initial,true);
+                request.initial=Initial::Existing;
+                request.additional=mode==4?2:3;
+                request.examples={example,data.rows.at(selected[1])};
+                queue.push_back({request,{},"continue"});
+                response(example,"prior",false);
+                response(request.examples.back(),"additional",true);
+                break;
+            }
+            if(mode==3) {add(Initial::Unit,true);add(Initial::Analytical,false);add(Initial::Analytical,true);}
+            else if(mode==2) add(Initial::Analytical,false);
+            else add(mode==1 && request.initial==Initial::Existing?Initial::Unit:request.initial,true);
+        }
+    }
+    snapshot();
+    repeatJobs.assign(queue.begin(),queue.end());
+    monitor->tabs->setCurrentIndex(0);
+    schedule();
+}
+void StructuralTrainingWorkspace::verify(bool testSet)
+{
+    ensureIdleChannel();
+    require(!view.training && queue.empty(),trText("Сначала закончи обучение","Finish training first"));
+    validateEvaluation(patterns->data(),view,liveRun>=0?&runs.at(liveRun):nullptr);
+    const auto selected=patterns->selection();
+    int index=0;
+    for(const auto& row:patterns->data().rows)
+    {
+        if(testSet?row.split==Split::Test:std::find(selected.begin(),selected.end(),index)!=selected.end())
+            queue.push_back({{},row,testSet?"test":"check",params->threshold()});
+        ++index;
+    }
+    require(!queue.empty(),trText("Нет строк для проверки","No patterns to check"));
+    snapshot();
+    activateLiveRun();
+    queue.back().finish=true;
+    monitor->tabs->setCurrentIndex(3);
+    schedule();
+}
+void StructuralTrainingWorkspace::calibrate()
+{
+    ensureIdleChannel();
+    require(!view.training && queue.empty(),trText("Сначала закончи обучение","Finish training first"));
+    const auto& data=patterns->data();
+    validateEvaluation(data,view,liveRun>=0?&runs.at(liveRun):nullptr);
+    calibration.clear();candidate.reset();
+    scores->setRowCount(0);
+    thresholdInfo->setText(trText("Измерение без выходного импульса","Measuring below firing threshold"));
+    networkCalibration=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike;
+    tuneOutput=networkCalibration && sweepAxis->currentIndex()==1;
+    candidateOutput=params->outputThreshold();
+    if(networkCalibration)
+    {
+        thresholdInfo->setText(trText("Проверка выходов сети на калибровочных строках","Evaluating network on the calibration split"));
+        const auto base=tuneOutput?candidateOutput:params->threshold();
+        for(const auto& token:sweepFactors->text().simplified().split(' '))
+        {
+            double v=number(token)*base;
+            require(v>0 && qIsFinite(v),trText("Нужен положительный множитель","Use positive factors"));
+            for(auto& row:data.rows)
+                if(row.split==Split::Calibration)
+                    queue.push_back({{},row,"network-calibration",tuneOutput?params->threshold():v,false,tuneOutput?v:candidateOutput});
+        }
+    }
+    else for(auto& row:data.rows)
+        if(row.split==Split::Calibration)
+            queue.push_back({{},row,"calibration",params->request().config.trainingThreshold});
+    require(!queue.empty(),trText("Нет калибровочных строк","No calibration rows"));
+    snapshot();
+    activateLiveRun();
+    schedule();
+}
+void StructuralTrainingWorkspace::estimate()
+{
+    const auto& labels=runs.at(currentRun).result.labels;
+    auto values=sweep(calibration,labels.empty()?"":labels.front());
+    const auto best=choose(values,Criterion(criterion->currentIndex()),fpr->value()*.01);
+    showScores(values,best.threshold);
+    for(auto& r:calibration) queue.push_back({{},r.pattern,"confirm",best.threshold});
+    queue.back().finish=true;
+    thresholdInfo->setText(trText("Проверка по реальным импульсам","Verifying actual spikes")+" • "+num(best.threshold)+" V");
+}
+void StructuralTrainingWorkspace::showScores(const std::vector<ThresholdScore>& values,double best)
+{
+    scores->setRowCount(int(values.size()));
+    for(int i=0;i<int(values.size());++i)
+    {
+        auto& v=values[i];
+        cell(scores,i,0,num(v.threshold,10));cell(scores,i,1,QString::number(v.tp));
+        cell(scores,i,2,QString::number(v.tn));cell(scores,i,3,QString::number(v.fp));
+        cell(scores,i,4,QString::number(v.fn));cell(scores,i,5,num(v.balanced()));
+        if(v.threshold==best) scores->selectRow(i);
+    }
+    scores->resizeColumnsToContents();
+ }
+void StructuralTrainingWorkspace::scoreNetwork()
+{
+    const auto& labels=runs.at(currentRun).result.labels;
+    std::vector<ThresholdScore> scores;
+    for(const auto& record:calibration)
+    {
+        const auto value=tuneOutput?record.outputThreshold:record.threshold;
+        if(scores.empty() || scores.back().threshold!=value) scores.push_back({value});
+        auto& total=scores.back();
+        for(int i=0;i<int(labels.size());++i)
+        {
+            const bool positive=record.pattern.role==Role::Target && record.pattern.label==labels[i];
+            const bool spike=!record.outputs.at(i).rises.empty();
+            if(spike) ++(positive?total.tp:total.fp);
+            else ++(positive?total.fn:total.tn);
+        }
+    }
+    require(!scores.empty() && scores[0].tp+scores[0].fn && scores[0].tn+scores[0].fp,
+        trText("В калибровке нужны примеры классов и фон","Calibration needs positive and negative examples"));
+    showScores(scores,-1);
+    auto best=choose(scores,Criterion(criterion->currentIndex()),fpr->value()*.01);
+    showScores(scores,best.threshold);
+    candidate=tuneOutput?params->threshold():best.threshold;
+    if(tuneOutput) candidateOutput=best.threshold;
+    thresholdInfo->setText(trText("По каждому выходу отдельно • лучший порог %1 В, BA %2",
+        "One versus rest per output • best threshold %1 V, BA %2").arg(num(best.threshold,10)).arg(num(best.balanced())));
+}
+void StructuralTrainingWorkspace::activateLiveRun()
+{
+    if(liveRun<0) addRun();
+    currentRun=liveRun;
+}
+
+void StructuralTrainingWorkspace::schedule()
+{
+    started=false;paused=false;stepping=false;
+    owners.insert(context.channelIndex,this);
+    uiTime.start();timer->start();
+    setStatus("running",trText("Подготовка","Preparing"));
+    controls();
+}
+void StructuralTrainingWorkspace::addRun()
+{
+    SavedExperiment record;
+    record.subject=context.componentClassName;
+    record.before=QByteArray::fromStdString(session->save());
+    record.initialModel=QByteArray::fromStdString(session->save(true));
+    record.dataset=patterns->data();
+    record.trained=view;
+    record.result.id=runId().toStdString();
+    record.result.backend=context.componentClassName.toStdString();
+    record.result.config=view.config;
+    record.result.complete=!view.training;
+    describeLayout(record.result,view,record.dataset);
+    if(!view.structures.empty()) record.result.initial=record.result.finalStructure=view.structures.front();
+    runs.push_back(std::move(record));
+    currentRun=liveRun=int(runs.size())-1;
+}
+void StructuralTrainingWorkspace::beginJob()
+{
+    auto& job=queue.front();
+    if(job.training)
+    {
+        addRun();
+        try {session->begin(*job.training);}
+        catch(...)
+        {
+            auto failed=runs.back().before;
+            runs.pop_back();
+            liveRun=currentRun=-1;
+            session->restore(failed.toStdString(),view.config.step);
+            view=session->inspect();
+            throw;
+        }
+        auto& run=runs.at(currentRun);
+        run.initialModel=QByteArray::fromStdString(session->save(true));
+        monitor->showResult(session->result());
+        monitor->showNetwork(session->inspect(),&session->result());
+    }
+    else
+    {
+        session->present(job.row,job.threshold,params->window(),job.stage.toStdString(),job.output>0?job.output:params->outputThreshold());
+    }
+    started=true;
+}
+void StructuralTrainingWorkspace::tick()
+{
+    if(queue.empty() || paused) return;
+    ensureIdleChannel();
+    if(!started) beginJob();
+    QElapsedTimer batch;
+    batch.start();
+    while(batch.elapsed()<12 && (session->phase()==Phase::Training || session->phase()==Phase::Checking))
+    {
+        session->tick();
+        if(stepping && session->phase()==Phase::Training && int(session->result().history.size())>stepFrom)
+        {
+            timer->stop();stepping=false;paused=true;
+            monitor->showResult(session->result(),&session->current().trace);
+            setStatus("paused",trText("Пауза после итерации ","Paused after iteration ")+QString::number(stepFrom+1));
+            controls();return;
+        }
+    }
+    if(session->phase()==Phase::Limit || session->phase()==Phase::Complete) { finishJob(); return; }
+    if(uiTime.elapsed()<125) return;
+    uiTime.restart();
+    auto& job=queue.front();
+    if(job.training)
+    {
+        monitor->showResult(session->result(),&session->current().trace);
+        progress->setValue(int(1000*session->elapsed()/job.training->config.limit));
+    }
+    else
+    {
+        monitor->showTrace(session->response().trace,job.threshold);
+        progress->setValue(int(1000*session->elapsed()/params->window()));
+    }
+    setStatus("running",(job.training?trText("Обучение","Training"):trText("Проверка","Checking"))+
+        "  •  "+(job.training?qs(job.training->examples.front().id):qs(job.row.id))+
+        "  •  "+elapsedText(session->elapsed())+"  •  "+trText("Осталось этапов ","Stages left ")+QString::number(queue.size()));
+}
+void StructuralTrainingWorkspace::finishJob()
+{
+    const auto job=queue.front();
+    queue.pop_front();started=false;
+    auto& run=runs.at(currentRun);
+    if(job.training)
+    {
+        auto id=run.result.id;
+        run.result=session->result();
+        run.result.id=id;
+        if(job.training->additional && currentRun>0)
+        {
+            const auto& previous=runs.at(currentRun-1).result.responses;
+            if(!previous.empty())
+            {
+                auto baseline=previous.front();
+                baseline.stage="before";
+                run.result.responses.push_back(std::move(baseline));
+            }
+        }
+        view=session->inspect();
+        run.trained=view;
+        run.after=QByteArray::fromStdString(session->save());
+        run.finalModel=QByteArray::fromStdString(session->save(true));
+        monitor->showResult(run.result);
+        monitor->showNetwork(view,&run.result);
+        if(session->phase()==Phase::Limit)
+        {
+            cancel();refreshRuns();
+            setStatus("limit",trText("Достигнут лимит. Обучение не завершилось.","Time limit reached. Training incomplete."));
+            return;
+        }
+    }
+    else
+    {
+        auto response=session->response();
+        monitor->showTrace(response.trace,response.threshold);
+        if(job.stage=="network-calibration")
+        {
+            calibration.push_back(response);
+            if(queue.empty()) scoreNetwork();
+        }
+        if(job.stage=="calibration")
+        {
+            calibration.push_back(response);
+            if(queue.empty()) estimate();
+        }
+        if(job.stage=="confirm" && queue.empty())
+        {
+            int correct=0,fp=0,negative=0;
+            auto classify=[&](const PatternResponse& r) {
+                const bool positive=r.pattern.role==Role::Target && (run.result.labels.empty() || r.pattern.label==run.result.labels[0]);
+                const bool fired=!r.decision().empty();
+                correct+=positive==fired;fp+=!positive && fired;negative+=!positive;
+            };
+            auto& responses=run.result.responses;
+            for(size_t k=1;k<calibration.size();++k) classify(responses.at(responses.size()-k));
+            classify(response);
+            if(criterion->currentIndex()!=2 || fp<=negative*fpr->value()*.01) candidate=job.threshold;
+            thresholdInfo->setText(trText("Реальная проверка • верно %1 из %2, ложных %3. Кандидат %4 В.",
+                "Actual spikes • correct %1 of %2, false positives %3. Candidate %4 V.")
+                .arg(correct).arg(calibration.size()).arg(fp).arg(num(job.threshold,10)));
+        }
+        run.result.responses.push_back(std::move(response));
+        if(job.finish || queue.empty()) completeRun();
+    }
+    if(queue.empty())
+    {
+        releaseChannel();
+        timer->stop();stepping=paused=false;
+        progress->setValue(1000);
+        const auto& r=run.result;
+        setStatus("complete",trText("Готово   •   обучение %1   •   итераций %2   •   эффективных %3",
+            "Complete   •   training %1   •   iterations %2   •   effective %3")
+            .arg(elapsedText(r.seconds)).arg(r.history.size()).arg(r.effective)+
+            (view.normalizationLimited?trText("   •   достигнут предел нормализации","   •   normalization limited"):""));
+        controls();
+        emit experimentFinished(qs(r.id));
+    }
+}
+void StructuralTrainingWorkspace::completeRun()
+{
+    auto& run=runs.at(currentRun);
+
+    if(run.after.isEmpty())
+    {
+        run.after=QByteArray::fromStdString(session->save());
+        run.finalModel=QByteArray::fromStdString(session->save(true));
+    }
+    view=session->inspect();
+    monitor->showResponses(run.result);
+    refreshRuns();
+}
+void StructuralTrainingWorkspace::refreshRuns()
+{
+    QSignalBlocker block(saved);
+    saved->setRowCount(int(runs.size()));
+    for(int i=0;i<int(runs.size());++i)
+    {
+        auto& r=runs[i].result;
+        cell(saved,i,0,qs(r.pattern));
+        cell(saved,i,1,qs(r.backend));
+        cell(saved,i,2,r.config.preset?trText("Расчёт","Preset"):numbers(r.initial.lengths));
+        cell(saved,i,3,r.complete?num(r.seconds):"≥ "+num(r.seconds));
+        cell(saved,i,4,QString::number(r.history.size()));cell(saved,i,5,QString::number(r.effective));
+        cell(saved,i,6,numbers(r.finalStructure.lengths));cell(saved,i,7,numbers(r.finalStructure.synapses));
+    }
+    saved->resizeColumnsToContents();
+    saved->selectRow(currentRun);
+    controls();
+}
+void StructuralTrainingWorkspace::displayRun(int i)
+{
+    if(i<0 || i>=int(runs.size())) return;
+    currentRun=i;
+    const auto& r=runs[i].result;
+    monitor->showResult(r);
+    if(!runs[i].trained.structures.empty()) monitor->showNetwork(runs[i].trained,&r);
+    monitor->showResponses(r);
+    if(!r.responses.empty()) monitor->showTrace(r.responses.back().trace,r.responses.back().threshold);
+    controls();
+}
+void StructuralTrainingWorkspace::saveReport(const QString& path)
+{
+    require(currentRun>=0 && !runs.at(currentRun).after.isEmpty(),trText("Нет опыта","No experiment"));
+    saveExperiment(runs.at(currentRun),path,fullTraces->isChecked());
+}
+void StructuralTrainingWorkspace::openReport(const QString& path)
+{
+    runs.push_back(loadExperiment(path));
+    currentRun=int(runs.size())-1;
+    refreshRuns();displayRun(currentRun);
+    monitor->tabs->setCurrentIndex(6);
+    setStatus("ready",trText("Открыт архив. Для восстановления выбери загрузку структуры.",
+        "Archive open. Use Load selected structure to restore it."));
+}
+
+void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app)
+{
+    auto* menu=window.menuBar()->addMenu(trText("Эксперименты","Experiments"));
+    menu->setObjectName("experimentsMenu");
+    auto* sub=menu->addMenu(trText("Структурное обучение","Structural training"));
+    for(QString key:{"Learner","MC03Learner","Trainer","MC03Trainer","SpikeLearner","SpikeTrainer"})
+    {
+        bool multi=key.startsWith("MC");
+        QString type=multi?"NClassifier":key.startsWith("Spike")?"NSpikeClassifier":"NNeuron"+key;
+        auto* action=sub->addAction(type+(type.endsWith("Classifier")?" • "+(key.endsWith("Learner")?QString("Learner"):QString("Trainer")):"")+
+            (multi?" • 3/7/3":""));
+        action->setObjectName("new"+key);
+        QObject::connect(action,&QAction::triggered,&window,[&window,&app,key,type]{
+            try
+            {
+                auto source=configPath(&app)+"/StructuralTraining/"+key;
+                auto dest=configPath(&app)+"/Users/StructuralTraining/"+key+"-"+runId();
+                require(QFileInfo::exists(source+"/project.ini"),source);
+                if(app.GetProjectOpenFlag() && QMessageBox::question(&window,trText("Новый опыт","New experiment"),
+                    trText("Открыть новый проект? Сохрани текущий проект перед переключением.",
+                    "Open a new project? Save current work before switching."))!=QMessageBox::Yes) return;
+                require(QDir().mkpath(dest),dest);
+                for(auto file:{"project.ini","Model_00.xml","Parameters_00.xml","Interface.xml","patterns.json","README.md"})
+                    require(QFile::copy(filePath(source,file),filePath(dest,file)),filePath(dest,file));
+                window.loadProjectExternal(dest+"/project.ini");
+                if(app.GetProjectOpenFlag() && QDir(projectPath(&app))==QDir(dest))
+                    window.openComponentGuiFromScheme({"Subject",type,0});
+            }
+            catch(const std::exception& e){alert(&window,e);}
+        });
+    }
+}
+}

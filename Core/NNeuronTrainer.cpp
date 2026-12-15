@@ -510,6 +510,18 @@ bool NNeuronTrainer::BuildStructure(int structure_build_mode, const string &puls
 		}
 		neuron->Reset();
 	}
+	else
+	{
+		// Rebind the runtime pointer when a saved, already-trained neuron is
+		// loaded. This member is not serialized, but CalculateProcess() uses it
+		// even when structural training is disabled.
+		neuron = GetComponentL<NPulseNeuron>(std::string("Neuron"), true);
+		if(!neuron)
+		{
+			LogMessageEx(RDK_EX_ERROR, __FUNCTION__, "Trained neuron component is missing.");
+			return false;
+		}
+	}
 
 	// Добаляем связи между генератором и синапсами
 	if(!neuron)
@@ -533,9 +545,16 @@ bool NNeuronTrainer::AReset(void)
  if(!n_in)
   return true;
 
- UEPtr<NLTZone> ltzone=n_in->GetComponentL<NLTZone>("LTZone");
+ // Component pointers are runtime-only and are not restored from saved model
+ // data. Rebind before the trainer's next calculation after a project reset.
+ neuron = n_in;
+
+ UEPtr<NLTZone> ltzone=n_in->GetComponentL<NLTZone>("LTZone", true);
  if(!ltzone)
-  return true;
+ {
+  LogMessageEx(RDK_EX_ERROR, __FUNCTION__, "Neuron LTZone component is missing after reset.");
+  return false;
+ }
 
  ltzone->Threshold = LTZThreshold;
 
@@ -1634,6 +1653,7 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 
 		// Флаг первой итерации (необходим для замера времени начала расчёта)
 		is_first_iter = true;
+        ++completedPresentations_;
 
 		return true;
 	}
@@ -1967,6 +1987,7 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 
 		// Флаг первой итерации (необходим для замера времени начала расчёта)
 		is_first_iter = true;
+        ++completedPresentations_;
 
 		return true;
 	}
@@ -1981,8 +2002,6 @@ bool NNeuronTrainer::CalculateProcess(void)
 	bool res(true);
 	//static bool first_iter = 1;//теперь флаг в конструкторе
 	static MDMatrix<double> auto_puttern;
-	static ofstream fout("C:\\Test_out2.txt"); // брать оттуда где проект
-	static ifstream fin("C:\\Test.txt");// сохранять туда же где и проект?
 	static double local_trainigLTZtresh = 0;
 
 	if (EnableDebug && RDK::GetLogger())
@@ -2052,6 +2071,7 @@ bool NNeuronTrainer::CalculateProcess(void)
 	// Проверяем необходимость обучения
 	if(CalculateMode==5)
 	{
+		static ofstream fout("C:\\Test_out2.txt");
 		static double time_spike = 0;
 		if(!IsNeedToTrain)
 		{

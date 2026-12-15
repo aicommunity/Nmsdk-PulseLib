@@ -106,12 +106,27 @@ UProperty<int,NClassifier, ptPubParameter> NumClasses;
 /// Число примеров каждого класса обучающей выборки
 UProperty<int,NClassifier, ptPubParameter> SizeTrainingSet;
 
+/// Пустой вектор сохраняет старую прямоугольную выборку SizeTrainingSet.
+UProperty<std::vector<int>, NClassifier, ptPubParameter> TrainingSetSizes;
+int GroupSize(int group) const;
+int RowOffset(int group) const;
+bool SetTrainingSetSizes(const std::vector<int>& sizes);
+/// Indices in the flattened training table. Retain all other trained networks.
+bool TrainRows(const std::vector<int>& rows);
+
 /// Признак необходимости чтения и записи данных из файла
 UProperty<bool, NClassifier, ptPubParameter> DataFromFile;
+
+/// Включить латеральное торможение
+UProperty<bool, NClassifier, ptPubParameter> UseLateralInhibition;
+UProperty<bool, NClassifier, ptPubParameter> UseAutoPreset;
+/// Zero preserves the original controller setting on old projects.
+UProperty<double, NClassifier, ptPubParameter> SynapseResistanceStep;
 
 protected:
 
  // Старое значение числа классов
+ std::vector<int> selectedRows;
  int OldNumClasses;
  // Старое значение числа классов
  int OldSizeTrainingSet;
@@ -141,10 +156,10 @@ protected:
  // Генераторы импульсов
  std::vector<UEPtr<NPulseGeneratorTransit> > generators;
  // Обученные (обучающиеся) нейроны
- //std::vector<UEPtr<NNeuronTrainer> > trainers;
+ //std::vector<UEPtr<UNet> > trainers;
 
  // Группы обучающих нейронов
- std::vector<std::vector<UEPtr<NNeuronTrainer> > >groups_trainers;
+ std::vector<std::vector<UEPtr<UNet> > >groups_trainers;
 
 public: // 
 // --------------------------
@@ -222,6 +237,9 @@ bool SetSizeTrainingSet(const int &value);
 
 // Устанавливает необходимости чтения и записи данных из файла
 bool SetDataFromFile(const bool &value);
+bool RebuildOutputLayer(void);
+bool InitializeOutputSoma(UEPtr<NPulseMembrane> soma, int examples);
+bool SetUseLateralInhibition(const bool &value);
 
 // --------------------------
 

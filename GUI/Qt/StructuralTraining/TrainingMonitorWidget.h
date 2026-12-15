@@ -1,0 +1,39 @@
+#pragma once
+#include "ClassifierMap.h"
+#include <QTreeWidget>
+#include <QTabWidget>
+
+namespace NMSDK::structural::ui
+{
+class TrainingMonitorWidget : public QWidget
+{
+public:
+    explicit TrainingMonitorWidget(QWidget* parent=nullptr);
+    void showResult(const ExperimentResult& data,const std::vector<Sample>* live=nullptr);
+    void showTrace(const std::vector<Sample>& trace,double threshold);
+    void showNetwork(const SessionView& view,const ExperimentResult* result=nullptr);
+    void showResponses(const ExperimentResult& data);
+    void status(const QString& text);
+    std::function<void(int)> responsePicked;
+    std::function<void(int,int)> retrain;
+    QTabWidget* tabs;
+    ClassifierMap* networkMap;
+    QComboBox *signalsBox,*decision;
+    TrainingPlot *wave,*progress,*structure;
+    QTableWidget *history,*responses,*confusion,*details;
+private:
+    QComboBox *input,*convergence,*prototype;
+    QTreeWidget* tree;
+    QCheckBox *overlay,*expanded,*detail;
+    QLabel *stats,*structureSummary,*responseSummary,*classSummary;
+    std::vector<Sample> samples;
+    std::vector<TrainingIterationRecord> records;
+    std::vector<NeuronStructureSnapshot> graphs;
+    double threshold=0;
+    void draw();
+    void showHistory(int row);
+    void showGraph(const NeuronStructureSnapshot& graph,const NeuronStructureSnapshot& previous);
+    void plotProgress();
+    void selectNode();
+};
+}
