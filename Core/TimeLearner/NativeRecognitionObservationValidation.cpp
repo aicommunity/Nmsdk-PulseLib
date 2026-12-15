@@ -65,7 +65,8 @@ void ValidateNativeRecognitionObservation(const NativeRecognitionTrialRequest& q
     Require(o.request.runId==q.runId && o.request.trialId==q.trialId && o.request.sampleId==q.sampleId &&
         o.request.label==q.label && o.request.patternHash==q.patternHash && o.request.duration==q.duration &&
         o.request.resetPolicy==q.resetPolicy && o.request.maximumSamples==q.maximumSamples &&
-        o.request.recordThresholdPotential==q.recordThresholdPotential && NativeTrainingPatternEqual(o.request.pattern,q.pattern),
+        o.request.recordThresholdPotential==q.recordThresholdPotential && o.request.somaLayout==q.somaLayout &&
+        NativeTrainingPatternEqual(o.request.pattern,q.pattern),
         "calibration_observation_request_changed");
     Require(o.armed && o.complete && o.valid && o.reason=="window_closed" &&
         !o.modelBefore.empty() && o.modelBefore==o.modelAfter,"invalid_calibration_observation");
@@ -126,7 +127,15 @@ NativeRecognitionTrialObservation DecodeNativeRecognitionObservation(const QJson
     o.closedAt=Number(object["closed_at"]);o.frequencyHz=Number(object["frequency_hz"]);
     o.armed=Flag(object["armed"]);o.complete=Flag(object["complete"]);o.valid=Flag(object["valid"]);
     o.stimulusTimes=Numbers(object["stimulus_times"]);o.spikeTimes=Numbers(object["spike_times"]);
-    const bool recorded=object["schema_version"]==QJsonValue(3);
+    // Schema 3 is shared by the inline axonal receiver and the external
+    // learner recording. Bind the choice to the independent declaration.
+    const bool schema3=object["schema_version"]==QJsonValue(3);
+    const bool fullReceiver=expected.somaLayout==RecognitionSomaLayout::FullPhysicalReceiver;
+    if(fullReceiver)
+        Require(schema3 && !expected.recording && object["soma_layout"]==QJsonValue("full_physical_receiver") &&
+                object["samples"].isArray() && !object.contains("samples_ref"),
+                "invalid_inline_full_receiver_observation");
+    const bool recorded=schema3 && !fullReceiver;
     if(recorded) {
         Require(bool(expected.recording) && object["samples_ref"]==QJsonValue(expected.recording->reference),
                 "recorded_recognition_requires_bound_reader");

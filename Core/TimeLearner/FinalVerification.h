@@ -29,6 +29,12 @@ struct VerificationProtocol {
     std::optional<CandidateWindowMeasurementContract> candidateWindowMeasurement={};
     bool operator==(const VerificationProtocol&) const=default;
 };
+inline std::optional<SampleTimingRule> TimingRuleFor(const VerificationProtocol& p) {
+    auto rule=ParseSampleTiming(p.revision,p.stimulusProfile?p.stimulusProfile->frequencyHz:0.,p.maximumSampleGap);
+    if(rule && p.schemaVersion!=4 && p.schemaVersion!=5)
+        throw std::invalid_argument("sample_grid_requires_indexed_observations");
+    return rule;
+}
 // Adapter-produced declaration after native routing/reset at a legal boundary.
 // Base revision covers the learned model; effective revision also covers the
 // transient stimulus routing of this particular probe.
@@ -49,7 +55,10 @@ void ValidateVerificationProtocol(const VerificationProtocol& protocol);
 // relative to the actual protocol origin, not a predicted cable delay.
 // Distinct assigned stimuli cannot reuse intersecting peak/plateau samples
 // on one measured channel. Equal times on different channels remain legal.
-struct ValidatedProbeMeasurement { double rawPotential,arrival,plateauEnd; };
+struct ValidatedProbeMeasurement {
+    double rawPotential,arrival,plateauEnd;
+    std::optional<SamplePlateau> grid={};
+};
 ValidatedProbeMeasurement ValidateProbeMeasurement(const VerificationProtocol& protocol,
     std::size_t inputIndex,const PreparedVerificationProbe& prepared,const ProbeObservation& observation);
 // A closed native single-input probe with only an unassigned full burst may
@@ -194,7 +203,8 @@ private:
     friend class CandidateWindowPortableTrainingProof;
     struct Accepted { std::string trialId,effectiveRevision;double raw,arrival,plateauEnd;std::string compositeProofId,candidateWitnessId;
         std::string candidateWindowRecipeId,candidateWindowInstanceId,candidateWindowAttemptId,candidateWindowFinalRunId;
-        std::optional<PreparedCompositeMeasurement> candidateWindowPrepared; };
+        std::optional<PreparedCompositeMeasurement> candidateWindowPrepared;
+        std::optional<SamplePlateau> grid={}; };
     CapturedReferences references;
     std::optional<CandidateWindowReferenceSet> candidateWindowReferences;
     VerificationConfig config;
@@ -212,7 +222,8 @@ private:
     bool budgetStopped=false;
     void Reject(const std::string& reason);
     // Admission remains method-specific; scalar acceptance/finish are private.
-    void AcceptValidatedScalar(std::size_t index,double raw,double arrival,double plateauEnd,const std::string& effectiveRevision);
+    void AcceptValidatedScalar(std::size_t index,double raw,double arrival,double plateauEnd,const std::string& effectiveRevision,
+                               std::optional<SamplePlateau> grid={});
     void CompleteValidatedInput();
     void ArmTyped(const PreparedCompositeMeasurement&,const CandidateWindowReferenceSet*);
     void ConsumeTyped(const ValidatedCompositeMeasurement&,const std::string&,const CandidateWindowReferenceSet*);

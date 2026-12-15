@@ -3,11 +3,16 @@
 
 namespace NMSDK::TimeLearner {
 
+enum class AxoneLocalPairing { AllPairs, LastArrivalBeforeFeedback };
+
 struct AxoneLocalTimingParameters {
     double traceTimeConstant = .01; // Seconds.
     double learningRate = .0001; // Seconds per dimensionless event update.
     double desiredLead = .001; // Arrival precedes the physical teacher by this many seconds.
     double feedbackLatency = 0.; // Declared latency of the feedback pathway.
+    // Optional causal pairing for the delay proposal only. The receiver
+    // continues to observe every terminal event.
+    AxoneLocalPairing pairing = AxoneLocalPairing::AllPairs;
 };
 
 struct AxoneLocalTimingState {
