@@ -98,6 +98,7 @@ UProperty<bool, NSpikeClassifier, ptPubParameter> DataFromFile;
 
 /// Включить латеральное торможение
 UProperty<bool, NSpikeClassifier, ptPubParameter> UseLateralInhibition;
+UProperty<bool, NSpikeClassifier, ptPubParameter> UseAutoPreset;
 
 
 protected:
@@ -111,7 +112,7 @@ protected:
  // Генераторы импульсов
  std::vector<UEPtr<NPulseGeneratorTransit> > generators;
  // Обученные (обучающиеся) нейроны
- std::vector<UEPtr<NNeuronTrainer> > trainers;
+ std::vector<UEPtr<UNet> > trainers;
 
  // Переменные для чтение и записи данных в файл
  // ------->
