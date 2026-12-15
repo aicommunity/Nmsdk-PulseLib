@@ -430,8 +430,13 @@ void AxoneLocalTraining::ApplyPeerRevision(std::string revision,RDK::UContainer*
 }
 QJsonObject AxoneLocalTraining::Report()const{
     const auto& s=*implementation;QJsonArray parameters;
-    for(const auto& p:s.config.rules)parameters.append(QJsonObject{{"trace_time_constant_s",p.traceTimeConstant},{"learning_rate_s",p.learningRate},
-        {"desired_lead_s",p.desiredLead},{"declared_feedback_latency_s",p.feedbackLatency}});
+    for(const auto& p:s.config.rules){
+        QJsonObject item{{"trace_time_constant_s",p.traceTimeConstant},{"learning_rate_s",p.learningRate},
+            {"desired_lead_s",p.desiredLead},{"declared_feedback_latency_s",p.feedbackLatency}};
+        if(p.pairing==AxoneLocalPairing::LastArrivalBeforeFeedback)
+            item["pairing"]="last_arrival_before_feedback";
+        parameters.append(item);
+    }
     QJsonObject result{{"kind","axone_local_training_attempt"},{"schema_version",1},{"run_id",Text(s.runId)},{"state",Text(s.state)},{"reason",Text(s.reason)},
         {"training_complete",IsTrained()},{"requested_presentations",int(s.requested)},{"actual_presentations",int(s.actual)},
         {"completed_observations",int(s.completed)},{"complete_physical_windows",int(s.rawCompleted)},{"maximum_presentations",int(s.config.maximumPresentations)},
