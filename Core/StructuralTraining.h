@@ -124,4 +124,3 @@ std::vector<ThresholdScore> sweep(const std::vector<PatternResponse>& calibratio
                                   const std::string& target);
 ThresholdScore choose(const std::vector<ThresholdScore>& scores, Criterion criterion, double maxFpr);
 }
-

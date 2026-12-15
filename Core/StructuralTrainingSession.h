@@ -56,4 +56,3 @@ public:
     const PatternResponse& response() const;
 };
 }
-

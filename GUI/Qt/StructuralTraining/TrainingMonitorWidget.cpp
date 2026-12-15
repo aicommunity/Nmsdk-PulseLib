@@ -1,5 +1,6 @@
 #include "TrainingMonitorWidget.h"
 #include <QSplitter>
+#include <QTimer>
 #include <QSignalBlocker>
 #include <algorithm>
 #include <cmath>
@@ -445,9 +446,10 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
     }
     confusion->resizeColumnsToContents();
     responses->resizeColumnsToContents();
-    responses->scrollToBottom();
     decision->setVisible(!single);
     confusion->setVisible(total>0);
+    // Showing the confusion matrix changes the viewport height on the next layout pass.
+    QTimer::singleShot(0,responses,&QTableWidget::scrollToBottom);
     if(!total)
     {
         if(data.responses.size()>=3 && data.responses.front().stage=="before" &&

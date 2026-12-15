@@ -289,4 +289,3 @@ ThresholdScore choose(const std::vector<ThresholdScore>& scores, Criterion crite
     return best;
 }
 }
-

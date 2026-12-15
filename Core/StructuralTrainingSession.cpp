@@ -777,4 +777,3 @@ void StructuralTrainingSession::tick()
     });
 }
 }
-

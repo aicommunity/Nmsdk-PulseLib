@@ -962,7 +962,7 @@ bool NClassifier::ACalculate(void)
 					if(!trainer)
 						return true;
 
-		  			StructuralNeuronController(trainer).visit([&](auto& n) { n.LTZThreshold = FixedLTZThreshold.GetData(); });
+					StructuralNeuronController(trainer).visit([&](auto& n) { n.LTZThreshold = FixedLTZThreshold.GetData(); });
 					for(int k = 0; k < NumInputDendrite; k++)
 					{
 						generator = trainer->GetComponentL<NPulseGeneratorTransit>(std::string("Source"+sntoa(k+1)),true);
