@@ -354,16 +354,38 @@ bool NSpikeClassifier::AReset(void)
 {
  LateralInhibitionBuilt=false;
  ClearLateralInhibition();
- for(size_t i = 0; i < trainers.size(); i++)
+ // Loading a complete component replaces its children. The calculation
+ // order, delay setters and threshold setters must use the live graph.
+ if (StructureBuildMode>0)
  {
-//  trainers[i]->IsNeedToTrain = IsNeedToTrain;
-	if(!IsNeedToTrain)
-		StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.LTZThreshold = FixedLTZThreshold.GetData();
-                if (SynapseResistanceStep.GetData() > 0 &&
-                    n.SynapseResistanceStep.GetData() != SynapseResistanceStep.GetData())
-                    n.SynapseResistanceStep = SynapseResistanceStep.GetData(); });
-
+    generators.resize(NumInputDendrite);
+    trainers.resize(NumNeurons);
+    for(int i=0;i<NumInputDendrite;++i)
+    {
+        generators[i]=GetComponentL<NPulseGeneratorTransit>("Source"+sntoa(i+1),true);
+        if(!generators[i]) return false;
+        if(!UseTransitSignal && InputPattern.GetRows()==NumInputDendrite &&
+            generators[i]->Delay.GetData()!=Delay.GetData()+InputPattern[i])
+        {
+            generators[i]->Delay=Delay.GetData()+InputPattern[i];
+            generators[i]->Reset();
+        }
     }
+    for(int i=0;i<NumNeurons;++i)
+    {
+        trainers[i]=GetComponentL<UNet>("NeuronTrainer"+sntoa(i+1),true);
+        if(!trainers[i]) return false;
+    }
+ }
+ for(auto& child:trainers)
+ {
+    if(!IsNeedToTrain && !StructuralNeuronController(child).visit([&](auto& n) {
+        n.LTZThreshold=FixedLTZThreshold.GetData();
+        if (SynapseResistanceStep.GetData()>0 &&
+            n.SynapseResistanceStep.GetData()!=SynapseResistanceStep.GetData())
+            n.SynapseResistanceStep=SynapseResistanceStep.GetData();
+    })) return false;
+ }
 
  return true;
 }
