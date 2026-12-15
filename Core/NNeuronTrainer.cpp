@@ -1653,6 +1653,7 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 
 		// Флаг первой итерации (необходим для замера времени начала расчёта)
 		is_first_iter = true;
+        ++completedPresentations_;
 
 		return true;
 	}
@@ -1986,6 +1987,7 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 
 		// Флаг первой итерации (необходим для замера времени начала расчёта)
 		is_first_iter = true;
+        ++completedPresentations_;
 
 		return true;
 	}

@@ -30,6 +30,13 @@ using namespace RDK;
 // Класс, создающий нейрон со структурой, оптимизованной для распознавания заданного паттерна импульсов
 class RDK_LIB_TYPE NNeuronTrainer: public UNet
 {
+    // Monotone within the life of this component. Independent of training
+    // counters which are reset on the transition to recognition.
+    unsigned long long completedPresentations_ = 0;
+public:
+    const std::vector<double>& TrainingTargets() const { return InitialDendritePotential; }
+    unsigned long long CompletedPresentations() const { return completedPresentations_; }
+
 public: // 
 /// Режим сборки структуры нейрона
 /// 0 - автоматическая сборка не производится

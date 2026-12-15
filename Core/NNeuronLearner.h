@@ -31,6 +31,12 @@ using namespace RDK;
 
 class RDK_LIB_TYPE NNeuronLearner: public UNet
 {
+    // Monotone within the life of this component. Independent of training
+    // counters which are reset on the transition to recognition.
+    unsigned long long completedPresentations_ = 0;
+public:
+    unsigned long long CompletedPresentations() const { return completedPresentations_; }
+
 public:
  /// Режим сборки структуры нейрона
  /// 0 - автоматическая сборка не производится
@@ -238,6 +244,8 @@ protected:
 
  /// Текущая эпоха обучения. Эпоха обучения - итерация обучения какому-либо примеру,
  /// которая может состоять из нескольких стандартных итераций обучения
+ bool managedPresentation = false;
+ MDMatrix<double> managedPrimary;
  int EpochCur;
 
  /// Флаг, позволяющий менять длину дендрита
@@ -264,6 +272,10 @@ public: //
   /// поэтому метод сначала снимает флаг и затем вызывает Build().
   /// Используется кнопкой "Rebuild structure" в GUI.
   bool ForceRebuildStructure(void);
+  void ClearTrainingStructure();
+  bool HasAnalyticalSeed() const { return !AutoPresetContacts.empty(); }
+  void StartAdditionalPresentation(int protocol);
+
 
  // --------------------------
 

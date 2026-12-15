@@ -1226,6 +1226,35 @@ bool NNeuronLearner::ADefault(void)
 // Принудительная пересборка внутренней структуры независимо от состояния Ready.
 // Базовый Build() сразу возвращает true, если компонент уже собран,
 // поэтому сначала снимаем флаг Ready и затем вызываем Build().
+void NNeuronLearner::ClearTrainingStructure()
+{
+ ClearAutoPreset();
+ Generators.clear();
+ Neuron = 0;
+ DelAllComponents();
+ OldNumInputDendrite = 0;
+ OldDendriteLength.clear();
+ managedPresentation = false;
+ CanChangeDendLength = true;
+ CountIteration = 0;
+ IsFirstBeat = true;
+ Ready = false;
+}
+
+// Use the native two-pattern schedules, but hand verification back to the
+// session instead of opening the legacy input_data/output_data files.
+void NNeuronLearner::StartAdditionalPresentation(int protocol)
+{
+ managedPrimary = InputPattern.GetData();
+ managedPresentation = true;
+ PrevSumMaxIterSomaAmp = SumMaxIterSomaAmp = 0;
+ ExperimentMode = true;
+ ExperimentNum = protocol;
+ EpochCur = 1;
+ SetIsNeedToTrain(true);
+ IsNeedToTrain.SetDataDirect(true);
+}
+
 bool NNeuronLearner::ForceRebuildStructure(void)
 {
  Ready = false;
@@ -1728,7 +1757,7 @@ bool NNeuronLearner::PatternRecognition(void)
  {
   // Подготовка к работе с файлами
   Fin.open(Environment->GetCurrentDataDir()+"input_data.txt");
-  Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
+  if (!managedPresentation) Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
   Inputs.Assign(NumInputDendrite, 1, 0.0);  // Входные данные
   Outputs.assign(NumInputDendrite, 0);  // Выходные данные
 
@@ -1823,6 +1852,7 @@ bool NNeuronLearner::LearningAdditionalPattern_1_4(MDMatrix<double> additional_p
    // После 5 итерации переходим к распознаванию
    if (CountIteration >= 5)
    {
+    if (managedPresentation) { ExperimentMode = false; managedPresentation = false; CalculateMode = 0; }
     IsFirstFileStep = true;
     IsNeedToTrain = false;
    }
@@ -1884,7 +1914,7 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
  {
   InputPattern = additional_pattern;
   SetInputPattern(additional_pattern);
-  Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
+  if (!managedPresentation) Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
  }
 
  // После 5 итерации меняем входной паттерн на исходный,
@@ -1917,7 +1947,7 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
   SumMaxIterSomaAmp += suminitialpattern;
 
   // Записываем измерения для additional_pattern, initial_pattern и суммы
-  Fout << "Итерация обучения" + sntoa(EpochCur) + ":" << "\t" << SumMaxIterSomaAmp;
+  if (!managedPresentation) Fout << "Итерация обучения" + sntoa(EpochCur) + ":" << "\t" << SumMaxIterSomaAmp;
   Fout << "\t" << suminitialpattern << "\t" << SumMaxIterSomaAmp << std::endl;
 
   // Структура лучше описывает оба примера, продолжаем в том же направлении
@@ -1937,6 +1967,13 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
   else
   {
    Fout.close();
+   if (managedPresentation)
+   {
+    ExperimentMode = false;
+    managedPresentation = false;
+    CalculateMode = 0;
+    IsNeedToTrain = false;
+   }
   }
 
  PrevSumMaxIterSomaAmp = SumMaxIterSomaAmp;
@@ -1982,7 +2019,7 @@ bool NNeuronLearner::Experiment(void)
  {
   // Нейрон должен быть обучен некоторому примеру,
   // после чего может использоваться данная функция
-  IncrementalLearning(InputPattern, AdditionalInputPattern);
+  IncrementalLearning(managedPresentation ? managedPrimary : InputPattern.GetData(), AdditionalInputPattern);
   break;
  }
  default:
@@ -2133,6 +2170,7 @@ bool NNeuronLearner::Training(void)
   IsFirstBeat = true;
   // Увеличиваем счётчик итераций.
   CountIteration++;
+  ++completedPresentations_;
  }
 
  return true;
