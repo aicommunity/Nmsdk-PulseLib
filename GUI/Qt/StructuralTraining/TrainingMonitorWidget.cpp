@@ -149,7 +149,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     tree->header()->setStretchLastSection(false);
     tree->setMinimumHeight(72);
-    tree->setAlternatingRowColors(true);
+    tree->setAlternatingRowColors(false);
     stack->addWidget(tree);
     stack->addWidget(classSummary);
     auto* graphPane=new QSplitter(Qt::Vertical);

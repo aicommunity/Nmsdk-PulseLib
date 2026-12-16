@@ -67,6 +67,15 @@ QString TrainingCatalog::prepare(const QJsonObject& data,const QJsonObject& card
         require(QString::fromLatin1(actual)==i.value().toString(),
             trText("Изменился исходный файл. Обнови каталог или открой конфигурацию отдельно. ",
                    "Source file changed. Refresh the catalogue or open the configuration separately. ")+file);
+        // A legacy one-class diagram serialized a dangling lateral link.
+        // Match the exact reviewed XML fragment after checking the original hash.
+        if(file=="Model_00.xml" && card.contains("omitLink")){
+            auto link=card["omitLink"].toString().toUtf8();
+            bytes.replace("\r\n","\n");
+            require(!link.isEmpty() && bytes.count(link)==1 && bytes.count("ULinksList\" Size=\"78\"")==1,
+                    "Unexpected legacy link table");
+            bytes.replace(link,"").replace("ULinksList\" Size=\"78\"","ULinksList\" Size=\"77\"");
+        }
         writeFile(dest+(file.toLower()=="project.ini"?QString("project.ini"):file),bytes);
     }
     require(QFileInfo::exists(dest+"project.ini"),path);

@@ -1,4 +1,4 @@
-#include "ExperimentArchive.h"
+#include "TrainingComparison.h"
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
@@ -128,11 +128,22 @@ void project(const QString& path,const QByteArray& model,const QByteArray& datas
 }
 }
 
+QByteArray compressTrace(const std::vector<Sample>& trace){
+    QByteArray bytes;QDataStream out(&bytes,QIODevice::WriteOnly);out.setVersion(QDataStream::Qt_5_12);
+    serializeTrace(out,trace);return qCompress(bytes,1);
+}
+std::vector<Sample> expandTrace(const QByteArray& buffer){
+    QDataStream header(buffer);quint32 length=0;header>>length;
+    require(length>0 && length<16777216,"Invalid trace size");
+    QDataStream in(qUncompress(buffer));in.setVersion(QDataStream::Qt_5_12);
+    std::vector<Sample> trace;readTrace(in,trace,true);
+    return trace;
+}
 void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
 {
     const auto& r=run.result;
     const auto& cfg=r.config;
-    require(!QFileInfo::exists(directory+"/experiment.json"),trText("Опыт уже существует","Experiment already exists"));
+    require(!QFileInfo::exists(directory+"/experiment.json"),trText("Эксперимент уже существует","Experiment already exists"));
     require(QDir().mkpath(directory),directory);
     QJsonObject hashes;
     auto save=[&](QString name,QByteArray bytes){
@@ -162,6 +173,23 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
     experiment.insert("layout",encodeDataset(run.trained.dataset));
     experiment.insert("excitatoryLinks",run.trained.excitatoryLinks);
     experiment.insert("inhibitoryLinks",run.trained.inhibitoryLinks);
+    if(!run.study.isEmpty()){
+        experiment["study"]=run.study;
+        experiment["conditions"]=run.conditions;
+        experiment["stages"]=run.stages;
+        experiment["console"]=run.console;
+        if(!run.stages.isEmpty() || !run.checks.isEmpty())traces=true;
+        if(!run.checks.isEmpty()){
+            QByteArray packed;QDataStream out(&packed,QIODevice::WriteOnly);
+            out.setVersion(QDataStream::Qt_5_12);
+            for(const auto& block:run.checks)out<<block;
+            save("iris-traces.bin",packed);
+            experiment["irisTraces"]=run.checks.size();
+        }
+        auto comparison=compareStudy(run);
+        save("comparison.csv",comparison.csv());
+        save("comparison.xml",comparison.excel());
+    }
     experiment.insert("traceVersion",2);
     QJsonArray records,results;
     QByteArray binary;
@@ -259,7 +287,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         topology+=QStringList{csv(id),csv(label),csv(numbers(snap.lengths)),csv(numbers(snap.synapses))}.join(',')+"\n";
     }
     save("structures.csv",topology.toUtf8());
-    save("report.html",(html+"<h2>"+trText("Структуры","Structures")+"</h2><table><tr><th>ID</th><th>"+
+    save("report.html",(html+studyReport(run)+"<h2>"+trText("Структуры","Structures")+"</h2><table><tr><th>ID</th><th>"+
         trText("Класс","Class")+"</th><th>D</th><th>S</th></tr>"+tableHtml+"</table>").toUtf8());
     experiment.insert("sha256",hashes);
     writeFile(directory+"/experiment.json",QJsonDocument(experiment).toJson());
@@ -278,6 +306,19 @@ SavedExperiment loadExperiment(const QString& path)
         require(root["sha256"].toObject()[name].toString().toLatin1()==digest(bytes),"SHA-256 • "+name);
         return bytes;
     };
+    record.study=root["study"].toObject();
+    record.conditions=root["conditions"].toObject();
+    record.stages=root["stages"].toArray();record.console=root["console"].toArray();
+    int count=root["irisTraces"].toInt();
+    require(count>=0&&count<=2100,"Invalid number of Iris traces");
+    if(count){
+        QDataStream in(read("iris-traces.bin"));in.setVersion(QDataStream::Qt_5_12);
+        for(int i=0;i<count;++i){
+            QByteArray bytes;in>>bytes;
+            require(!bytes.isEmpty() && in.status()==QDataStream::Ok,"Truncated Iris trace");
+            record.checks.append(bytes);
+        }
+    }
     record.subject=root["subject"].toString();
     record.dataset=decodeDataset(read("dataset.json"));
     record.before=read("before.xml");record.after=read("after.xml");

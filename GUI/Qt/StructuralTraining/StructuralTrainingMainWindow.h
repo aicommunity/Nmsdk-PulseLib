@@ -30,7 +30,10 @@ private:
     TrainingCatalog library;
     QSettings browserSettings{"NeuroModeler",QCoreApplication::applicationName()+"/StructuralTraining"};
     void launch(const QJsonObject&,QString,QString) override;
-    void openStudy(QString path) override {load(path);}
+    void openStudy(QString path) override {
+        if(QFileInfo(path).fileName()=="experiment.json")openExperiment(QFileInfo(path).absolutePath());
+        else load(path);
+    }
     QListWidget* recent;
     QPushButton* resume;
     StructuralTrainingWorkspace* work=nullptr;

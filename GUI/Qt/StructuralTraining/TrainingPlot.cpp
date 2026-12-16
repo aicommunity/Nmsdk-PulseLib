@@ -94,7 +94,7 @@ void TrainingPlot::paintEvent(QPaintEvent*)
     {
         p.setPen(palette().placeholderText().color());
         p.drawText(rect().adjusted(12,10,-12,-10), Qt::AlignCenter|Qt::TextWordWrap,
-            trText("Выбери паттерн и запусти опыт","Select a pattern and start an experiment"));
+            trText("Выбери паттерн и запусти эксперимент","Select a pattern and start an experiment"));
         return;
     }
 

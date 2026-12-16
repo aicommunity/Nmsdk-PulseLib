@@ -71,8 +71,9 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     auto make=[&](QHBoxLayout* box,QString id,QString title,std::function<void()> action){
         auto* btn=new QPushButton(title);btn->setObjectName(id);btn->setCursor(Qt::PointingHandCursor);
         btn->setMinimumHeight(qMax(28,btn->fontMetrics().height()+10));
-        btn->setMinimumWidth(btn->sizeHint().width()+10);
-        btn->setToolTip(title);box->addWidget(btn,1);
+        btn->setToolTip(title);box->addWidget(btn);
+        btn->ensurePolished();
+        btn->setMinimumWidth(qMax(btn->sizeHint().width(),btn->fontMetrics().horizontalAdvance(title)+24));
         connect(btn,&QPushButton::clicked,this,[this,action]{run(action);});return btn;
     };
     QStringList labels{trText("+ Нейрон","+ Neuron"),trText("+ Мультиклассовая сеть","+ Multiclass network"),
@@ -105,14 +106,14 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
 
     const auto projectText=trText("Открыть конфигурацию…","Open configuration…");
     const auto archiveText=trText("Открыть архив…","Open experiment…");
-    make(actions,"openProject",projectText,open);
-    make(actions,"openArchive",archiveText,archive);
-    resume=make(actions,"currentProject",trText("Текущая конфигурация","Resume"),[this]{
+    make(actions,"openProject",trText("Открыть…","Open…"),open)->setToolTip(projectText);
+    make(actions,"openArchive",trText("Архив…","Archive…"),archive)->setToolTip(archiveText);
+    resume=make(actions,"currentProject",trText("Продолжить","Resume"),[this]{
         if(work && work->ready())stack->setCurrentWidget(work);
         else attach();
     });
     recent=home->history;recent->setObjectName("trainingRecent");
-    recent->setAlternatingRowColors(true);
+    recent->setAlternatingRowColors(false);
     auto history=make(row,"research",trText("Мои исследования","My research"),[this]{
         bool opened=home->recentButton->isChecked();recent->setVisible(opened);
         if(opened){recent->setCurrentRow(0);recent->setFocus();}
@@ -137,7 +138,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     auto* exp=menuBar()->addMenu(trText("Эксперимент","Experiment"));
     for(auto key:modelKeys())add(exp,key,"wizard"+key,[this,key]{wizard(key);});
     add(exp,trText("Сохранить результаты","Save results"),"exportRuns",[this]{
-        require(work && !work->busy() && !work->results().empty(),trText("Нет завершённых опытов","No completed runs"));
+        require(work && !work->busy() && !work->results().empty(),trText("Нет завершённых экспериментов","No completed runs"));
         work->savePendingRuns();statusBar()->showMessage(trText("Результаты сохранены","Results saved"),4500);
     });
     auto* view=menuBar()->addMenu(trText("Вид","View"));
@@ -163,7 +164,10 @@ void StructuralTrainingMainWindow::landing()
     resume->setEnabled(app.GetProjectOpenFlag());
     recent->clear();
     for(auto path:settings.value("StructuralTraining/Recent").toStringList()){
-        auto* item=new QListWidgetItem(QFileInfo(path).dir().dirName()+"    ·    "+QFileInfo(path).fileName(),recent);
+        const bool archive=QFileInfo(path).fileName()=="experiment.json";
+        home->history->addStudy((archive?trText("Архив","Archive"):trText("Конфигурация","Configuration"))+
+                                "    ·    "+QFileInfo(path).dir().dirName(),path);
+        auto* item=recent->item(recent->count()-1);
         item->setData(Qt::UserRole,path);item->setToolTip(path);
         if(!QFileInfo::exists(path))item->setFlags(Qt::NoItemFlags);
     }
@@ -232,8 +236,8 @@ void StructuralTrainingMainWindow::clear()
 }
 void StructuralTrainingMainWindow::save()
 {
-    require(work && work->ready() && !work->busy(),trText("Заверши или останови опыт","Finish or stop the run"));
-    require(app.SaveProject(),trText("Не удалось сохранить проект","Cannot save project"));
+    require(work && work->ready() && !work->busy(),trText("Заверши или останови эксперимент","Finish or stop the run"));
+    require(app.SaveProject(),trText("Не удалось сохранить конфигурацию","Cannot save project"));
     auto path=QFileInfo(currentFile).dir().filePath("patterns.json");
     QJsonObject preferences;
     for(auto* field:work->findChild<QWidget*>("neuronParameters")->findChildren<QLineEdit*>())
@@ -241,19 +245,19 @@ void StructuralTrainingMainWindow::save()
     writeFile(QFileInfo(currentFile).dir().filePath("training-settings.json"),QJsonDocument(preferences).toJson());
     writeFile(path,QJsonDocument(encodeDataset(work->findChild<PatternDatasetWidget*>()->data())).toJson());
     work->savePendingRuns();dirty=false;
-    statusBar()->showMessage(trText("Проект сохранён","Project saved"),5000);
+    statusBar()->showMessage(trText("Конфигурация сохранена","Project saved"),5000);
 }
 bool StructuralTrainingMainWindow::confirm()
 {
     if(!work){
         if(!isVisible() || !app.GetProjectOpenFlag())return true;
-        auto answer=QMessageBox::question(this,windowTitle(),trText("Сохранить текущий проект?","Save the current project?"),
+        auto answer=QMessageBox::question(this,windowTitle(),trText("Сохранить текущую конфигурацию?","Save the current project?"),
             QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
         return answer==QMessageBox::Discard || (answer==QMessageBox::Save && app.SaveProject());
     }
     if(work->busy()){
         work->suspendForDesign();
-        if(QMessageBox::question(this,windowTitle(),trText("Остановить текущий опыт?","Stop this experiment?"),
+        if(QMessageBox::question(this,windowTitle(),trText("Остановить текущий эксперимент?","Stop this experiment?"),
                 QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return false;
         work->stopExperiment();dirty=true;
     }
@@ -283,11 +287,13 @@ void StructuralTrainingMainWindow::closeEvent(QCloseEvent* e)
 }
 void StructuralTrainingMainWindow::launch(const QJsonObject& entry,QString topic,QString paper)
 {
-    run([&]{
+    try{
         if(!confirm())return;
         auto file=library.prepare(home->data,entry,topic,paper);
         load(file,{},true);
-    });
+    }catch(const std::exception& e){
+        landing();statusBar()->showMessage(QString::fromUtf8(e.what()));
+    }
 }
 void StructuralTrainingMainWindow::openExperiment(const QString& directory)
 {
@@ -326,9 +332,13 @@ void StructuralTrainingMainWindow::load(QString file,QString archive,bool confir
     app.SetLastProjectsList(history);app.SaveProjectsHistory();
     landing();
     require(ok && app.GetProjectOpenFlag() && diagnostics.isValid && diagnostics.channelsLoaded==diagnostics.channelsTotal,
-        trText("Не удалось загрузить проект. Проверь журнал.","Cannot load project. Check the log."));
+        trText("Не удалось загрузить конфигурацию. ","Cannot load configuration. ")+
+        (diagnostics.errors.empty()?file:qs(diagnostics.errors.front())));
     attach();
-    if(work && !archive.isEmpty())work->openReport(archive);
+    if(work && !archive.isEmpty()){
+        work->openReport(archive);
+        remember(archive+"/experiment.json");
+    }
 }
 void StructuralTrainingMainWindow::attach()
 {
@@ -364,7 +374,10 @@ void StructuralTrainingMainWindow::attach()
     stack->addWidget(work);stack->setCurrentWidget(work);
     currentFile=fileName(app);
     work->setComponentContext(subjects[index]);
-    require(work->ready(),trText("Компонент не готов","Component unavailable"));
+    if(!work->ready()){
+        auto reason=work->findChild<QLabel*>("trainingStatus");
+        require(false,reason?reason->text():trText("Компонент не готов","Component unavailable"));
+    }
     auto preferences=QFileInfo(currentFile).dir().filePath("training-settings.json");
     auto* settingsPane=work->findChild<QWidget*>("neuronParameters");
     QJsonObject saved;
@@ -375,6 +388,7 @@ void StructuralTrainingMainWindow::attach()
     }
     if(!card.isEmpty())work->configureStudy(card);
     remember(currentFile);
+    connect(work,&StructuralTrainingWorkspace::archiveSaved,this,[this](QString file){remember(file);});
     setWindowTitle("NeuroModeler  ·  "+trainingScenario().title+"  —  "+QFileInfo(currentFile).dir().dirName());
     connect(work,&StructuralTrainingWorkspace::relatedExperiment,this,[this](QString id){
         auto item=home->findCard(id);

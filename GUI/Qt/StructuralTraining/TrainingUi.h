@@ -98,7 +98,7 @@ inline QTableWidget* grid(const char* id, const QStringList& headers = {})
         t->setColumnWidth(i,qMax(80,t->horizontalHeader()->fontMetrics().horizontalAdvance(headers[i])+30));
         t->horizontalHeaderItem(i)->setToolTip(headers[i]);
     }
-    t->setAlternatingRowColors(true);
+    t->setAlternatingRowColors(false);
     t->setShowGrid(false);
     t->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     t->verticalHeader()->setDefaultSectionSize(26);

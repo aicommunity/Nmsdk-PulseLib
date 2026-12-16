@@ -1,5 +1,6 @@
 #pragma once
-#include "ExperimentArchive.h"
+#include "TrainingComparison.h"
+#include <QProcess>
 #include "NeuronParametersWidget.h"
 #include "TrainingMonitorWidget.h"
 #include "../../../../../Rdk/GUI/Qt/UVisualControllerWidget.h"
@@ -31,12 +32,13 @@ public:
     bool rebindIfChanged(const QByteArray& previous);
     void AClearInterface() override;
     bool ready() const {return loaded;}
-    bool busy() const {return !queue.empty();}
+    bool busy() const {return !queue.empty() || nativeRunning || consoleProcess;}
     void stopExperiment() {cancel();}
     void savePendingRuns();
     UComponentGuiContext subject() const {return context;}
 signals:
     void relatedExperiment(QString name);
+    void archiveSaved(QString file);
     void stateChanged(QString state);
     void experimentFinished(QString name);
 private:
@@ -90,6 +92,24 @@ private:
     void releaseChannel();
     void undoSnapshot();
     QJsonObject study;
+    experiments::ExperimentComparisonWidget* comparisonPage=nullptr;
+    QProcess* consoleProcess=nullptr;
+    QWidget *trialTools=nullptr,*sampleTools=nullptr;
+    QPushButton *nextStage,*nextAnswer,*consoleButton,*reopen;
+    QSpinBox *sampleStage,*sampleNumber;
+    bool nativeRunning=false;
+    int nativeUntil=0;
+    double nativeTrainingTime=0;
+    TrainingIterationRecord iteration;
+    QJsonArray epochBits,consoleStages;
+    void setupComparison();
+    void updateComparison();
+    void startConsole();
+    std::function<void()> updateAnswer;
+    void historicalControls();
+    void startHistorical(int until);
+    void tickHistorical();
+    void finishHistorical(bool complete);
     QTabWidget* studyTabs=nullptr;
     QWidget* leftPanel=nullptr;
     PatternDatasetWidget* patterns;
