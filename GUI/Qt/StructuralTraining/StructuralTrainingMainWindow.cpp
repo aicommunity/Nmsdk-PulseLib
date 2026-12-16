@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QMenuBar>
+#include "UiDensity.h"
 #include <QStatusBar>
 #include <QToolBar>
 #include <QDateTime>
@@ -150,6 +151,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         work->savePendingRuns();statusBar()->showMessage(trText("Результаты сохранены","Results saved"),4500);
     });
     auto* view=menuBar()->addMenu(trText("Вид","View"));
+    NMSDK::Gui::UiDensityController::instance()->addMenu(view,trText("ru","en")=="ru");
     view->addAction(toolbar->toggleViewAction());
     toolbar->addSeparator();
     toolbar->addAction(add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");}));

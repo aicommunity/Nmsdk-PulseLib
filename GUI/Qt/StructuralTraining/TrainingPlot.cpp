@@ -97,8 +97,7 @@ void TrainingPlot::paintEvent(QPaintEvent*)
             trText("Выбери паттерн и запусти опыт","Select a pattern and start an experiment"));
         return;
     }
-    bounds = QRectF(raster?45:68,fh+12,width()-(raster?65:86),height()-2*fh-30);
-    if (bounds.width()<5 || bounds.height()<5) return;
+
     double lo=0, hi=0;
     xMin=1e300; xMax=-1e300;
     if (raster)
@@ -115,6 +114,13 @@ void TrainingPlot::paintEvent(QPaintEvent*)
     if(xMax==xMin) xMax=xMin+1;
     if(focusPositive && hi>0 && lo<-.1*hi) lo=-.1*hi;
     if(hi==lo) hi=lo+1;
+    const int ny=std::clamp((height()-2*fh-20)/std::max(28,fh+6),1,6);
+    int left=fontMetrics().horizontalAdvance(trText("Кал.","Cal."))+8;
+    if(!raster)for(int i=0;i<=ny;++i)
+        left=std::max(left,fontMetrics().horizontalAdvance(num(lo+(hi-lo)*i/ny,4))+8);
+    left=std::max(left,fontMetrics().horizontalAdvance(xLabel)+30);
+    bounds=QRectF(left,fh+7,width()-left-12,height()-2*fh-18);
+    if(bounds.width()<5 || bounds.height()<5 || width()<68)return;
     auto X=[&](double v){ return bounds.left()+bounds.width()*(v-xMin)/(xMax-xMin); };
     auto Y=[&](double v){ return bounds.bottom()-bounds.height()*(v-lo)/(hi-lo); };
     const int nx=std::clamp(int(bounds.width()/82),1,8);
@@ -139,7 +145,7 @@ void TrainingPlot::paintEvent(QPaintEvent*)
             p.setPen(faint);
             p.drawLine(QPointF(bounds.left(),y),QPointF(bounds.right(),y));
             p.setPen(ink);
-            label({0,y-10,43,20},i==n-1?trText("Кал.","Cal."):QString::number(i+1));
+            label({0,y-fh*.5,double(left-4),double(fh)},i==n-1?trText("Кал.","Cal."):QString::number(i+1));
             for(int j=int(rows.size())-1;j>=0;--j)
             {
                 if (i>=int(rows[j].seconds.size())) continue;
@@ -156,14 +162,14 @@ void TrainingPlot::paintEvent(QPaintEvent*)
               num(dragTime*1e3)+" → "+num(std::round(dragTime/step)*step*1e3),Qt::AlignRight);
         return;
     }
-    int ny=std::clamp(int(bounds.height()/32),1,6);
+
     for (int i=0;i<=ny;++i)
     {
         const double v=lo+(hi-lo)*i/ny;
         p.setPen(faint);
         p.drawLine(QPointF(bounds.left(),Y(v)),QPointF(bounds.right(),Y(v)));
         p.setPen(ink);
-        label({0,Y(v)-11,63,22},num(v,4),Qt::AlignRight|Qt::AlignVCenter);
+        label({0,Y(v)-fh*.5,double(left-5),double(fh)},num(v,4),Qt::AlignRight|Qt::AlignVCenter);
     }
     int lx=width()-6;
     for(int i=0;i<int(lines.size());++i)

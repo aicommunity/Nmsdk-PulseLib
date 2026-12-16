@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "StructuralTrainingMainWindow.h"
 #include <QCryptographicHash>
 #include "../../../../../Rdk/GUI/Qt/UGEngineControlWidget.h"
@@ -206,6 +207,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     panes->setChildrenCollapsible(false);
     panes->setStretchFactor(0,0); panes->setStretchFactor(1,1);
     panes->setSizes({335,715});
+    NMSDK::Gui::UiDensityController::rememberSplitter(panes,"TrainingWorkspace");
+    splitSizes=panes->sizes();
     auto* body=scroller(panes);
     body->setObjectName("trainingBody");
     body->setMinimumHeight(72);
