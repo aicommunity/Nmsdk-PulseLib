@@ -32,6 +32,8 @@ struct SessionView
 
 // One caller owns a stopped RDK channel for a sequence of engine ticks. No model
 // pointer crosses an event-loop boundary, including the pause/resume boundary.
+std::vector<std::pair<std::string,std::string>> trainingSubjects(int channel);
+
 class StructuralTrainingSession
 {
     struct Impl;
@@ -51,6 +53,7 @@ public:
     void stop();
     Phase phase() const;
     double elapsed() const;
+    unsigned long long modelTick() const;
     const ExperimentResult& result() const;
     const TrainingIterationRecord& current() const;
     const PatternResponse& response() const;

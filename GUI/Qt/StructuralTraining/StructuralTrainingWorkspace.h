@@ -26,6 +26,14 @@ public:
     const std::vector<SavedExperiment>& results() const { return runs; }
     void saveReport(const QString& path);
     void openReport(const QString& path);
+    QByteArray suspendForDesign();
+    bool rebindIfChanged(const QByteArray& previous);
+    void AClearInterface() override;
+    bool ready() const {return loaded;}
+    bool busy() const {return !queue.empty();}
+    void stopExperiment() {cancel();}
+    void savePendingRuns();
+    UComponentGuiContext subject() const {return context;}
 signals:
     void stateChanged(QString state);
     void experimentFinished(QString name);
