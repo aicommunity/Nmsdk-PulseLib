@@ -1,0 +1,334 @@
+#include "NeuronLabWorkspace.h"
+namespace NMSDK::lab {
+NeuronLabWorkspace::NeuronLabWorkspace(QWidget* parent):QWidget(parent){
+    auto l=new QVBoxLayout(this);l->setContentsMargins(2,2,2,2);l->setSpacing(2);
+    stack=new QStackedWidget;l->addWidget(stack);
+    landing=new QWidget;work=new QWidget;stack->addWidget(landing);stack->addWidget(work);
+    auto h=line(l);status=new QLabel;time=new QLabel;status->setMinimumWidth(60);status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    h->addWidget(status,1);h->addWidget(time);
+    setupCatalog();setupWork();
+    connect(&replay,&QTimer::timeout,this,[this]{
+        int step=qMax(1,int(current().hz/1500.));
+        cursor->setValue(cursor->value()+step);if(cursor->value()==cursor->maximum())replay.stop();
+    });
+    if(!catalog.data.isEmpty())setStatus(trLab("Доступно офлайн","Available offline")+QString("   ·   %1 / %2").arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
+}
+NeuronLabWorkspace::~NeuronLabWorkspace(){
+    if(process){process->disconnect(this);process->closeWriteChannel();if(!process->waitForFinished(1800)){process->kill();process->waitForFinished(1800);}}
+}
+void NeuronLabWorkspace::setupWork(){
+    auto l=new QVBoxLayout(work);l->setContentsMargins(4,2,4,0);l->setSpacing(2);
+    tool=new QWidget;auto bar=new QHBoxLayout(tool);bar->setContentsMargins(0,0,0,0);bar->setSpacing(4);
+    back=button(bar,trLab("Каталог","Library"),[this]{showHome();},"home");
+    saveButton=button(bar,trLab("Сохранить","Save"),[this]{archive();},"archive");
+    reset=button(bar,trLab("Сброс","Reset"),[this]{clearRun();bindTrace();buttons();},"reset");
+    play=button(bar,trLab("Пуск","Run"),[this]{launch();},"run");
+    play->setStyleSheet("QPushButton:enabled{background:#087d79;color:white;border:1px solid #086966;border-radius:4px;padding:4px 14px;font-weight:bold;}");
+    play->setMinimumWidth(qMax(80,play->sizeHint().width()));
+    pause=button(bar,trLab("Пауза","Pause"),[this]{paused=true;buttons();setStatus(trLab("Пауза","Paused"));},"pause");
+    step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
+    stop=button(bar,trLab("Стоп","Stop"),[this]{cancel();},"stop");
+    auto until=new QToolButton;until->setText(trLab("До…","Until…"));until->setPopupMode(QToolButton::InstantPopup);
+    auto commands=new QMenu(until);until->setMenu(commands);bar->addWidget(until);
+    commands->addAction(trLab("Фронт входа","Input edge"),this,[this]{guard([&]{launch("input");});});
+    commands->addAction(trLab("Разряд выбранного канала","Spike on selected channel"),this,[this]{guard([&]{launch("edge");});});
+    duration=number(400,.001,3600000,3);duration->setSuffix(" ms");duration->setToolTip(trLab("Остановить по модельному времени","Stop at model time"));
+    rate=new QSpinBox;rate->setRange(1,10000000);rate->setSuffix(" Hz");
+    bar->addWidget(duration);bar->addWidget(rate);
+    speed=combo({trLab("Быстро","Fast"),"1×","0.1×","0.01×"});speed->setMinimumWidth(96);bar->addWidget(speed);
+    auto report=new QToolButton;report->setText(trLab("Отчёт","Export"));report->setPopupMode(QToolButton::InstantPopup);
+    auto formats=new QMenu(report);report->setMenu(formats);bar->addWidget(report);
+    for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});});
+    formats->addSeparator();formats->addAction(trLab("В проектировщик на копии","Open copy in Designer"),this,[this]{guard([&]{designer();});});
+    bar->addStretch();l->addWidget(strip(tool));
+    auto header=line(l);name=new QLabel;name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(name,1);
+    view=combo({trLab("Эксперимент","Experiment"),trLab("Наблюдение","Monitor"),trLab("Сравнение","Compare"),trLab("Исследование","Research"),trLab("Разбор статьи","Article")});
+    view->setMinimumWidth(175);view->setMaximumWidth(250);header->addWidget(view);
+    button(header,trLab("Панель","Panel"),[this]{tabs->setVisible(!tabs->isVisible());if(tabs->isVisible() && panels->sizes().first()<20)panels->setSizes({355,700});});
+    button(header,trLab("Схема","Diagram"),[this]{scheme->setVisible(!scheme->isVisible());if(scheme->isVisible()&&charts->sizes().first()<10)charts->setSizes({210,300});});
+    panels=new QSplitter;l->addWidget(panels,1);tabs=new QTabWidget;panels->addWidget(tabs);tabs->setUsesScrollButtons(true);tabs->setMinimumWidth(250);
+    setupEditor();setupStimulus();
+    auto lesson=panel(tabs,trLab("Статья","Article"));
+    article.lesson=combo();lesson->addWidget(article.lesson);
+    article.text=new QTextBrowser;article.text->setOpenExternalLinks(true);article.text->setMinimumHeight(190);lesson->addWidget(article.text,1);
+    connect(article.lesson,qOverload<int>(&QComboBox::activated),this,[this]{explain();});
+    connect(article.text,&QTextBrowser::anchorClicked,this,[this](QUrl url){
+        if(url.scheme()=="lab")guard([&]{
+            auto key=url.path();auto e=findCard(key);if(e.isEmpty())return;
+            auto id=article.lesson->currentData();Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+e["path"].toString());
+            attach(p,e);article.lesson->setCurrentIndex(article.lesson->findData(id));view->setCurrentIndex(4);explain();
+        });
+    });
+    article.text->setOpenLinks(false);
+    button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();});
+    setupSeries();
+    auto results=panel(tabs,trLab("Итоги","Results"));
+    cmp.results=grid({trLab("Показатель","Metric"),trLab("Значение","Value")});
+    cmp.results->horizontalHeader()->resizeSection(0,200);cmp.results->setMinimumHeight(220);results->addWidget(cmp.results,3);
+    notes=new QPlainTextEdit;notes->setPlaceholderText(trLab("Комментарии исследователя…","Notes…"));results->addWidget(notes,1);
+    connect(notes,&QPlainTextEdit::textChanged,this,[this]{changed=true;});
+    forms=new QWidget;auto body=new QVBoxLayout(forms);body->setContentsMargins(0,0,0,0);body->setSpacing(3);panels->addWidget(forms);
+    auto choose=line(body);cmp.group=combo({trLab("Все сигналы","All signals"),trLab("Входы","Inputs"),trLab("Потенциалы","Potentials"),trLab("Разряды","Spikes"),trLab("Синапсы","Synapses"),trLab("Ионы","Ions"),trLab("Генератор","Generator")});
+    cmp.signal=combo();cmp.signal->setObjectName("trace");choose->addWidget(cmp.group,1);choose->addWidget(cmp.signal,3);
+    cmp.overlay=new QCheckBox(trLab("Опора","Reference"));cmp.overlay->setChecked(true);choose->addWidget(cmp.overlay);
+    cmp.difference=new QCheckBox("Δ");choose->addWidget(cmp.difference);
+    auto choices=line(body);cmp.input=combo();cmp.other=combo();
+    choices->addWidget(new QLabel(trLab("Стимул","Input")));choices->addWidget(cmp.input,2);
+    choices->addWidget(new QLabel(trLab("Опора","Reference")));choices->addWidget(cmp.other,3);
+    button(choices,trLab("Выбрать…","Choose…"),[this]{
+        auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"*.json *.csv *.tsv *.log *.txt");
+        if(!f.isEmpty())setReference(f);
+    });
+    charts=new QSplitter(Qt::Vertical);body->addWidget(charts,1);scheme=new NeuronMonitorWidget(*this,true);
+    plot=new NeuronMonitorWidget(*this,false);charts->addWidget(scheme);charts->addWidget(plot);
+    charts->setSizes({180,280});panels->setSizes({355,770});panels->setStretchFactor(1,1);
+    info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
+    auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
+    button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
+    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}});
+    auto limits=line(body);limits->addWidget(new QLabel(trLab("Окно, мс","Window, ms")));
+    cmp.left=number(0,0,3600000);cmp.right=number(400,0,3600000);
+    limits->addWidget(cmp.left);limits->addWidget(cmp.right);cmp.zoom=new QCheckBox(trLab("Увеличить","Zoom"));limits->addWidget(cmp.zoom);
+    button(limits,"↔",[this]{cmp.left->setValue(0);cmp.right->setValue(current().val(current().count()-1,1)*1000.);cmp.zoom->setChecked(false);});
+    cmp.summary=new QLabel;cmp.summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(cmp.summary);
+    connect(cursor,&QSlider::valueChanged,this,[this]{
+        auto& t=current();int c=channel(),i=cursor->value();
+        auto text="t = "+num(t.val(i,0)*1000)+" … "+num(t.val(i,1)*1000)+" ms    "+t.names.value(c)+"   "+num(t.val(i,c))+" "+t.unit(c);
+        info->setText(text);info->setToolTip(text);plot->update();scheme->update();
+    });
+    connect(view,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{layoutView();});
+    connect(cmp.group,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{bindTrace();});
+    connect(cmp.signal,&QComboBox::currentTextChanged,this,[this](QString key){
+        int i=cmp.other->findText(key);if(i>=0)cmp.other->setCurrentIndex(i);
+        cmp.signal->setToolTip(key);metrics();
+    });
+    for(auto box:{cmp.other,cmp.input})connect(box,&QComboBox::currentTextChanged,this,[this]{metrics();});
+    for(auto box:{cmp.left,cmp.right})connect(box,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this]{metrics();});
+    for(auto box:{cmp.zoom,cmp.overlay,cmp.difference})connect(box,&QCheckBox::toggled,this,[this]{plot->update();});
+    connect(rate,qOverload<int>(&QSpinBox::valueChanged),this,[this](int hz){if(!model.file.isEmpty()&&model.hz!=hz)guard([&]{change([&](Project& m){m.hz=hz;});});});
+    panels->restoreState(prefs.value("panels").toByteArray());charts->restoreState(prefs.value("charts").toByteArray());
+}
+void NeuronLabWorkspace::layoutView(){
+    auto index=view->currentIndex();
+    tabs->setVisible(index!=1);scheme->setVisible(index!=2 && index!=3);
+    if(index!=1)tabs->setCurrentIndex(index==2?4:index==4?2:index==3?3:0);
+    if(index==3)panels->setSizes({qMax(340,width()/2),width()/2});
+    else if(index!=1 && !panels->restoreState(prefs.value("panels").toByteArray()))panels->setSizes({398,730});
+    if(index==2)cmp.overlay->setChecked(true);
+    if(index==4)explain();
+}
+void NeuronLabWorkspace::saveLayout(){
+    if(stack->currentWidget()==work){
+        if(tabs->isVisible())prefs.setValue("panels",panels->saveState());
+        if(scheme->isVisible())prefs.setValue("charts",charts->saveState());
+        prefs.setValue("view",view->currentIndex());
+    }
+}
+void NeuronLabWorkspace::resizeEvent(QResizeEvent* e){
+    QWidget::resizeEvent(e);if(width()<850 && work->isVisible())tabs->hide();
+}
+void NeuronLabWorkspace::showHome(){
+    require(!process,"Running");saveLayout();replay.stop();
+    if(changed)archive({},trLab("Черновик","Draft"));
+    recent();stack->setCurrentWidget(landing);time->clear();setStatus(home());
+}
+void NeuronLabWorkspace::setStatus(QString text){status->setText(text.simplified());status->setToolTip(text);}
+void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
+    require(!process,"Running");
+    if(changed && stack->currentWidget()==work)archive({},trLab("Черновик","Draft"));
+    clearRun();series.plan={};series.folder.clear();series.rows->setRowCount(0);series.chart->update();
+    original=p.clone();model=p;card=entry;notes->clear();editor.watch->clear();cmp.input->clear();cmp.signal->clear();cmp.zoom->setChecked(false);editor.undo.clear();editor.redo.clear();
+    rate->setValue(model.hz);duration->setValue(card["seconds"].toDouble(.2)*1000);
+    cmp.left->setValue(0);cmp.right->setValue(duration->value());reference={};refPath.clear();
+    article.lesson->clear();
+    for(auto obj:catalog.data["articles"].toArray()){
+        auto t=obj.toObject();
+        if(t["models"].toArray().contains(card["name"]))article.lesson->addItem(t["title"].toString(),t["id"].toString());
+    }
+    auto key=card["name"].toString();
+    if(!findCard(key).isEmpty()){
+        refPath=assets()+"/References/"+key;reference.open(refPath,true);
+    }
+    cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
+    stack->setCurrentWidget(work);view->setCurrentIndex(prefs.value("view",0).toInt());layoutView();if(width()<850)tabs->hide();changed=false;
+    setStatus(trLab("Рабочая копия","Working copy")+" · "+model.file);
+}
+void NeuronLabWorkspace::explain(){
+    QString html;
+    for(auto o:catalog.data["articles"].toArray()){
+        auto t=o.toObject();if(t["id"].toString()!=article.lesson->currentData().toString())continue;
+        html+="<h3>"+t["title"].toString()+"</h3><p>"+t["text"].toString()+"</p><p><b>"+t["task"].toString()+"</b></p>";
+        for(auto key:t["models"].toVariant().toStringList())html+="<a href='lab:"+key+"'>"+key+"</a> &nbsp; ";
+        html+="<p><a href='"+t["url"].toString()+"'>NeuroModeler.ru</a></p>";
+        auto limits=t["window"].toArray();
+        if(view->currentIndex()==4 && limits.size()==2 && limits[0].toDouble()<duration->value()){
+            cmp.left->setValue(limits[0].toDouble());cmp.right->setValue(qMin(duration->value(),limits[1].toDouble()));
+        }
+    }
+    auto path=QFileInfo(model.file).absolutePath()+"/README.md";
+    if(QFile::exists(path)){
+        QTextDocument doc;doc.setMarkdown(textOf(load(path)));html+="<hr>"+doc.toHtml();
+    }
+    article.text->setHtml(html);
+}
+void NeuronLabWorkspace::buttons(){
+    bool active=process,ready=!model.file.isEmpty(),available=ready&&(!active||paused);
+    for(auto b:{back,saveButton,reset})b->setEnabled(!active);
+    rate->setEnabled(ready&&!active);play->setEnabled(available);step->setEnabled(available);
+    pause->setEnabled(active&&!paused);stop->setEnabled(active);
+    for(auto i:{0,1,3})tabs->widget(i)->setEnabled(ready&&!active);
+}
+void NeuronLabWorkspace::clearRun(){
+    replay.stop();record={};directory.clear();time->clear();cpu=0;packet=256;stage.clear();
+}
+void NeuronLabWorkspace::launch(QString mode,QString folder){
+    require(!model.file.isEmpty()&&(!process||paused),trLab("Нет доступной модели","No ready project"));
+    single=mode=="step";edge.clear();requestedStop=false;
+    if(mode=="input")edge=cmp.input->currentText();
+    if(mode=="edge"){
+        require(current().spikes(channel()),trLab("Выберите сигнал разряда","Select a spike channel"));edge=cmp.signal->currentText();
+    }
+    if(mode=="input"||mode=="edge")require(!edge.isEmpty(),"Select a channel");
+    paused=false;replay.stop();
+    if(process){buttons();if(!busy)nextBlock();return;}
+    clearRun();directory=folder.isEmpty()?home()+"/"+stamp():folder;
+    auto file=model.publish(directory+"/model");
+    stage=cmp.signal->currentText();setStatus(trLab("Сборка модели…","Building model…"));
+    process=new QProcess(this);auto env=QProcessEnvironment::systemEnvironment();
+    env.insert("NMSDK_LAB_OUTPUT",directory);env.insert("NMSDK_LAB_KEYS",editor.watch->text());process->setProcessEnvironment(env);
+    process->setWorkingDirectory(QFileInfo(console()).absolutePath());process->setProcessChannelMode(QProcess::MergedChannels);
+    auto worker=process;stderrText.clear();clock.start();busy=true;
+    connect(worker,&QProcess::readyReadStandardOutput,this,[this,worker]{
+        if(process!=worker)return;
+        try{lines();}catch(std::exception& e){stderrText=QString::fromUtf8(e.what());worker->kill();finish(false);}
+    });
+    connect(worker,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,worker](int code,QProcess::ExitStatus state){
+        if(process==worker)finish(code==0&&state==QProcess::NormalExit&&record.count()>0);
+    });
+    connect(worker,&QProcess::errorOccurred,this,[this,worker](QProcess::ProcessError e){
+        if(e==QProcess::FailedToStart&&process==worker){stderrText=worker->errorString();finish(false);}
+    });
+    buttons();worker->start(console(),{"-c",file,"--neuron-lab"});
+}
+void NeuronLabWorkspace::cancel(){
+    if(!process)return;
+    requestedStop=true;paused=true;process->write("stop\n");process->closeWriteChannel();
+}
+void NeuronLabWorkspace::nextBlock(){
+    if(!process||requestedStop||busy||paused)return;
+    int count=single||!record.count()?1:packet;
+    if(speed->currentIndex()&&series.index<0)count=qMax(1,qMin(count,int(.032*model.hz/std::pow(10.,speed->currentIndex()-1))));
+    auto idx=record.col(edge);
+    if(record.count()&&!edge.isEmpty()&&idx<2){paused=true;setStatus(trLab("Канал не записан","Missing channel"));buttons();return;}
+    busy=true;process->write(QString("%1 %2 %3\n").arg(count).arg(duration->value()*.001,0,'g',15).arg(idx).toUtf8());
+}
+void NeuronLabWorkspace::lines(){
+    while(process&&process->canReadLine()){
+        auto line=process->readLine().trimmed();
+        if(line.startsWith("LAB READY")){busy=false;nextBlock();continue;}
+        if(!line.startsWith("LAB DATA ")){stderrText=(stderrText+"\n"+QString::fromLocal8Bit(line)).right(2500);continue;}
+        busy=false;auto pieces=line.split(' ');int before=record.count();
+        if(!before){
+            record.init(json(directory+"/trace.json"));record.origin=trLab("Расчёт пользователя","User run");
+            auto components=record.meta["components"].toObject();
+            for(auto key:paths(model.model))require(components.contains(key),"Missing component · "+key);
+            require(record.hz==model.hz,"Clock mismatch");
+        }
+        QFile data(directory+"/trace.bin");
+        require(data.open(QIODevice::ReadOnly)&&data.seek(8LL*before*record.names.size()),data.fileName());
+        record.append(data.readAll());int total=record.count();
+        require(total==pieces.value(2).toInt()&&total>before,"Partial data");
+        if(!before){bindTrace();if(auto index=record.firstInput();index>=2 && cmp.input->currentIndex()<0)cmp.input->setCurrentText(record.names[index]);}
+        auto cost=pieces.value(4).toLongLong();cpu+=cost;
+        if(before&&cost>0)packet=qBound(1,int(qMin(4096.,40000000.*(total-before)/cost)),4096);
+        cursor->setMaximum(total-1);cursor->setValue(total-1);
+        auto now=record.val(total-1,1);
+        time->setText(QString("%1 ms  ·  #%2  ·  Δt %3 µs  ·  %4 Hz  ·  %5 s  ·  %6%")
+           .arg(num(now*1e3)).arg(total).arg(num((now-record.val(total-1,0))*1e6)).arg(model.hz).arg(num(clock.elapsed()*.001,4))
+           .arg(qMin(100,int(100000*now/duration->value()))));
+        if(requestedStop)return;
+        if(now>=duration->value()/1000.-1e-12){process->write("stop\n");process->closeWriteChannel();continue;}
+        if(single || pieces.value(3)=="1"||(!before&&record.col(edge)>1&&record.val(0,record.col(edge))>0))paused=true;
+        setStatus(paused?trLab("Пауза","Paused"):trLab("Расчёт","Running"));buttons();
+        if(paused){metrics();return;}
+        auto wait=speed->currentIndex()&&series.index<0 ? int((total-before)*1e3*std::pow(10.,speed->currentIndex()-1)/model.hz):0;
+        QTimer::singleShot(wait,process,[this]{nextBlock();});
+    }
+}
+void NeuronLabWorkspace::finish(bool ok){
+    process->deleteLater();process=nullptr;paused=busy=false;buttons();
+    guard([&]{
+        if(ok){
+            metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
+            setStatus((requestedStop?trLab("Остановлено","Stopped"):trLab("Готово","Complete"))+"   ·   "+directory);
+        }else{
+            record={};bindTrace();setStatus(trLab("Ошибка расчёта","Run failed")+" · "+stderrText.right(480));
+            save(directory+"/error.log",stderrText.toUtf8());
+        }
+        if(series.index>=0)pointFinished(ok&&!requestedStop);
+    });
+}
+void NeuronLabWorkspace::bindTrace(){
+    auto& t=current();
+    auto old=cmp.signal->currentText(),stimulus=cmp.input->currentText();
+    if(!stage.isEmpty()){old=stage;stage.clear();}
+    QSignalBlocker a(cmp.signal),b(cmp.other),c(cmp.input);
+    cmp.signal->clear();cmp.other->clear();cmp.input->clear();
+    cmp.other->addItems(reference.names.mid(2));int initial=-1;
+    for(int i=2;i<t.names.size();++i){
+        auto key=t.names[i];
+        if(t.input(i)||t.spikes(i))cmp.input->addItem(key);
+        bool potential=key.contains("Potential")||key.endsWith("Output[0]")||key.endsWith("Channel.Output");
+        switch(cmp.group->currentIndex()){
+            case 1:if(!t.input(i))continue;break;
+            case 2:if(!potential)continue;break;
+            case 3:if(!t.spikes(i))continue;break;
+            case 4:if(!key.contains("Synapse")&&!key.contains("Conductance")&&!key.contains("Transmitter"))continue;break;
+            case 5:if(!key.contains("Channel"))continue;break;
+            case 6:if(!key.contains("Generator")&&!key.contains("LTZone"))continue;break;
+        }
+        if(initial<0&&(key.endsWith("Output[0]")||key.endsWith("SumPotential")||key.endsWith("ExcChannel.Output")))initial=cmp.signal->count();
+        cmp.signal->addItem(key);
+    }
+    if(stimulus.isEmpty()||cmp.input->findText(stimulus)<0)stimulus=t.names.value(t.firstInput());
+    cmp.input->setCurrentText(stimulus);
+    cmp.signal->setCurrentIndex(qMax(0,initial));cmp.signal->setCurrentText(old);cmp.other->setCurrentText(cmp.signal->currentText());
+    cursor->setRange(0,qMax(0,t.count()-1));cursor->setValue(0);
+    auto label=card["name"].toString()+"    ·    "+(record.count()?record.origin:trLab("Просмотр записи","Playback"))+"    ·    "+
+        (reference.origin=="archive"?trLab("Архив NeuroModeler","NeuroModeler archive"):reference.origin=="current"?trLab("Контроль текущей версии","Current control"):reference.origin);
+    if(card["fixed"].toInt()==32000)label+=" · 32 000 → 992 ms";
+    name->setText(label);name->setToolTip(label);metrics();
+}
+void NeuronLabWorkspace::seek(double seconds){cursor->setValue(current().index(seconds));}
+void NeuronLabWorkspace::moveEvent(int direction){
+    auto& t=current();int c=channel();
+    if(!t.spikes(c)&&!t.input(c))c=t.col(cmp.input->currentText());
+    auto events=t.events(c,0,1e10);if(direction<0)std::reverse(events.begin(),events.end());
+    for(auto time:events){
+        int next=t.index(time+1e-12);if(direction*(next-cursor->value())>0){cursor->setValue(next);return;}
+    }
+}
+void NeuronLabWorkspace::metrics(){
+    auto& t=current();int c=channel();stim.line->update();cmp.results->setRowCount(0);scheme->update();plot->update();cmp.summary->clear();
+    if(!t.count()||c<2||right()<=left()){info->clear();return;}
+    bool events=t.spikes(c)||t.input(c);
+    auto last=t.val(t.count()-1,1);auto end=qMin(last,right());
+    auto m=measure(t,c,left(),end+1e-13,record.count()?&reference:nullptr,reference.col(cmp.other->currentText()),t.col(cmp.input->currentText()));
+    info->setText("t = "+num(timeAt()*1000)+" ms     "+t.names[c]+"  "+num(t.val(cursor->value(),c))+" "+t.unit(c));
+    auto add=[&](QString label,double v){if(std::isfinite(v))row(cmp.results,{label,num(v,10)});};
+    add("Min · "+t.unit(c),m.minimum);add("Max · "+t.unit(c),m.maximum);add("t max · ms",m.peak*1000);
+    QString text="min "+num(m.minimum)+"   max "+num(m.maximum)+"  "+t.unit(c)+"   ·   t max "+num(m.peak*1000)+" ms";
+    if(events){
+        add(trLab("События","Events"),m.count);add("N / T · Hz",m.frequency);add("1 / ISI · Hz",m.isiRate);
+        add("ISI · ms",1000*m.interval);add(trLab("В пачке ≤20 мс","Burst ≤20 ms"),m.burst);
+        add(trLab("Длительность, мс","Width, ms"),1000*m.width);add(trLab("Задержка, мс","Latency, ms"),1000*m.latency);
+        add("φ · °",m.phase);text+="  ·  N "+QString::number(m.count)+"   "+num(m.frequency)+" Hz";
+        if(record.count()&&reference.unit(reference.col(cmp.other->currentText()))==t.unit(c)){
+            add(trLab("Пропуски","Missed"),m.missed);add(trLab("Лишние","Extra"),m.extra);
+        }
+    }
+    add("RMSE",m.rms);add("L2 / L2 ref · %",m.relative*100);add("max |Δ|",m.maxError);add("ΔV / ΔV ref",m.attenuation);
+    if(std::isfinite(m.rms))text+="   ·   RMSE "+num(m.rms,5)+(t.hz!=reference.hz?trLab(" (интерполяция)"," (interpolated)"):"");
+    cmp.summary->setText(text);cmp.summary->setToolTip(text);
+}
+}
