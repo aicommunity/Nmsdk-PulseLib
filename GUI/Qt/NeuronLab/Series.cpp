@@ -173,6 +173,12 @@ void NeuronLabWorkspace::seriesPreset(){
         box->setCurrentIndex(qMax(0,i));(box==s.x?s.xs:s.ys)->setText(box==s.x?spec.xs:spec.ys);
         require(i>=0,trLab("Выберите проект с параметром ","Choose a project containing ")+suffix);
     }
+    // A lesson may focus on recovery after the stimulus. Include the input
+    // and the full response when selecting a new plan. The user can then
+    // narrow the interval explicitly, including for a custom plan.
+    cmp.left->setValue(0);
+    cmp.right->setValue(duration->value());
+    cmp.zoom->setChecked(false);
     s.metric->setCurrentIndex(spec.metric);
     cmp.group->setCurrentIndex(0);
     auto component=s.x->currentText().section('.',0,0);
@@ -203,6 +209,7 @@ void NeuronLabWorkspace::startSeries(){
     auto& s=series;
     require(!process&&!s.x->currentText().isEmpty()&&s.x->currentText()!=s.y->currentText()&&channel()>=2,trLab("Выберите параметры и сигнал.","Select independent axes and a signal."));
     int kind=s.kind->currentIndex();auto x=range(s.xs->text(),kind);
+    require(left()<qMin(right(),duration->value()/1000.),trLab("Проверьте границы окна измерения.","Check the measurement interval."));
     bool two=!s.y->currentText().isEmpty();auto y=two?range(s.ys->text(),kind):QVector<double>{0};
     require(kind!=3||(two&&x.size()==y.size()),"X / Y");
     require(qint64(x.size())*(kind==3?1:y.size())*s.repeats->value()<=10000,"Maximum 10000 runs");
