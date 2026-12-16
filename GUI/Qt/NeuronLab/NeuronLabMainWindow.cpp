@@ -487,12 +487,22 @@ void NeuronLabWorkspace::preview(){
 void NeuronLabWorkspace::openEntry(){
     auto obj=selectedTopic(catalog);
     auto entry=findCard(selectedName(catalog));if(entry.isEmpty())return;
+    openCatalogExperiment(entry,obj["id"].toString());
+}
+void NeuronLabWorkspace::openCatalogExperiment(const QJsonObject& entry,QString topicId){
     Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());
-    attach(p,entry);
-    if(!obj.isEmpty()){
-        article.lesson->setCurrentIndex(article.lesson->findData(obj["id"].toString()));
-        view->setCurrentIndex(4);explain();
-    }else view->setCurrentIndex(0);
+    // Start from the article so its measurement window is applied and
+    // switching the diagram off returns to the same explanation.
+    attach(p,entry,{},4);
+    int lesson=article.lesson->findData(topicId);
+    if(lesson>=0 && lesson!=article.lesson->currentIndex()){
+        article.lesson->setCurrentIndex(lesson);
+        explain();
+    }
+    showPanel(true);
+    if(width()<1000)panels->setSizes({width()/3,width()*2/3});
+    diagram->withPlot->setChecked(true);
+    view->setCurrentIndex(5);
 }
 void NeuronLabWorkspace::newProject(){
     QStringList names={"SingleComparison","Fig5","N02Six","N05Return","N02Tree","N02Electric","IaFComparison","CableNeuronMulti"};
@@ -501,7 +511,7 @@ void NeuronLabWorkspace::newProject(){
     titles<<trLab("Одна составная клетка","Single composite cell")<<trLab("Цепочка из двух клеток","Two-cell chain")<<trLab("Один NArticleNeuron","Single NArticleNeuron");
     bool ok=false;auto title=QInputDialog::getItem(this,labScenario().title,trLab("Шаблон","Template"),titles,0,false,&ok);if(!ok)return;
     auto e=findCard(names[titles.indexOf(title)]);Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+e["path"].toString());
-    attach(p,e);changed=true;view->setCurrentIndex(0);tabs->setCurrentIndex(0);
+    attach(p,e,{},0);changed=true;
     int which=titles.indexOf(title);
     if(which>=8){
         for(QString target:QStringList{"Recorder",which==10?"IaF":"Single"}){

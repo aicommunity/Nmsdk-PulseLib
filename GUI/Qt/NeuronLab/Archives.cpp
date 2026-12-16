@@ -99,6 +99,15 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         changed=false;metrics();buttons();setStatus(file);return;
     }
     if(suffix!="ini"&&suffix!="xml"){importData(file,false);return;}
+    if(QFile::exists(dir+"/selection.txt"))selected=QString::fromUtf8(load(dir+"/selection.txt"));
+    auto key=QFileInfo(dir).fileName();
+    auto entry=findCard(key);
+    if(entry.isEmpty())entry={{"name",key},{"seconds",.2},{"kind","user"}};
+    else if(selected.isEmpty() && suffix=="ini" &&
+            QFileInfo(file)==QFileInfo(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString())){
+        openCatalogExperiment(entry);
+        return;
+    }
     Project p;
     if(suffix=="xml"&&!QFile::exists(childFile(dir,"project.ini"))){
         p.open(assets()+"/../SpikeSamples/NM-Neurons/"+findCard("Fig5")["path"].toString());
@@ -106,10 +115,6 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         auto e=root(p.params);e.removeChild(e.firstChildElement("Links"));p.file=file;
         auto params=childFile(dir,"parameters.xml");if(QFile::exists(params))p.params=Project::parse(load(params));
     }else p.open(suffix=="ini"?file:childFile(dir,"project.ini"));
-    if(QFile::exists(dir+"/selection.txt"))selected=QString::fromUtf8(load(dir+"/selection.txt"));
-    auto key=QFileInfo(dir).fileName();
-    auto entry=findCard(key);
-    if(entry.isEmpty())entry={{"name",key},{"seconds",.2},{"kind","user"}};
     attach(p,entry,selected);
 }
 void NeuronLabWorkspace::setReference(QString file){

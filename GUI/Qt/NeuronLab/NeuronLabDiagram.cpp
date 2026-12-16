@@ -270,7 +270,14 @@ void NeuronLabDiagram::scheduleView(){
         if(!awaitingFit || !canvas->isVisible())return;
         auto v=cameras[level].toArray();
         if(v.size()==3)canvas->restore(qBound(.01,v[0].toDouble(),5.),QPointF(v[1].toDouble(),v[2].toDouble()));
-        else canvas->fit();
+        else {
+            canvas->fit();
+            // The usual readable zoom floor may crop both outer rows in
+            // the shorter area above a plot. Start with a complete overview.
+            if(level.isEmpty() && withPlot->isChecked() && parentWidget()!=floating &&
+               !canvas->mapToScene(canvas->viewport()->rect()).boundingRect().contains(canvas->extent()))
+                canvas->fit(true);
+        }
         awaitingFit=false;
     });
 }

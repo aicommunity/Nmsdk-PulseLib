@@ -76,8 +76,7 @@ void NeuronLabWorkspace::setupWork(){
     connect(article.text,&QTextBrowser::anchorClicked,this,[this](QUrl url){
         if(url.scheme()=="lab")guard([&]{
             auto key=url.path();auto e=findCard(key);if(e.isEmpty())return;
-            auto id=article.lesson->currentData();Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+e["path"].toString());
-            attach(p,e);article.lesson->setCurrentIndex(article.lesson->findData(id));view->setCurrentIndex(4);explain();
+            openCatalogExperiment(e,article.lesson->currentData().toString());
         });
     });
     article.text->setOpenLinks(false);
@@ -165,8 +164,15 @@ void NeuronLabWorkspace::showDiagramPlot(){
     plot->setVisible(graph);
     if(graph){
         if(!charts->restoreState(prefs.value("diagramSplit").toByteArray())||
-           charts->sizes().value(1)<50||charts->sizes().value(2)<60)
-            charts->setSizes({0,390,160});
+           charts->sizes().value(1)<50||charts->sizes().value(2)<60){
+            forms->layout()->activate();
+            const int h=qMax(1,charts->height()-charts->handleWidth());
+            // Aim for three traces on a fresh layout. Keep at least half
+            // of the chart area for the diagram on small screens.
+            const int fh=plot->fontMetrics().height();
+            const int lower=qBound(h*29/100,fh+8+3*plot->laneHeight(),h/2);
+            charts->setSizes({0,h-lower,lower});
+        }
     }
 }
 void NeuronLabWorkspace::layoutView(){
@@ -252,7 +258,7 @@ void NeuronLabWorkspace::showHome(){
         .arg(catalog.data["publications"].toArray().size()).arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
 }
 void NeuronLabWorkspace::setStatus(QString text){status->setText(text.simplified());status->setToolTip(text);}
-void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
+void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int initialView){
     require(!process,"Running");
     if(changed && stack->currentWidget()==work)archive({},trLab("Черновик","Draft"));
     diagram->reset();clearRun();series.family->setChecked(false);series.response->clear();series.plan={};series.folder.clear();series.rows->setRowCount(0);series.chart->update();
@@ -265,6 +271,9 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
         auto t=obj.toObject();
         if(t["models"].toArray().contains(card["name"]))article.lesson->addItem(t["title"].toString(),t["id"].toString());
     }
+    const bool hasLesson=article.lesson->count()>0;
+    article.lesson->setVisible(hasLesson);
+    tabs->setTabText(2,hasLesson?trLab("Статья","Article"):trLab("Описание","Description"));
     auto key=card["name"].toString();
     if(!findCard(key).isEmpty()){
         refPath=assets()+"/References/"+key;reference.open(refPath,true);
@@ -272,7 +281,8 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
     cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
     stack->setCurrentWidget(work);
     activeView=-1;
-    {QSignalBlocker stop(view);view->setCurrentIndex(qBound(0,prefs.value("view",0).toInt(),5));}
+    if(initialView<0)initialView=prefs.value("view",0).toInt();
+    {QSignalBlocker block(view);view->setCurrentIndex(qBound(0,initialView,5));}
     layoutView();if(width()<850)showPanel(false);changed=false;
     setStatus(trLab("Рабочая копия","Working copy")+" · "+QDir::cleanPath(model.file));
 }

@@ -19,6 +19,8 @@ public:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void drawGraph(QPainter&);
+    int laneHeight()const;
+    int laneCapacity()const;
     void drawCells(QPainter&);
     double at(int x);
 };
@@ -156,10 +158,11 @@ public:
     void recent();
     void showHome();
     void openEntry();
+    void openCatalogExperiment(const QJsonObject& entry,QString topicId={});
     void newProject();
     QJsonObject findCard(QString) const;
     void openFile(QString,QString selected={});
-    void attach(Project,QJsonObject,QString selected={});
+    void attach(Project,QJsonObject,QString selected={},int initialView=-1);
     void setReference(QString);
     void explain();
     void setupWork();

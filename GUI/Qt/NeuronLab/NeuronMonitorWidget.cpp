@@ -159,6 +159,18 @@ void NeuronMonitorWidget::wheelEvent(QWheelEvent* e){
     if(!scheme){QWidget::wheelEvent(e);return;}
     offset=qMax(0,offset+(e->angleDelta().y()<0?1:-1));update();e->accept();
 }
+int NeuronMonitorWidget::laneHeight()const{
+    const int fh=fontMetrics().height();
+    auto primary=w.channel();
+    // Discrete pulses need room for the label, two axis values and
+    // an edge marker. Retain the taller lanes for continuous signals.
+    if(primary>=2 && w.cmp.group->currentIndex()==0 && w.current().spikes(primary))
+        return 2*fh+14;
+    return 3*fh+12;
+}
+int NeuronMonitorWidget::laneCapacity()const{
+    return qMax(1,(height()-fontMetrics().height()-6)/laneHeight());
+}
 void NeuronMonitorWidget::drawGraph(QPainter& p){
     auto& t=w.current();int primary=w.channel();
     if(!t.count()||primary<2){
@@ -169,7 +181,7 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
     if(!(to>from))return;
     int x0=margin,dx=width()-margin-12,fh=fontMetrics().height();
     QVector<int> lanes{primary};
-    int input=t.col(w.cmp.input->currentText()),capacity=qMax(1,(height()-fh-6)/(fh*3+12));
+    int input=t.col(w.cmp.input->currentText()),capacity=laneCapacity();
     auto add=[&](int c){if(c>=2&&!lanes.contains(c)&&lanes.size()<capacity)lanes.append(c);};
     if(w.cmp.group->currentIndex()==0){
         if(t.names[primary].endsWith("Output[0]")){
