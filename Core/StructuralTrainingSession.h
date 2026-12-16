@@ -19,6 +19,16 @@ struct TrainingRequest
     bool train = true;
 };
 
+// Single tick of the native file protocol. A negative answer means no
+// completed presentation. The last answer of an epoch precedes the EOF tick.
+struct HistoricalFrame
+{
+    Sample sample;
+    int epoch = 0, answer = -1;
+    bool trained = false, training = false, active = false;
+    NeuronStructureSnapshot structure; // populated only at event boundaries
+};
+
 struct SessionView
 {
     ModelKind kind = ModelKind::Learner;
@@ -50,6 +60,8 @@ public:
     void present(const SpikePattern& pattern, double threshold, double duration,
                  const std::string& stage, double outputThreshold = 0);
     void tick();
+    void beginHistorical(int protocol, double limit);
+    HistoricalFrame tickHistorical();
     void stop();
     Phase phase() const;
     double elapsed() const;

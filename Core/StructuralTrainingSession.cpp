@@ -370,6 +370,8 @@ struct StructuralTrainingSession::Impl
     bool writeGraph = false;
     bool adjustNext = false;
     bool additional = false;
+    int historical = 0;
+    unsigned long long historyCounter = 0;
     template<class F> void access(F f) const
     {
         auto model = RDK::GetModelLock<UNet>(channel);
@@ -675,6 +677,59 @@ void StructuralTrainingSession::present(const SpikePattern& pattern, double thre
         });
     });
     p->limit = duration;
+}
+
+void StructuralTrainingSession::beginHistorical(int protocol, double limit)
+{
+    check((protocol==1 || protocol==2) && limit>0,"Invalid file protocol");
+    check(modelTick()==0,"Open a fresh working copy before replay");
+    p->access([&](Network& net, UNet&){
+        auto n=dynamic_cast<NNeuronLearner*>(net.subject.Get());
+        check(n && n->ExperimentMode.GetData() && n->ExperimentNum.GetData()==protocol,
+              "Loaded model and native protocol differ");
+        check(n->FileExperimentEpoch()==1 && n->IsNeedToTrain.GetData()==(protocol==2),
+              "Invalid initial training state");
+        p->historyCounter=n->CompletedPresentations();
+        p->state=protocol==2?Phase::Training:Phase::Checking;
+    });
+    // Do not call begin(): it configures a managed presentation and would
+    // replace both the initial neuron and the native input-file sequence.
+    p->historical=protocol;p->now=0;p->limit=limit;
+}
+
+HistoricalFrame StructuralTrainingSession::tickHistorical()
+{
+    check(p->historical && (p->state==Phase::Training || p->state==Phase::Checking),"Inactive file protocol");
+    HistoricalFrame event;
+    auto& frame=event.sample;
+    frame.time=MModel_GetDoubleTime(p->channel);
+    check(MEnv_Calculate(p->channel,nullptr)==RDK_SUCCESS,"Calculation failed");
+    p->now=MModel_GetDoubleTime(p->channel);
+    check(p->now>frame.time,"Model clock stopped");
+    p->access([&](Network& net, UNet&){
+        auto n=dynamic_cast<NNeuronLearner*>(net.subject.Get());
+        check(n && n->NumInputDendrite.GetData()==5,"Unexpected historical neuron");
+        event.epoch=n->FileExperimentEpoch();
+        event.active=n->ExperimentMode.GetData();
+        event.training=n->IsNeedToTrain.GetData();
+        event.trained=n->CompletedPresentations()!=p->historyCounter;
+        p->historyCounter=n->CompletedPresentations();
+        if(!event.training)event.answer=n->FileExperimentAnswer();
+        frame.sum=value(n->SomaNeuronAmplitude);
+        frame.output=value(n->Output);
+        for(int j=1;j<=5;++j){
+            frame.somas.push_back(n->SomaNeuronAmplitude(j,0));
+            frame.dendrites.push_back(n->DendriteNeuronAmplitude(j,0));
+            frame.sources.push_back(value(need<NPulseGeneratorTransit>(net.subject,"Source"+std::to_string(j))->Output));
+        }
+        if(event.answer>=0 || event.trained){
+            event.structure.lengths=n->DendriteLength.GetData();
+            event.structure.synapses=n->NumSynapse.GetData();
+        }
+        p->state=!event.active ? Phase::Complete : p->now>=p->limit ? Phase::Limit :
+                 event.training ? Phase::Training : Phase::Checking;
+    });
+    return event;
 }
 
 void StructuralTrainingSession::tick()

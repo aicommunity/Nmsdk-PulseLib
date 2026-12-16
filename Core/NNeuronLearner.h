@@ -36,6 +36,11 @@ class RDK_LIB_TYPE NNeuronLearner: public UNet
     unsigned long long completedPresentations_ = 0;
 public:
     unsigned long long CompletedPresentations() const { return completedPresentations_; }
+    // Read under the channel lock, immediately after a native file-protocol tick.
+    int FileExperimentEpoch() const { return EpochCur; }
+    int FileExperimentAnswer() const {
+        return !IsFirstFileStep && IsWritten && IsFirstBeat && !Outputs.empty() ? Outputs.front() : -1;
+    }
 
 public:
  /// Режим сборки структуры нейрона
