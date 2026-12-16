@@ -169,7 +169,7 @@ void NeuronLabWorkspace::layoutView(){
         if(!charts->restoreState(prefs.value("diagramSplit").toByteArray())||charts->sizes().value(1)<50||
            (graph&&charts->sizes().value(2)<60))charts->setSizes({0,390,160});
         diagram->setVisible(true);plot->setVisible(graph);
-        diagram->canvas->setFocus();
+        diagram->stack->currentWidget()->setFocus();
         return;
     }
     plot->show();

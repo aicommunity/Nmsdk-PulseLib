@@ -19,6 +19,7 @@ double NeuronMonitorWidget::at(int x){
     return f+(r-f)*qBound(0.,double(x-margin)/qMax(1,width()-margin-12),1.);
 }
 void NeuronMonitorWidget::mousePressEvent(QMouseEvent* e){
+    if(e->button()!=Qt::LeftButton){e->accept();return;}
     if(scheme){
         for(auto& hit:targets)if(hit.first.contains(e->pos())){
             auto item=hit.second;
@@ -36,6 +37,7 @@ void NeuronMonitorWidget::mouseMoveEvent(QMouseEvent* e){
     for(auto& hit:targets)if(hit.first.contains(e->pos())){QToolTip::showText(e->globalPos(),hit.second,this);return;}
 }
 void NeuronMonitorWidget::mouseReleaseEvent(QMouseEvent* e){
+    if(e->button()!=Qt::LeftButton){e->accept();return;}
     auto x=e->pos().x();
     if(anchor>=0&&std::abs(x-anchor)>6){
         auto a=at(qMin(x,anchor)),b=at(qMax(x,anchor));
@@ -43,7 +45,13 @@ void NeuronMonitorWidget::mouseReleaseEvent(QMouseEvent* e){
     }
     anchor=-1;
 }
-void NeuronMonitorWidget::mouseDoubleClickEvent(QMouseEvent*){
+void NeuronMonitorWidget::mouseDoubleClickEvent(QMouseEvent* e){
+    if(e->button()==Qt::RightButton && this==w.diagram->sections){
+        e->accept();
+        w.diagram->goUp();
+        return;
+    }
+    if(e->button()!=Qt::LeftButton)return;
     if(!scheme){
         if(w.view->currentIndex()==5)w.diagram->withPlot->click();
         else w.scheme->setVisible(!w.scheme->isVisible());

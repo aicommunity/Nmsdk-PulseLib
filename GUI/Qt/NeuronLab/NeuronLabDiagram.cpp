@@ -65,7 +65,11 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
         connect(t,&QToolButton::clicked,this,[this,fn]{w.guard(fn);});
         tools->addWidget(t);return t;
     };
-    up=tool("upLevel","↑",trLab("Вверх на один уровень (Alt+↑)","Up one level (Alt+Up)"),[this]{visit(parentOf(level));});
+    up=tool("upLevel",trLab("↑ Вверх","↑ Up"),
+        trLab("На уровень выше · двойной щелчок правой кнопкой или Alt+↑",
+              "Up one level · double right-click or Alt+Up"),[this]{goUp();});
+    up->setAutoRaise(false);
+    up->setEnabled(false);
     path=combo();path->setMinimumContentsLength(1);path->setMinimumWidth(45);tools->addWidget(path,1);
     connect(path,qOverload<int>(&QComboBox::activated),this,[this](int i){visit(path->itemData(i).toString());});
     tool("searchLevel",trLab("Найти","Find"),trLab("Найти компонент (Ctrl+F)","Find component (Ctrl+F)"),[this]{search();});
@@ -98,15 +102,17 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     find->lineEdit()->setPlaceholderText(trLab("Путь компонента","Component path"));
     find->completer()->setFilterMode(Qt::MatchContains);find->completer()->setCaseSensitivity(Qt::CaseInsensitive);
     connect(find,qOverload<int>(&QComboBox::activated),this,[this](int i){
-        if(i>=0){select(find->itemText(i),true);find->hide();canvas->setFocus();}
+        if(i>=0){select(find->itemText(i),true);find->hide();stack->currentWidget()->setFocus();}
     });
     stack=new QStackedWidget;box->addWidget(stack,1);
     canvas=new UModernDiagramDocumentView(this);canvas->setObjectName("labCanvas");
     sections=new NeuronMonitorWidget(w,true);
     stack->addWidget(canvas);stack->addWidget(sections);
-    reading=new QLabel;reading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    reading=new DiagramReadout;reading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     reading->setMinimumHeight(fontMetrics().height()+3);box->addWidget(reading);
     canvas->selected=[this](QString key){select(key);};
+    sections->setFocusPolicy(Qt::StrongFocus);
+    canvas->upRequested=[this]{goUp();};
     canvas->opened=[this](QString key){open(key);};
     canvas->moved=[this](const UDiagramPositions& values){edit(values);};
     canvas->zoomChanged=[this]{scale->setText(QString::number(qRound(canvas->transform().m11()*100))+"%");};
@@ -119,7 +125,7 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
         connect(a,&QShortcut::activated,this,fn);
     };
     shortcut(QKeySequence::Find,[this]{search();});
-    shortcut(QKeySequence("Alt+Up"),[this]{if(!level.isEmpty())visit(parentOf(level));});
+    shortcut(QKeySequence("Alt+Up"),[this]{goUp();});
     shortcut(QKeySequence::Undo,[this]{history(false);});
     shortcut(QKeySequence::Redo,[this]{history(true);});
     auto fitKey=new QShortcut(QKeySequence("F"),canvas);
@@ -127,7 +133,7 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     connect(fitKey,&QShortcut::activated,this,[this]{canvas->fit(true);});
     auto escape=new QShortcut(QKeySequence("Esc"),find);
     escape->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(escape,&QShortcut::activated,this,[this]{find->hide();canvas->setFocus();});
+    connect(escape,&QShortcut::activated,this,[this]{find->hide();stack->currentWidget()->setFocus();});
 }
 void NeuronLabDiagram::search(){
     find->show();find->setFocus();find->lineEdit()->selectAll();
@@ -165,18 +171,28 @@ void NeuronLabDiagram::rebuild(){
     document=snapshot(w.model,actual->isChecked()?assembled:QDomDocument());
     undo.clear();redo.clear();
     find->clear();
-    for(const auto& item:document.components)find->addItem(item.path);
-    while(!level.isEmpty() && (find->findText(level)<0 ||
-            (!hasSections(level)&&find->findText(level+".",Qt::MatchStartsWith)<0)))level=parentOf(level);
+    containers.clear();
+    for(const auto& item:document.components){
+        find->addItem(item.path);
+        containers.insert(parentOf(item.path));
+        if(item.type=="NArticleNeuron" && hasSections(item.path))containers.insert(item.path);
+    }
+    // A saved level may have disappeared after a structural edit or a
+    // switch between the requested and the physically assembled model.
+    while(!level.isEmpty() && !containers.contains(level))level=parentOf(level);
     visit(level,false);
 }
 bool NeuronLabDiagram::hasSections(const QString& key)const{
-    return node(w.model.model,key).attribute("Class")=="NArticleNeuron" && w.model.get(key+".Mode")!="2";
+    return node(w.model.model,key).attribute("Class")=="NArticleNeuron" && w.model.get(key+".Mode")!="2"
+        && (w.model.get(key+".Ns").toInt()>0 || w.model.get(key+".Nd").toInt()>0);
 }
 void NeuronLabDiagram::open(QString key){
+    if(!canvas->nodes.contains(key))return;
     select(key);
-    if(hasSections(key)||find->findText(key+".",Qt::MatchStartsWith)>=0)visit(key);
-    else if(parentWidget()!=floating){w.tabs->setCurrentIndex(0);w.tabs->show();}
+    if(containers.contains(key))visit(key);
+}
+void NeuronLabDiagram::goUp(){
+    if(!level.isEmpty())visit(parentOf(level));
 }
 void NeuronLabDiagram::select(QString key,bool reveal){
     if(key.isEmpty()) return;
@@ -197,7 +213,17 @@ void NeuronLabDiagram::select(QString key,bool reveal){
     updateActions();readout();
 }
 void NeuronLabDiagram::visit(QString scope,bool remember){
-    if(remember)rememberView();
+    if(!scope.isEmpty() && !containers.contains(scope))return;
+    if(remember){
+        rememberView();
+        if(!level.isEmpty() && (scope.isEmpty() || level.startsWith(scope+"."))){
+            // Highlight the component we came out of, keeping the graph's
+            // signal and time cursor unchanged.
+            auto previous=level.section('.',0,scope.isEmpty()?0:scope.count('.')+1);
+            w.editor.nodes->setCurrentText(previous);
+            w.selection=previous;
+        }
+    }
     level=scope;
     path->clear();path->addItem(trLab("Модель","Model"),QString());
     QString prefix;
@@ -213,6 +239,7 @@ void NeuronLabDiagram::visit(QString scope,bool remember){
         stack->setCurrentWidget(sections);sections->update();
     }else stack->setCurrentWidget(canvas);
     refresh();
+    if(remember&&isVisible())stack->currentWidget()->setFocus();
     scheduleView();
 }
 void NeuronLabDiagram::refresh(){
@@ -331,7 +358,7 @@ void NeuronLabDiagram::readout(bool force){
     const auto& t=w.current();
     int selectedColumn=w.channel();
     QString missing=trLab("нет записи","unrecorded");
-    QString current;
+    QString current,action;
     for(auto key:canvas->nodes.keys()){
         int c=channels.value(key,-1);
         if(selectedColumn>=2&&parentOf(t.names.value(selectedColumn))==key)c=selectedColumn;
@@ -340,8 +367,10 @@ void NeuronLabDiagram::readout(bool force){
         auto color=!has?QColor("#929aa0"):v==0?QColor("#7fa8cc"):
             QColor::fromHsv(v>0?165:25,130+int(120*qMin(1.,std::abs(v))),205);
         QString text=has?t.names.value(c)+" = "+num(v)+" "+t.unit(c):key+" · "+missing;
-        canvas->mark(key,color,text);
-        if(key==w.selection)current=text;
+        auto hint=containers.contains(key)?trLab("Двойной щелчок левой кнопкой — открыть","Double left-click to open"):
+                                           trLab("Нет вложенных компонентов","No child components");
+        canvas->mark(key,color,text+"\n"+hint);
+        if(key==w.selection){current=text;action="   ·   "+hint;}
     }
     auto source=actual->isChecked()?trLab("Сборка","Assembled"):trLab("Рабочая копия","Working copy");
     if(w.model.file.isEmpty())source=trLab("Запись без схемы","Recording without a diagram");
@@ -349,8 +378,34 @@ void NeuronLabDiagram::readout(bool force){
         current=t.names.value(selectedColumn)+" = "+num(t.val(w.cursor->value(),selectedColumn))+" "+t.unit(selectedColumn);
     }
     QString stamp=t.count()?num(w.timeAt()*1000)+" ms":QString();
-    auto line=source+"  ·  "+stamp+"  "+current+"    "+trLab("Серый — нет записи","Grey — unrecorded");
-    reading->setText(line);reading->setToolTip(line);
+    auto line=source+"  ·  "+stamp+"  "+current+action+"    "+trLab("Серый — нет записи","Grey — unrecorded");
+    reading->display(line,stamp+"  "+current,action);
+}
+
+void DiagramReadout::display(QString full,QString measurement,QString hint){
+    setToolTip(full);
+    value=measurement;
+    action=hint;
+    fitText();
+}
+void DiagramReadout::resizeEvent(QResizeEvent* e){
+    QLabel::resizeEvent(e);
+    fitText();
+}
+void DiagramReadout::fitText(){
+    // A detached window can relayout this label after the diagram has
+    // already received its resize event. Measure the final text as a unit.
+    const auto fm=fontMetrics();
+    const int room=qMax(0,contentsRect().width()-4);
+    QString line=toolTip();
+    if(fm.horizontalAdvance(line)>room)line=value+action;
+    if(fm.horizontalAdvance(line)>room){
+        auto hint=action;
+        if(fm.horizontalAdvance(hint)>room/2)hint.clear();
+        line=fm.elidedText(value,Qt::ElideLeft,room-fm.horizontalAdvance(hint))+hint;
+        if(fm.horizontalAdvance(line)>room)line=fm.elidedText(value,Qt::ElideLeft,room-4);
+    }
+    setText(line);
 }
 QString NeuronLabDiagram::report(){
     if(w.model.file.isEmpty())return {};

@@ -5,6 +5,17 @@
 namespace NMSDK::lab {
 class NeuronLabWorkspace;
 class NeuronMonitorWidget;
+
+class DiagramReadout final : public QLabel {
+public:
+    void display(QString full,QString value,QString action);
+protected:
+    void resizeEvent(QResizeEvent*) override;
+private:
+    QString value,action;
+    void fitText();
+};
+
 void placeNewComponent(Project&,const QString& path,const QString& source);
 class NeuronLabDiagram final : public QWidget {
 public:
@@ -14,7 +25,7 @@ public:
     NeuronMonitorWidget* sections;
     QComboBox *path,*find;
     QToolButton *detach,*withPlot,*up,*scale,*layout;
-    QLabel* reading;
+    DiagramReadout* reading;
     QStackedWidget* stack;
     QDialog* floating;
     QAction *pin,*undoMove,*redoMove,*actual;
@@ -31,6 +42,7 @@ public:
     void rebuild();
     void select(QString key,bool reveal=false);
     void open(QString key);
+    void goUp();
     void visit(QString scope,bool remember=true);
     void readout(bool force=false);
     void bind();
@@ -48,6 +60,7 @@ public:
     QString report();
 private:
     UDiagramDocument document;
+    QSet<QString> containers;
     void refresh();
     void search();
     void updateActions();
