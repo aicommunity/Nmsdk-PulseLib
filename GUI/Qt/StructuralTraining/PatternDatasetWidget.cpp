@@ -218,7 +218,7 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     auto* split=new QSplitter(Qt::Vertical);
     split->setChildrenCollapsible(false);
     split->addWidget(table); split->addWidget(scroller(raster));
-    split->setSizes({260,175});
+    split->setSizes({215,220});
     layout->addWidget(split,1);
     status=new QLabel;
     status->setObjectName("datasetStatus");

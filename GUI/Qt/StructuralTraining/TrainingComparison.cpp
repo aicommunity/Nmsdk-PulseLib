@@ -127,6 +127,9 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         if(!table.isEmpty() && !other.isEmpty())out.note+=
             (match?trText(" Совпали структура и ответы общих этапов, всего "," Matching graphs and responses across shared stages "):
                    trText(" Расхождение ответов или структуры. Общих этапов "," Response or structure mismatch. Shared stages "))+QString::number(qMin(table.size(),other.size()));
+        const int partial=study["partial"].toArray().size();
+        if(partial)out.note+=trText(" Этап %1 прерван после %2 из 150 ответов.",
+            " Stage %1 stopped after %2 of 150 responses.").arg(table.size()+1).arg(partial);
         const auto old=study["recorded"].toArray();
         if(!old.isEmpty()){
             ComparisonPlot prior{trText("Контроль · сохранение реакций","Control · retention"),{"№ 51","№ 61"},{{},{}}};
@@ -192,6 +195,10 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         actual["training_mV"]=du.series[0].last();
     }
     int right=0,wrong=0,silent=0,multiple=0;
+    auto panel=study["panel"].toArray();
+    int position=0,mismatches=0;
+    bool samePanel=!panel.isEmpty();
+    QVector<const PatternResponse*> evaluation;
     for(const auto& response:r.responses){
         if(response.stage=="neutral" && !response.trace.empty() && qs(response.pattern.id)==study["target"].toString()){
             QVector<double> maxima(5,-1.e100),times(5);
@@ -214,8 +221,21 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         }
         if(!response.outputs.empty() && (response.stage=="control" || response.stage=="check"))
             actual["spikes"]=int(response.outputs.front().rises.size());
-        if(response.stage!="test" && response.stage!="check")continue;
+        if(response.stage=="panel"){
+            if(position==0 || qs(response.pattern.id)==panel.at(0).toObject()["id"].toString()){
+                position=0;evaluation.clear();samePanel=!panel.isEmpty();
+            }
+            auto entry=panel.at(position++).toObject();
+            samePanel&=qs(response.pattern.id)==entry["id"].toString() && qs(response.pattern.label)==entry["label"].toString();
+            evaluation.append(&response);
+        }else if(!position && (response.stage=="test" || response.stage=="check"))
+            evaluation.append(&response);
+    }
+    samePanel&=position==panel.size();
+    for(auto* sample:evaluation){
+        const auto& response=*sample;
         const auto decision=response.decision(Rule::Native);
+        if(samePanel && array(decision)!=panel.at(right+wrong+silent+multiple).toObject()["native"].toArray())++mismatches;
         bool positive=response.pattern.role==Role::Target;
         if(r.labels.size()>1){
             if(decision.empty())++silent;
@@ -252,12 +272,14 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         bool alignment=comparable;
         // Final learning peaks and a separate, frozen high-threshold probe
         // have different observation windows. Never subtract those numbers.
-        if(key=="spikes"||key=="n"||key=="correct"||key=="wrong"||key=="silent"||key=="multiple")alignment=false;
+        if(key=="spikes"||(!samePanel && (key=="n"||key=="correct"||key=="wrong"||key=="silent"||key=="multiple")))alignment=false;
         out.rows.append({labels[key].toString(key),display(published[key]),display(archive[key]),
                          display(control[key]),display(actual[key]),alignment?delta(actual[key],control[key]):QString{}});
     }
-    if(control.contains("n"))out.note+=trText(" Ответы зависят от состава проверочной панели."," Response counts depend on the evaluation panel.");
-    if(study.contains("neutral")){
+    if(samePanel)out.note+=trText(" Отличий в сработавших классах на архивной выборке — %1 из %2.",
+        " Different firing classes on the archived panel — %1 of %2.").arg(mismatches).arg(position);
+    else if(control.contains("n"))out.note+=trText(" Ответы зависят от состава проверочной панели."," Response counts depend on the evaluation panel.");
+    if(study.value("neutral").toObject().value("unit").toDouble()>0){
         auto value=study["neutral"].toObject()["unit"].toDouble()*1000;
         out.note+=trText(" Контроль 666,5 мс при пороге 100. Эталон одной секции %1 мВ.",
                          " 666.5 ms control at threshold 100. One-segment reference %1 mV.").arg(num(value));

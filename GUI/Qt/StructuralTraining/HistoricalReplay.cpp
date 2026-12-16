@@ -57,6 +57,32 @@ void StructuralTrainingWorkspace::setupComparison(){
     nextAnswer=command(trText("Один ответ","One response"),"stepAnswer",[this]{startHistorical(3);});
     consoleButton=command(trText("Контроль в консоли","Run console"),"consoleStudy",[this]{startConsole();});
     reopen=command(trText("Сначала","Reopen"),"freshStudy",[this]{emit relatedExperiment(study["name"].toString());});
+    auto panel=command(trText("Контрольная выборка","Reference panel"),"referencePanel",[this]{
+        ensureIdleChannel();
+        require(!busy() && !view.training && liveRun>=0,"Train the network first");
+        const auto& saved=runs.at(liveRun);
+        auto conditionsNow=conditions(params->request(),patterns->data(),protocol->currentIndex(),view);
+        auto changes=deviations(saved.conditions,conditionsNow);
+        require(changes.isEmpty(),trText("После обучения изменены условия. ","Conditions changed after training. ")+changes.join(", "));
+        PatternDataset dataset;
+        for(auto item:saved.study["panel"].toArray()){
+            auto row=item.toObject();
+            SpikePattern pattern;
+            pattern.id=row["id"].toString().toStdString();
+            pattern.label=row["label"].toString().toStdString();
+            pattern.split=Split::Test;
+            for(auto delay:row["pattern"].toArray())pattern.seconds.push_back(delay.toDouble());
+            dataset.rows.push_back(pattern);
+        }
+        require(!dataset.rows.empty(),"Missing reference panel");
+        validatePanel(dataset,saved);
+        snapshot();
+        activateLiveRun();
+        for(auto& pattern:dataset.rows)queue.push_back({{},pattern,"panel",params->threshold()});
+        queue.back().finish=true;schedule();
+    });
+    panel->setToolTip(trText("После обучения проверить все объекты архивной панели без изменения структуры.",
+                              "After training, present the archived panel to the frozen network."));
     row->addStretch();
     tools->addWidget(trialTools);
     sampleTools=new QWidget;auto browse=new QHBoxLayout(sampleTools);browse->setContentsMargins(0,0,0,0);
@@ -79,6 +105,10 @@ void StructuralTrainingWorkspace::setupComparison(){
             };
             add(trText("Виджет ","Interactive "),run.stages);
             add(trText("Консоль ","Console "),run.console);
+            if(i==run.stages.size()){
+                const auto bits=nativeRunning?epochBits:run.study["partial"].toArray();
+                if(bits.at(j).isDouble())values<<trText("Виджет ","Interactive ")+QString::number(bits[j].toInt());
+            }
         }
         label->setText(values.join("   ·   "));label->setToolTip(label->text());
     };
@@ -108,7 +138,10 @@ void StructuralTrainingWorkspace::updateComparison(){
     comparisonPage->display(compareStudy(run));
     bool native=study["action"]=="epochs";
     bool pca=study["action"]=="pca";
-    trialTools->setVisible(native||pca);
+    bool panel=study.contains("panel");
+    trialTools->setVisible(native||pca||panel);
+    trialTools->findChild<QPushButton*>("referencePanel")->setVisible(panel);
+    consoleButton->setVisible(native||pca);
     sampleTools->setVisible(run.study["action"]=="epochs");
     sampleStage->setMaximum(qMax(1,run.study["stages"].toInt()));
     nextStage->setVisible(native);nextAnswer->setVisible(native);
@@ -121,6 +154,8 @@ void StructuralTrainingWorkspace::historicalControls(){
     bool canStep=!consoleProcess && ((available && session->modelTick()==0) || (nativeRunning && paused));
     nextStage->setEnabled(canStep);nextAnswer->setEnabled(canStep);
     consoleButton->setEnabled(available);reopen->setEnabled(available);
+    trialTools->findChild<QPushButton*>("referencePanel")->setEnabled(
+        available && !view.training && liveRun>=0 && liveRun==currentRun);
     if(consoleProcess){
         for(auto b:commands)b->setEnabled(b==stopButton);
         protocol->setEnabled(false);params->setEnabled(false);patterns->setEnabled(false);
@@ -210,7 +245,9 @@ void StructuralTrainingWorkspace::tickHistorical(){
             if(nativeUntil==1 || (nativeUntil==2&&stageDone) || (nativeUntil==3&&event.answer>=0)){
                 if(event.answer>=0){
                     monitor->showTrace(expandTrace(run.checks.last()),r.config.threshold);
+                    sampleStage->setValue(event.epoch);
                     sampleNumber->setValue((run.checks.size()-1)%150+1);
+                    updateAnswer();
                 }
                 paused=true;timer->stop();controls();
                 setStatus("paused",trText("Пауза · этап %1 · ответов %2 · %3 с","Paused · stage %1 · responses %2 · %3 s")

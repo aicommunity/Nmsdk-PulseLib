@@ -561,9 +561,10 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& card)
         tabs->addTab(new experiments::ExperimentArticleWidget,label);
         tabs->addTab(new experiments::ExperimentReferenceWidget,trText("Архив","Archive"));
         leftPanel=tabs;
+        // QTabWidget owns the visibility of compact pages. Forcing show()
+        // here leaves a second page painted over the current one.
         if(index>=0)monitor->tabs->addTab(tabs,trText("Паттерны","Patterns"));
-        else panes->setSizes(sizes);
-        tabs->show();
+        else {panes->setSizes(sizes);tabs->show();}
     }
     studyTabs->setTabText(1,label);
     auto article=static_cast<experiments::ExperimentArticleWidget*>(studyTabs->widget(1));
@@ -812,7 +813,7 @@ void StructuralTrainingWorkspace::training(int row,int group)
     auto request=params->request();
     candidate.reset();
     auto response=[&](const SpikePattern& p,QString stage,bool finish) {
-        auto neutral=study["neutral"].toObject();
+        auto neutral=study.value("neutral").toObject();
         if(stage=="control" && !neutral.isEmpty())
             queue.push_back({{},p,"neutral",neutral["threshold"].toDouble()});
         queue.push_back({{},p,stage,request.config.threshold,finish});
@@ -889,6 +890,11 @@ void StructuralTrainingWorkspace::training(int row,int group)
     monitor->tabs->setCurrentIndex(0);
     schedule();
 }
+void StructuralTrainingWorkspace::validatePanel(const PatternDataset& dataset,const SavedExperiment& run) const
+{
+    validateEvaluation(dataset,view,&run);
+}
+
 void StructuralTrainingWorkspace::verify(bool testSet)
 {
     ensureIdleChannel();
@@ -900,7 +906,7 @@ void StructuralTrainingWorkspace::verify(bool testSet)
     {
         if(testSet?row.split==Split::Test:std::find(selected.begin(),selected.end(),index)!=selected.end())
         {
-            auto neutral=study["neutral"].toObject();
+            auto neutral=study.value("neutral").toObject();
             if(!testSet && !neutral.isEmpty() && study["action"]=="check" && qs(row.id)==study["target"].toString())
                 queue.push_back({{},row,"neutral",neutral["threshold"].toDouble()});
             queue.push_back({{},row,testSet?"test":"check",params->threshold()});
@@ -1061,7 +1067,7 @@ void StructuralTrainingWorkspace::beginJob()
     }
     else
     {
-        const double duration=job.stage=="neutral"?study["neutral"].toObject()["window"].toDouble():params->window();
+        const double duration=job.stage=="neutral"?study["neutral"].toObject()["window"].toDouble():job.stage=="panel"?.6:params->window();
         session->present(job.row,job.threshold,duration,job.stage.toStdString(),job.output>0?job.output:params->outputThreshold());
     }
     started=true;

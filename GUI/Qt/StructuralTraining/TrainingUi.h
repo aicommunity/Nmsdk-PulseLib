@@ -38,6 +38,8 @@ inline QString stageName(const std::string& id)
     if(id=="before") return trText("Первый до обучения второму","First before continuation");
     if(id=="prior") return trText("Первый после","First after continuation");
     if(id=="additional") return trText("Второй после","Second after continuation");
+    if(id=="neutral")return trText("Без разряда","High threshold");
+    if(id=="panel")return trText("Контрольная выборка","Reference panel");
     if(id=="control") return trText("Контроль","Control");
     if(id=="test") return trText("Тест","Test");
     if(id=="check") return trText("Проверка","Check");

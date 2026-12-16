@@ -31,7 +31,8 @@ void TrainingPlot::showRaster(const std::vector<SpikePattern>& patterns, double 
     showLines({},trText("мс","ms"),trText("Вход","Input"));
     rows = patterns;
     step = dt;
-    setMinimumHeight(std::max(155, int(rows.empty()?0:rows.front().seconds.size())*21+57));
+    const int fh=fontMetrics().height();
+    setMinimumHeight(std::max(96, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+18));
     update();
 }
 void TrainingPlot::showStructure(const NeuronStructureSnapshot& graph, const NeuronStructureSnapshot& prior)

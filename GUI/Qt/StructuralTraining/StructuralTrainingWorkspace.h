@@ -125,6 +125,7 @@ private:
     void guard(const std::function<void()>& operation);
     void training(int row=-1,int group=-1);
     void verify(bool testSet=false);
+    void validatePanel(const PatternDataset&,const SavedExperiment&) const;
     void calibrate();
     void estimate();
     void beginJob();
