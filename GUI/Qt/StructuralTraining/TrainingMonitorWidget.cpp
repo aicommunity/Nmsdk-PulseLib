@@ -1,5 +1,6 @@
 #include "TrainingMonitorWidget.h"
 #include <QSplitter>
+#include "UiDensity.h"
 #include <QTabBar>
 #include <QTimer>
 #include <QSignalBlocker>
@@ -123,6 +124,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     b->addWidget(convergence); b->addWidget(progress,1);
     panes->addWidget(bottom);
     panes->setSizes({260,190}); panes->setChildrenCollapsible(false);
+    NMSDK::Gui::UiDensityController::rememberSplitter(panes,"TrainingSignals");
     l->addWidget(panes,1);
     stats=new QLabel;
     stats->setWordWrap(true);
@@ -160,6 +162,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     details->setSelectionBehavior(QAbstractItemView::SelectRows);
     graphPane->addWidget(details);
     graphPane->setSizes({185,188,140});
+    NMSDK::Gui::UiDensityController::rememberSplitter(graphPane,"TrainingStructure");
     l->addWidget(graphPane,1);
     structureSummary=new QLabel; structureSummary->setWordWrap(true);
     l->addWidget(structureSummary);
@@ -194,6 +197,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     replyPane->addWidget(responses);
     confusion=grid("confusion"); replyPane->addWidget(confusion);
     replyPane->setSizes({270,155});
+    NMSDK::Gui::UiDensityController::rememberSplitter(replyPane,"TrainingRecognition");
     l->addWidget(replyPane,1);
     responseSummary=new QLabel;
     responseSummary->setWordWrap(true); l->addWidget(responseSummary);
