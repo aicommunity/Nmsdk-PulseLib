@@ -1,5 +1,6 @@
 #pragma once
 #include "LabModel.h"
+#include "../../../Core/NeuronLabAnalysis.h"
 namespace NMSDK::lab {
 struct Trace {
     QJsonObject meta;
@@ -38,9 +39,11 @@ struct Trace {
         const auto key=names.value(c),cl=meta["components"].toObject().value(key.section('.',0,0)).toString();
         return !key.section('.',0,0).contains("Neuron") && (cl.contains("Generator")||cl=="NPulseSchedule"||cl=="NPulseRestSource"||key.contains("PGenerator"))&&key.endsWith(".Output");
     }
+    bool counter(int c)const{return names.value(c).endsWith(".EventCount");}
     bool spikes(int c) const{
         auto key=names.value(c);
-        return meta.value("units").toObject().value(key)=="pulse"||key.endsWith(".Signal")||key.endsWith(".Output[1]")||key.endsWith("LTZone.Output")||key.endsWith(".EventCount");
+        bool article=meta.value("components").toObject().value(key.section('.',0,-2)).toString()=="NArticleNeuron";
+        return meta.value("units").toObject().value(key)=="pulse"||key.endsWith(".Signal")||(article&&key.endsWith(".Output[1]"))||key.endsWith("LTZone.Output")||key.endsWith(".EventCount");
     }
     QString unit(int c) const{
         auto key=names.value(c);
@@ -76,76 +79,4 @@ struct Trace {
     }
     int firstInput() const{for(int i=2;i<names.size();++i)if(input(i))return i;return -1;}
 };
-struct Measurement {
-    double minimum=NAN,maximum=NAN,peak=NAN,latency=NAN,frequency=NAN,isiRate=NAN,width=NAN,
-        rms=NAN,maxError=NAN,relative=NAN,interval=NAN,attenuation=NAN,phase=NAN;
-    int count=0,missed=0,extra=0,burst=0;
-};
-inline Measurement measure(const Trace& a,int c,double from,double to,const Trace* other=nullptr,
-                           int ref=-1,int stimulus=-1,double tolerance=.00025,double gap=.02){
-    Measurement r;
-    if(c<2||to<=from)return r;
-    auto times=a.events(c,from,to),off=a.events(c,from,to,true);
-    if(stimulus<2)stimulus=a.firstInput();
-    auto input=a.events(stimulus,from,to);
-    r.count=times.size();
-    if(a.names[c].endsWith(".EventCount")){
-        r.count=0;for(int i=0;i<a.count();++i)if(a.val(i,0)>=from && a.val(i,0)<to)r.count+=int(a.val(i,c));
-    }
-    r.frequency=r.count/(to-from);
-    if(times.size()>1){
-        r.interval=(times.last()-times.first())/(times.size()-1);
-        if(r.interval>0)r.isiRate=1./r.interval;
-    }
-    if(!input.empty())for(auto t:times)if(t>=input.first()){
-        r.latency=t-input.first();
-        if(input.size()>1 && input[1]>input[0])r.phase=std::fmod(360*r.latency/(input[1]-input[0]),360.);
-        break;
-    }
-    double width=0;int pairs=0,j=0,burst=0;
-    for(int k=0;k<times.size();++k){
-        burst=k && times[k]-times[k-1]<=gap?burst+1:1;
-        r.burst=qMax(r.burst,burst);
-        while(j<off.size() && off[j]<=times[k])++j;
-        if(j<off.size() && (k+1==times.size()||off[j]<=times[k+1])){width+=off[j++]-times[k];++pairs;}
-    }
-    if(pairs)r.width=width/pairs;
-    const bool compare=other&&ref>=2&&a.unit(c)==other->unit(ref);
-    double sum=0,norm=0,maxErr=0,lo=INFINITY,hi=-INFINITY;int matched=0;
-    const bool binary=a.input(c)||a.spikes(c);
-    int h=0;
-    for(int i=0;i<a.count();++i){
-        double t=a.time(i,c),v=a.val(i,c);
-        if(t<from||t>=to||!std::isfinite(v))continue;
-        if(!std::isfinite(r.maximum)||v>r.maximum){r.maximum=v;r.peak=t;}
-        if(!std::isfinite(r.minimum)||v<r.minimum)r.minimum=v;
-        if(!compare||binary)continue;
-        while(h<other->count() && other->time(h,ref)<t-1e-12)++h;
-        if(h>=other->count())continue;
-        double w=other->val(h,ref),u=other->time(h,ref);
-        if(u>t+1e-12){
-            if(!h)continue;
-            double b=other->time(h-1,ref);
-            if(u<=b)continue;
-            w+=(other->val(h-1,ref)-w)*(u-t)/(u-b);
-        }
-        if(!std::isfinite(w))continue;
-        lo=qMin(lo,w);hi=qMax(hi,w);
-        maxErr=qMax(maxErr,std::abs(v-w));sum+=(v-w)*(v-w);norm+=w*w;++matched;
-    }
-    if(matched){
-        r.rms=std::sqrt(sum/matched);r.maxError=maxErr;
-        if(norm>0)r.relative=std::sqrt(sum/norm);
-        if(hi>lo)r.attenuation=(r.maximum-r.minimum)/(hi-lo);
-    }
-    if(compare&&binary){
-        auto ev=other->events(ref,from,to);int p=0;
-        for(auto t:times){
-            while(p<ev.size()&&ev[p]<t-tolerance){++p;++r.missed;}
-            if(p<ev.size() && ev[p]<=t+tolerance)++p;else ++r.extra;
-        }
-        r.missed+=ev.size()-p;
-    }
-    return r;
-}
 }

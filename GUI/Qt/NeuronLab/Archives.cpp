@@ -46,8 +46,21 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
     bool copy=dir.isEmpty();
     if(copy)dir=home()+"/"+stamp();
     require(QDir().mkpath(dir),dir);auto meta=snapshot();
-    if(copy&&!model.file.isEmpty())model.publish(dir+"/model");
-    if(copy)writeTrace(dir+"/trace",record);
+    const bool portableSeries=dir!=directory&&!series.plan.isEmpty()&&!series.folder.isEmpty()&&view->currentIndex()==3;
+    if(portableSeries){
+        Project base;base.open(series.folder+"/model/project.ini");base.publish(dir+"/model");meta["series"]=series.plan;
+        for(auto row:series.plan["points"].toArray()){
+            auto item=row.toObject();if(!item["done"].toBool())continue;
+            auto leaf=item["folder"].toString(),source=childFile(series.folder,leaf),dest=childFile(dir,leaf);
+            Project point;point.open(source+"/model/project.ini");point.publish(dest+"/model");
+            for(QString file:{"trace.json","trace.bin","experiment.json","assembled.xml","reference.bin","reference.json"}){
+                if(QFile::exists(source+"/"+file))require(QFile::copy(source+"/"+file,dest+"/"+file),file);
+            }
+        }
+    }
+    if(!QFile::exists(dir+"/model/project.ini")&&!model.file.isEmpty())model.publish(dir+"/model");
+    if(!portableSeries&&!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",record);
+    if(!portableSeries&&!directory.isEmpty()&&dir!=directory&&QFile::exists(directory+"/assembled.xml"))save(dir+"/assembled.xml",load(directory+"/assembled.xml"));
     if(!original.file.isEmpty())original.publish(dir+"/base");
     if(reference.count())writeTrace(dir+"/reference",reference);
     meta["state"]=state.isEmpty()?trLab("Сохранено","Saved"):state;
@@ -76,6 +89,8 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         if(meta.contains("series")){
             auto& s=series;s.folder=dir;s.plan=meta["series"].toObject();
             s.x->setCurrentText(s.plan["x"].toString());s.y->setCurrentText(s.plan["y"].toString());s.metric->setCurrentIndex(s.plan["metric"].toInt());
+            s.response->setCurrentText(s.plan["channel"].toString());s.kind->setCurrentIndex(s.plan["kind"].toInt());s.repeats->setValue(s.plan["repeats"].toInt(1));
+            s.xs->setText(s.plan["xs"].toString());s.ys->setText(s.plan["ys"].toString());
             view->setCurrentIndex(3);seriesRows();
         }
         changed=false;metrics();buttons();setStatus(file);return;
@@ -111,23 +126,55 @@ void NeuronLabWorkspace::importData(QString file,bool ref){
         auto lines=textOf(load(file)).split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
         require(lines.size()>1,"No data");
         QRegularExpression sep(lines.first().contains(';')?";":lines.first().contains('\t')?"\\t":lines.first().contains(',')?",":"\\s+");
-        auto header=lines.first().trimmed().split(sep);bool numeric=false;header.first().toDouble(&numeric);
+        auto header=lines.first().trimmed().split(sep);for(auto& part:header)part.remove(QChar(34));bool numeric=false;header.first().toDouble(&numeric);
         if(numeric){for(int k=0;k<header.size();++k)header[k]="c"+QString::number(k+1);}else lines.takeFirst();
-        bool ok=false;
-        auto fields=QInputDialog::getText(this,"CSV / StatisticLog",trLab("Столбцы с 1. Время, множитель в секунды, сигнал, единица, имя","Columns from 1. Time, seconds multiplier, value, unit, name")+"\n"+header.join("   "),
-            QLineEdit::Normal,QString("1 1 %1 a.u. %2").arg(header.size()).arg(header.last()),&ok);
-        if(!ok)return;
-        auto parts=fields.simplified().split(' ');int col=parts.value(0).toInt()-1,c=parts.value(2).toInt()-1;auto scale=parts.value(1).toDouble();
-        require(col>=0&&c>=0&&scale>0&&parts.size()>=5,"Invalid mapping");
-        auto key=parts.mid(4).join("_");
-        QVector<double> time,values;
-        for(auto line:lines){
-            auto tokens=line.trimmed().split(sep);bool a,b;auto t=tokens.value(col).replace(',','.').toDouble(&a)*scale,v=tokens.value(c).replace(',','.').toDouble(&b);
-            require(a&&b&&std::isfinite(t)&&std::isfinite(v)&&(time.isEmpty()||t>time.last()),"Invalid time series");time<<t;values<<v;
+        int tcol=0;double scale=1;
+        QVector<int> columns;QStringList labels;QJsonObject units;
+        if(!numeric&&header.size()>2&&header[0]=="t0"&&header[1]=="t1"){
+            tcol=1;
+            for(int i=2;i<header.size();++i){columns<<i;labels<<header[i];}
+        }else{
+            QDialog map(this);map.setWindowTitle("CSV / StatisticLog");map.resize(510,410);
+            auto form=new QVBoxLayout(&map);
+            form->addWidget(wrap(trLab("Выберите время, единицы и нужные ряды. Для разрядов укажите pulse.","Select time, units and signals. Use pulse for spikes.")));
+            auto timeRow=line(form);auto when=combo(header);auto factor=combo({"s","ms","µs"});
+            timeRow->addWidget(when);timeRow->addWidget(factor);
+            auto table=grid({trLab("Взять","Use"),trLab("Название","Name"),trLab("Единица","Unit")});
+            table->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);
+            for(int i=0;i<header.size();++i){
+                row(table,{QString::number(i+1),header[i],"a.u."});table->item(i,0)->setCheckState(i?Qt::Checked:Qt::Unchecked);
+            }
+            table->setColumnWidth(0,86);table->setColumnWidth(1,234);form->addWidget(table);
+            auto accept=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+            connect(accept,&QDialogButtonBox::accepted,&map,&QDialog::accept);connect(accept,&QDialogButtonBox::rejected,&map,&QDialog::reject);form->addWidget(accept);
+            if(!map.exec())return;
+            tcol=when->currentIndex();scale=std::pow(1.e-3,factor->currentIndex());
+            for(int i=0;i<header.size();++i)if(i!=tcol&&table->item(i,0)->checkState()==Qt::Checked){
+                auto key=table->item(i,1)->text().trimmed();
+                require(!key.isEmpty()&&!labels.contains(key)&&key!="t0"&&key!="t1","Duplicate column");
+                columns<<i;labels<<key;units[key]=table->item(i,2)->text().trimmed();
+            }
         }
-        require(time.size()>=2,"Need ≥ 2 samples");
-        out.init({{"columns",QJsonArray{"t0","t1",key}},{"hz",1./(time[1]-time[0])},{"units",QJsonObject{{key,parts[3]}}},{"file",QFileInfo(file).fileName()}});
-        for(int i=0;i<time.size();++i)out.data<<(i?time[i-1]:time[0]-1./out.hz)<<time[i]<<values[i];
+        require(!columns.isEmpty()&&lines.size()>=2,"Need time and values");
+        auto fields=[&](QString text){
+            auto parts=text.trimmed().split(sep);
+            for(auto& part:parts)part=part.trimmed().remove('"').replace(',','.');
+            return parts;
+        };
+        auto sample=[&](QStringList parts,int c){bool ok=false;double v=parts.value(c).toDouble(&ok);require(ok&&std::isfinite(v),"Invalid numeric field "+QString::number(c+1));return v;};
+        auto first=sample(fields(lines[0]),tcol)*scale,delta=sample(fields(lines[1]),tcol)*scale-first;
+        require(delta>0,"Time must increase");
+        auto names=QStringList{"t0","t1"}+labels;
+        out.init({{"columns",QJsonArray::fromStringList(names)},{"hz",1./delta},{"units",units},{"irregular",true},{"file",QFileInfo(file).fileName()}});
+        double last=first-delta;
+        for(auto raw:lines){
+            auto parts=fields(raw);
+            double instant=sample(parts,tcol)*scale;
+            require(instant>last,"Time must increase");
+            out.data<<(header.value(0)=="t0"&&tcol==1?sample(parts,0):last)<<instant;
+            for(auto c:columns)out.data<<sample(parts,c);
+            last=instant;
+        }
         out.origin="CSV · "+QFileInfo(file).fileName();
     }
     if(ref){reference=out;refPath=file;}else{
@@ -193,8 +240,28 @@ void NeuronLabWorkspace::exportData(QString type){
                 report+="<a href='"+url.toString(QUrl::FullyEncoded)+"'>"+entry["folder"].toString()+"</a> ";
             }
         }
-        report+="<pre>"+QString::fromUtf8(QJsonDocument(snapshot()).toJson()).toHtmlEscaped()+"</pre>";
-        report+="<pre>"+QString::fromUtf8(model.params.toByteArray()).toHtmlEscaped()+"</pre>";
+        report+="<h2>"+trLab("Методика и условия","Method and conditions")+"</h2><p>"+
+            trLab("Вход регистрируется на левой границе такта. Потенциал относится к правой границе. Разряды сопоставлены по времени с допуском 0,25 мс. Линейная интерполяция применяется только к непрерывной опоре. Прохождение проверки сохранённой конфигурации не устанавливает совпадение с экспериментом статьи.",
+                  "Inputs use the left tick edge and potentials the right edge. Spike matching tolerance is 0.25 ms. Only continuous reference signals are linearly interpolated. A configuration replay does not establish agreement with a publication.")+"</p>";
+        auto changes=snapshot()["changes"].toObject();
+        report+="<p>"+t.origin.toHtmlEscaped()+" · "+reference.origin.toHtmlEscaped()+" · "+t.meta.value("build").toString().toHtmlEscaped()+"</p>";
+        report+="<table><tr><th>"+trLab("Элемент","Component")+"</th><th>"+trLab("Условия и параметры","Conditions and parameters")+"</th></tr>";
+        for(auto path:paths(model.model)){
+            auto elem=node(model.model,path);
+            auto settings=elem.firstChildElement("Parameters");
+            QStringList present;
+            for(auto x=settings.firstChildElement();!x.isNull();x=x.nextSiblingElement()){
+                auto key=x.tagName();auto id=path+"."+key;
+                if(key=="Coord"||key.contains("Debug")||key.contains("CalculationDuration")||key=="MemoryMonitor"||x.firstChildElement().isElement())continue;
+                auto val=model.get(id);
+                if(val.size()>240)val=val.left(240)+"…";
+                auto label=key.toHtmlEscaped()+" = "+val.toHtmlEscaped();
+                if(changes.contains(id))label="<b>"+label+" ("+original.get(id).left(80).toHtmlEscaped()+" → "+val.toHtmlEscaped()+")</b>";
+                present<<label;
+            }
+            report+="<tr><td>"+path.toHtmlEscaped()+"<br>"+elem.attribute("Class").toHtmlEscaped()+"</td><td>"+present.join(" · ")+"</td></tr>";
+        }
+        report+="</table>";
         if(type=="PDF"){
             QPdfWriter pdf(target);pdf.setResolution(96);QTextDocument doc;doc.setHtml(report);doc.print(&pdf);
         }else save(target,report.toUtf8());

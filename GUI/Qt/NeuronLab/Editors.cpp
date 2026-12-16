@@ -1,10 +1,52 @@
 #include "NeuronLabWorkspace.h"
+#include "../../../Core/Article2022.h"
 namespace NMSDK::lab {
 namespace {
+// Optional reference parameters are initialized from the actual core defaults.
+void expandArticle(Project& p){
+    const Article2022::Parameters defaults;
+    for(auto path:paths(p.model)){
+        if(node(p.model,path).attribute("Class")!="NArticleNeuron")continue;
+        auto fill=[&](QString key,double v,QString type){
+            auto id=path+"."+key;
+            if(p.get(id).isEmpty())p.set(id,num(v,17),type);
+        };
+        fill("IntegrationMethod",defaults.IntegrationMethod,"int");
+        fill("Substeps",defaults.Substeps,"int");
+        fill("DendriteFeedbackDepth",defaults.DendriteFeedbackDepth,"int");
+        fill("LocateEvents",defaults.LocateEvents,"bool");
+        fill("EnableSpikeGeneration",defaults.EnableSpikeGeneration,"bool");
+        fill("UseInitialPotential",defaults.UseInitialPotential,"bool");
+        fill("UseGeneratorInertia",defaults.UseGeneratorInertia,"bool");
+        fill("ZeroInitialChannels",defaults.ZeroInitialChannels,"bool");
+        fill("UseAveragePotential",defaults.UseAveragePotential,"bool");
+        fill("LocateConductanceCuts",defaults.LocateConductanceCuts,"bool");
+        fill("UsePresynapticInhibition",defaults.UsePresynapticInhibition,"bool");
+        for(auto item:std::initializer_list<std::pair<QString,double>>{
+            {"SynapseResistance",defaults.SynapseResistance},{"SynapseWeight",defaults.SynapseWeight},
+            {"SecretionTC",defaults.SecretionTC},{"DissociationTC",defaults.DissociationTC},
+            {"MembraneResistance",defaults.MembraneResistance},{"MembraneCapacity",defaults.MembraneCapacity},
+            {"FeedbackResistance",defaults.FeedbackResistance},{"FeedbackCoefficient",defaults.FeedbackCoefficient},
+            {"ThresholdOn",defaults.ThresholdOn},{"ThresholdOff",defaults.ThresholdOff},
+            {"InitialPotential",defaults.InitialPotential},{"GeneratorTimeConstant",defaults.GeneratorTimeConstant},
+            {"IaFThreshold",defaults.IaFThreshold},{"IaFTauM",defaults.IaFTauM},{"IaFCm",defaults.IaFCm},
+            {"IaFRestPotential",defaults.IaFRestPotential},{"IaFResetPotential",defaults.IaFResetPotential},
+            {"PulseAmplitude",defaults.PulseAmplitude},{"InhibitionCoeff",defaults.InhibitionCoeff}})
+            fill(item.first,item.second,"double");
+    }
+}
+QString category(QString key){
+    if(key.contains("Method")||key.contains("Substeps")||key.startsWith("Locate")||key=="dx"||key=="dt")return trLab("Метод","Solver");
+    if(key.contains("Initial")||key.contains("RestPotential"))return trLab("Начало","Initial");
+    if(key.contains("Synap")||key.endsWith("TC")||key.contains("Weight")||key.contains("Inhib"))return trLab("Синапсы","Synapses");
+    if(key.contains("Threshold")||key.contains("Pulse")||key.contains("Frequency")||key=="Delay"||key.contains("Generator"))return trLab("Генерация","Spikes");
+    if(key=="Ns"||key=="Nd"||key.contains("Num")||key=="D"||key=="ModelMaxLength")return trLab("Геометрия","Geometry");
+    return trLab("Мембрана","Membrane");
+}
 QString typeOf(const Project& p,QString path){return node(p.model,path).attribute("Class");}
 QString unitOf(QString key){
     if(key.contains("Resistance")||key=="Rm"||key=="Ri")return "Ω";
-    if(key.contains("Capacity")||key=="Cm")return "F";
+    if(key.contains("Capacity")||key=="Cm"||key=="IaFCm")return "F";
     if(key=="D"||key=="dx"||key=="ModelMaxLength")return "m";
     if(key.contains("Frequency"))return "Hz";
     if(key.contains("Delay")||key.endsWith("TC")||key.contains("TimeConstant")||key=="dt"||key=="PulseLength")return "s";
@@ -35,6 +77,7 @@ void validNumber(QString key,QString val,QString type){
     require(ok&&std::isfinite(n)&&(!integer||(n==std::floor(n)&&std::abs(n)<=2147483647)),key+" · "+val);
     if(type=="b"||type=="bool")require(n==0||n==1,key+" ∈ {0, 1}");
     if(key.contains("Resistance")||key.contains("Capacity")||key=="dx"||key=="Ns"||key=="D"||key=="PulseLength"||key=="ModelMaxLength")require(n>0,key+" > 0");
+    if(key=="Nsyn"||key=="Ns"||key=="Substeps")require(n>=1&&n<=65536,key+" ∈ [1,65536]");
     if(key=="Nd"||key=="Nsyn"||key.contains("Delay")||type=="j")require(n>=0,key+" ≥ 0");
 }
 QStringList editable(const Project& p,QString path,bool full){
@@ -90,6 +133,8 @@ void removePart(Project& p,QString path){
     disconnectIf(p.model,[&](Link l){return under(l.a,path)||under(l.b,path);});
 }
 }
+QString cloneInhibitor(Project& p){return clonePart(p,"PGenerator",{},"Inhibitor");}
+void expandArticleProperties(Project& p){expandArticle(p);}
 void NeuronLabWorkspace::setupEditor(){
     auto l=panel(tabs,trLab("Модель","Model"));auto& ed=editor;
     ed.nodes=combo();l->addWidget(ed.nodes);
@@ -141,11 +186,16 @@ void NeuronLabWorkspace::properties(){
     auto& e=editor;QSignalBlocker lock(e.props);e.props->setRowCount(0);auto path=e.nodes->currentText();
     e.hint->setText(typeOf(model,path));
     for(auto key:editable(model,path,e.more->isChecked()||!e.find->text().isEmpty())){
-        if(!(key+" "+description(key)).contains(e.find->text(),Qt::CaseInsensitive))continue;
+        if(typeOf(model,path)=="NArticleNeuron"&&!e.more->isChecked()&&e.find->text().isEmpty()){
+            bool iaf=model.get(path+".Mode")=="2";
+            if(iaf&&!key.startsWith("IaF")&&key!="Mode"&&key!="IntegrationMethod"&&key!="Gain")continue;
+            if(!iaf&&key.startsWith("IaF"))continue;
+        }
+        if(!(category(key)+" "+key+" "+description(key)).contains(e.find->text(),Qt::CaseInsensitive))continue;
         auto id=path+"."+key;auto v=model.get(id);auto base=original.get(id);
         int i=e.props->rowCount();row(e.props,{description(key),v,unitOf(key)});
         auto cell=e.props->item(i,0);cell->setData(Qt::UserRole,id);
-        cell->setToolTip(key+"   ·   "+description(key)+"   ·   "+trLab("Исходное ","Original ")+base);
+        cell->setToolTip(category(key)+" · "+key+"   ·   "+description(key)+"   ·   "+trLab("Исходное ","Original ")+base);
         for(int j:{0,2})e.props->item(i,j)->setFlags(Qt::ItemIsSelectable|Qt::ItemIsEnabled);
         if(base!=v)e.props->item(i,1)->setForeground(QColor("#de8547"));
     }
@@ -170,6 +220,7 @@ void NeuronLabWorkspace::rebuild(QString path){
         }
     }
     series.x->setCurrentText(oldx);series.y->setCurrentText(oldy);
+    if(path.isEmpty())for(auto key:list)if(typeOf(model,key)=="NArticleNeuron"&&model.get(key+".Mode")!="2"){path=key;break;}
     if(path.isEmpty())for(auto key:list)if(typeOf(model,key)=="NArticleNeuron"||key.endsWith("Soma1")){path=key;break;}
     editor.nodes->setCurrentText(path);selection=editor.nodes->currentText();editor.dest->setCurrentText(path);
     stim.source->setCurrentText(generator);properties();readStimulus();scheme->update();

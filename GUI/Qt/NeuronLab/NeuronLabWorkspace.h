@@ -1,6 +1,8 @@
 #pragma once
 #include "LabTrace.h"
 namespace NMSDK::lab {
+void expandArticleProperties(Project&);
+QString cloneInhibitor(Project&);
 class NeuronLabWorkspace;
 class NeuronMonitorWidget:public QWidget {
 public:
@@ -52,7 +54,7 @@ struct StimulusEditor {
     QWidget* line;
 };
 struct ExperimentSeriesWidget {
-    QComboBox *x,*y,*kind,*preset,*metric;
+    QComboBox *x,*y,*kind,*preset,*metric,*response;
     QLineEdit *xs,*ys;
     QSpinBox* repeats;
     QTableWidget* rows;
@@ -60,6 +62,8 @@ struct ExperimentSeriesWidget {
     QString folder;
     int index=-1;
     QWidget* chart;
+    QCheckBox* family;
+    QVector<QVector<QPointF>> curves;
 };
 class NeuronLabWorkspace:public QWidget {
 public:
@@ -162,7 +166,7 @@ inline QComboBox* combo(QStringList values={}){
     return box;
 }
 inline QTableWidget* grid(QStringList labels){
-    auto t=new QTableWidget(0,labels.size());t->setHorizontalHeaderLabels(labels);t->setAlternatingRowColors(true);
+    auto t=new QTableWidget(0,labels.size());t->setHorizontalHeaderLabels(labels);t->setAlternatingRowColors(false);
     t->verticalHeader()->setVisible(false);t->setSelectionBehavior(QAbstractItemView::SelectRows);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);t->horizontalHeader()->setStretchLastSection(true);
     t->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);return t;

@@ -7,6 +7,14 @@ NeuronLabWorkspace::NeuronLabWorkspace(QWidget* parent):QWidget(parent){
     auto h=line(l);status=new QLabel;time=new QLabel;status->setMinimumWidth(60);status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     h->addWidget(status,1);h->addWidget(time);
     setupCatalog();setupWork();
+    auto refreshControls=[this]{
+        for(auto b:findChildren<QPushButton*>()){
+            if(b->maximumWidth()<=44)continue;
+            b->setMinimumWidth(qMax(b->sizeHint().width(),b->fontMetrics().horizontalAdvance(b->text())+28));
+        }
+    };
+    QTimer::singleShot(0,this,refreshControls);
+    connect(qApp,&QApplication::fontChanged,this,[this,refreshControls](const QFont&){QTimer::singleShot(0,this,refreshControls);});
     connect(&replay,&QTimer::timeout,this,[this]{
         int step=qMax(1,int(current().hz/1500.));
         cursor->setValue(cursor->value()+step);if(cursor->value()==cursor->maximum())replay.stop();
@@ -60,6 +68,16 @@ void NeuronLabWorkspace::setupWork(){
         });
     });
     article.text->setOpenLinks(false);
+    auto evidence=line(lesson);
+    button(evidence,"NeuroModeler",[this]{
+        const auto key=card["name"].toString();
+        require(!findCard(key).isEmpty(),"No reference");
+        setReference(assets()+"/References/"+key+".json");
+    });
+    button(evidence,"Simulink",[this]{
+        require(!card["companion"].toObject().isEmpty(),trLab("Нет подтверждённого ряда Simulink","No matched Simulink series"));
+        setReference(assets()+"/References/"+card["name"].toString()+"-sim.json");
+    },"matlab");
     button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();});
     setupSeries();
     auto results=panel(tabs,trLab("Итоги","Results"));
@@ -105,12 +123,15 @@ void NeuronLabWorkspace::setupWork(){
     for(auto box:{cmp.other,cmp.input})connect(box,&QComboBox::currentTextChanged,this,[this]{metrics();});
     for(auto box:{cmp.left,cmp.right})connect(box,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this]{metrics();});
     for(auto box:{cmp.zoom,cmp.overlay,cmp.difference})connect(box,&QCheckBox::toggled,this,[this]{plot->update();});
+    connect(duration,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double stop){
+        if(!process&&stop>0 && series.index<0){cmp.right->setValue(stop);if(cmp.left->value()>=stop)cmp.left->setValue(0);}
+    });
     connect(rate,qOverload<int>(&QSpinBox::valueChanged),this,[this](int hz){if(!model.file.isEmpty()&&model.hz!=hz)guard([&]{change([&](Project& m){m.hz=hz;});});});
     panels->restoreState(prefs.value("panels").toByteArray());charts->restoreState(prefs.value("charts").toByteArray());
 }
 void NeuronLabWorkspace::layoutView(){
     auto index=view->currentIndex();
-    tabs->setVisible(index!=1);scheme->setVisible(index!=2 && index!=3);
+    tabs->setVisible(index!=1 && (width()>=850||index>=2));scheme->setVisible(index!=2 && index!=3);
     if(index!=1)tabs->setCurrentIndex(index==2?4:index==4?2:index==3?3:0);
     if(index==3)panels->setSizes({qMax(340,width()/2),width()/2});
     else if(index!=1 && !panels->restoreState(prefs.value("panels").toByteArray()))panels->setSizes({398,730});
@@ -136,7 +157,8 @@ void NeuronLabWorkspace::setStatus(QString text){status->setText(text.simplified
 void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
     require(!process,"Running");
     if(changed && stack->currentWidget()==work)archive({},trLab("Черновик","Draft"));
-    clearRun();series.plan={};series.folder.clear();series.rows->setRowCount(0);series.chart->update();
+    clearRun();series.family->setChecked(false);series.response->clear();series.plan={};series.folder.clear();series.rows->setRowCount(0);series.chart->update();
+    expandArticleProperties(p);
     original=p.clone();model=p;card=entry;notes->clear();editor.watch->clear();cmp.input->clear();cmp.signal->clear();cmp.zoom->setChecked(false);editor.undo.clear();editor.redo.clear();
     rate->setValue(model.hz);duration->setValue(card["seconds"].toDouble(.2)*1000);
     cmp.left->setValue(0);cmp.right->setValue(duration->value());reference={};refPath.clear();
@@ -151,7 +173,7 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
     }
     cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
     stack->setCurrentWidget(work);view->setCurrentIndex(prefs.value("view",0).toInt());layoutView();if(width()<850)tabs->hide();changed=false;
-    setStatus(trLab("Рабочая копия","Working copy")+" · "+model.file);
+    setStatus(trLab("Рабочая копия","Working copy")+" · "+QDir::cleanPath(model.file));
 }
 void NeuronLabWorkspace::explain(){
     QString html;
@@ -165,11 +187,41 @@ void NeuronLabWorkspace::explain(){
             cmp.left->setValue(limits[0].toDouble());cmp.right->setValue(qMin(duration->value(),limits[1].toDouble()));
         }
     }
+    auto companion=card.value("companion").toObject();
+    findChild<QPushButton*>("matlab")->setEnabled(!companion.isEmpty());
+    if(!companion.isEmpty()){
+        html+="<p>Simulink · "+companion["series"].toString()+" · "+trLab("переменный шаг","variable step")+"</p>";
+        auto ports=companion["ports"].toObject();
+        for(auto k:ports.keys())html+="<small>"+k+" ↔ "+ports[k].toObject()["block"].toString()+" / "+ports[k].toObject()["port"].toString()+"</small><br>";
+    }
+    if(card["reconstruction"].toBool())html+="<p><b>"+trLab("Рабочая реконструкция","Working reconstruction")+"</b></p>";
+    auto paper=card["paper"].toArray();
+    if(!paper.isEmpty()){
+        html+="<h4>"+trLab("Оцифровка · рисунок / модель","Digitized · paper / model")+"</h4>";
+        for(auto item:paper){
+            auto p=item.toObject();html+=p["case"].toString()+" · "+num(p["paper"].toString().toDouble(),6)+" / "+num(p["reference"].toString().toDouble(),6)+" "+p["unit"].toString()+"<br>";
+        }
+    }
+    QSet<QString> sources;
+    for(auto pair:card["pairs"].toArray()){
+        auto entry=pair.toObject();auto source=entry["source"].toString();
+        if(!sources.contains(source)){
+            sources.insert(source);html+="<p><a href='"+source.toHtmlEscaped()+"'>"+entry["publication"].toString()+" · "+entry["title"].toString().toHtmlEscaped()+"</a></p>";
+        }
+        if(!entry["native"].toString().isEmpty())html+=entry["native"].toString()+" ↔ "+entry["reference"].toString()+"<br>";
+    }
+    if(!sources.isEmpty())html+="<p>"+trLab("У составной модели каналы и синапсы обновляются по тактам. У NArticleNeuron своя система уравнений, начальные условия и локализация событий. Для проверки меняйте частоту и метод интегрирования по отдельности.","Composite cells update channels and synapses at ticks. NArticleNeuron has separate equations, initialization and event localization. Vary rate and method independently.")+"</p>";
+    if(article.lesson->currentData().toString()=="109"){
+        auto table=textOf(load(assets()+"/Stationary.csv")).split('\n');
+        html+="<p>Rs/Rm · N · Δ</p>";
+        for(auto line:table.mid(1,8)){auto cols=line.split(',');html+=cols.value(1)+" · "+cols.value(2)+" · "+cols.value(3)+"<br>";}
+    }
     auto path=QFileInfo(model.file).absolutePath()+"/README.md";
     if(QFile::exists(path)){
         QTextDocument doc;doc.setMarkdown(textOf(load(path)));html+="<hr>"+doc.toHtml();
     }
-    article.text->setHtml(html);
+    const auto theme=palette().base().color().lightness()>140?"#126494":"#81d6ed";
+    article.text->setHtml("<style>a { color:"+QString(theme)+"; }</style>"+html);
 }
 void NeuronLabWorkspace::buttons(){
     bool active=process,ready=!model.file.isEmpty(),available=ready&&(!active||paused);
@@ -191,11 +243,17 @@ void NeuronLabWorkspace::launch(QString mode,QString folder){
     if(mode=="input"||mode=="edge")require(!edge.isEmpty(),"Select a channel");
     paused=false;replay.stop();
     if(process){buttons();if(!busy)nextBlock();return;}
+    if(series.index<0&&changed){
+        auto draft=home()+"/Draft-"+stamp();
+        model.publish(draft+"/model");
+        auto info=snapshot();info["state"]=trLab("До запуска","Pre-run");
+        save(draft+"/experiment.json",QJsonDocument(info).toJson());
+    }
     clearRun();directory=folder.isEmpty()?home()+"/"+stamp():folder;
     auto file=model.publish(directory+"/model");
     stage=cmp.signal->currentText();setStatus(trLab("Сборка модели…","Building model…"));
     process=new QProcess(this);auto env=QProcessEnvironment::systemEnvironment();
-    env.insert("NMSDK_LAB_OUTPUT",directory);env.insert("NMSDK_LAB_KEYS",editor.watch->text());process->setProcessEnvironment(env);
+    env.insert("NMSDK_LAB_GRAPH","1");env.insert("NMSDK_LAB_OUTPUT",directory);env.insert("NMSDK_LAB_KEYS",editor.watch->text());process->setProcessEnvironment(env);
     process->setWorkingDirectory(QFileInfo(console()).absolutePath());process->setProcessChannelMode(QProcess::MergedChannels);
     auto worker=process;stderrText.clear();clock.start();busy=true;
     connect(worker,&QProcess::readyReadStandardOutput,this,[this,worker]{
@@ -233,6 +291,15 @@ void NeuronLabWorkspace::lines(){
             auto components=record.meta["components"].toObject();
             for(auto key:paths(model.model))require(components.contains(key),"Missing component · "+key);
             require(record.hz==model.hz,"Clock mismatch");
+            auto actual=Project::parse(load(directory+"/assembled.xml"));
+            auto pairKey=[](Link l){return l.a+"."+l.port+" → "+l.b+"."+l.input;};
+            QSet<QString> observed;
+            for(auto pair:links(actual))observed.insert(pairKey(pair));
+            for(auto pair:links(model.model))require(observed.contains(pairKey(pair)),"Missing physical link · "+pairKey(pair));
+            for(auto key:paths(model.model)){
+                auto requested=node(model.model,key).attribute("Class");
+                require(components[key].toString()==requested,"Actual class differs · "+key+" "+components[key].toString()+" / "+requested);
+            }
         }
         QFile data(directory+"/trace.bin");
         require(data.open(QIODevice::ReadOnly)&&data.seek(8LL*before*record.names.size()),data.fileName());
@@ -262,7 +329,10 @@ void NeuronLabWorkspace::finish(bool ok){
             metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
             setStatus((requestedStop?trLab("Остановлено","Stopped"):trLab("Готово","Complete"))+"   ·   "+directory);
         }else{
-            record={};bindTrace();setStatus(trLab("Ошибка расчёта","Run failed")+" · "+stderrText.right(480));
+            record={};bindTrace();if(!editor.undo.empty()&&series.index<0&&changed){
+                undo(false);stderrText=trLab("Восстановлена предыдущая копия. ","Restored the previous copy. ")+stderrText.right(360);
+            }
+            setStatus(trLab("Ошибка расчёта","Run failed")+" · "+stderrText.right(480));
             save(directory+"/error.log",stderrText.toUtf8());
         }
         if(series.index>=0)pointFinished(ok&&!requestedStop);
@@ -271,6 +341,7 @@ void NeuronLabWorkspace::finish(bool ok){
 void NeuronLabWorkspace::bindTrace(){
     auto& t=current();
     auto old=cmp.signal->currentText(),stimulus=cmp.input->currentText();
+    auto response=series.response->currentText();series.response->clear();series.response->addItem("");series.response->addItems(t.names.mid(2));series.response->setCurrentText(response);
     if(!stage.isEmpty()){old=stage;stage.clear();}
     QSignalBlocker a(cmp.signal),b(cmp.other),c(cmp.input);
     cmp.signal->clear();cmp.other->clear();cmp.input->clear();
@@ -290,7 +361,7 @@ void NeuronLabWorkspace::bindTrace(){
         if(initial<0&&(key.endsWith("Output[0]")||key.endsWith("SumPotential")||key.endsWith("ExcChannel.Output")))initial=cmp.signal->count();
         cmp.signal->addItem(key);
     }
-    if(stimulus.isEmpty()||cmp.input->findText(stimulus)<0)stimulus=t.names.value(t.firstInput());
+    if(stimulus.isEmpty()||cmp.input->findText(stimulus)<0)stimulus=t.col("PGenerator.Output")>=2?"PGenerator.Output":t.names.value(t.firstInput());
     cmp.input->setCurrentText(stimulus);
     cmp.signal->setCurrentIndex(qMax(0,initial));cmp.signal->setCurrentText(old);cmp.other->setCurrentText(cmp.signal->currentText());
     cursor->setRange(0,qMax(0,t.count()-1));cursor->setValue(0);
@@ -327,8 +398,8 @@ void NeuronLabWorkspace::metrics(){
             add(trLab("Пропуски","Missed"),m.missed);add(trLab("Лишние","Extra"),m.extra);
         }
     }
-    add("RMSE",m.rms);add("L2 / L2 ref · %",m.relative*100);add("max |Δ|",m.maxError);add("ΔV / ΔV ref",m.attenuation);
-    if(std::isfinite(m.rms))text+="   ·   RMSE "+num(m.rms,5)+(t.hz!=reference.hz?trLab(" (интерполяция)"," (interpolated)"):"");
+    add("Δt max · ms",m.peakDelay*1000);add("RMSE",m.rms);add("L2 / L2 ref · %",m.relative*100);add("max |Δ|",m.maxError);add("ΔV / ΔV ref",m.attenuation);
+    if(std::isfinite(m.rms))text+="   ·   RMSE "+num(m.rms,5)+(t.hz!=reference.hz||reference.meta.value("irregular").toBool()?trLab(" (интерполяция)"," (interpolated)"):"");
     cmp.summary->setText(text);cmp.summary->setToolTip(text);
 }
 }

@@ -22,6 +22,9 @@ void NeuronMonitorWidget::mousePressEvent(QMouseEvent* e){
     if(scheme){
         for(auto& hit:targets)if(hit.first.contains(e->pos())){
             auto item=hit.second;
+            if(item.contains(".Channels[")){
+                w.cmp.group->setCurrentIndex(0);w.cmp.signal->setCurrentText(item);return;
+            }
             w.editor.nodes->setCurrentText(item);w.selection=item;
             for(int i=0;i<w.cmp.signal->count();++i)if(under(w.cmp.signal->itemText(i),item)){w.cmp.signal->setCurrentIndex(i);break;}
             update();break;
@@ -62,32 +65,47 @@ void NeuronMonitorWidget::drawCells(QPainter& p){
         }
     }
     if(!names.size())return;
+    // Collapse synapses first in the overview. Keep the selected branch inspectable.
+    const auto selected=w.selection;
+    const auto cell=selected.section('.',0,0);
+    int fh=fontMetrics().height();
+    auto collapse=[&](int column){
+        int limit=qMax(2,(height()-fh-10)/(fh+8));
+        QStringList set;
+        for(auto n:names)if(group[n]==column)set<<n;
+        if(set.size()<=limit)return;
+        for(auto n:set)if(n!=selected&&!under(selected,n))names.removeOne(n);
+        if(column==2){
+            for(auto n:set)if(under(n,cell)&&!names.contains(n)&&--limit>0)names<<n;
+        }
+    };
+    collapse(1);collapse(2);collapse(3);
+    if(names.size()>18){
+        QStringList subset;
+        for(auto n:names)if(under(n,cell))subset<<n;
+        for(auto n:names)if(!subset.contains(n)&&subset.size()<12)subset<<n;
+        names=subset;
+    }
+    const QSet<QString> visible(names.begin(),names.end());
     auto parent=[&](QString key){
-        while(!key.isEmpty()&&!group.contains(key))key=key.contains('.')?key.section('.',0,-2):QString{};
+        while(!key.isEmpty()&&!visible.contains(key))key=key.contains('.')?key.section('.',0,-2):QString{};
         return key;
     };
+    QSet<QString> active;
     for(int col=2;col<t.names.size();++col){
         auto key=t.names[col],part=parent(key.section('.',0,-2));
-        if(!part.isEmpty()&&(key==part+".Output"||key==part+".SumPotential"||key==part+".Output[0]"||key==part+".ExcChannel.Output"||key==part+".Signal"))
+        if(part.isEmpty())continue;
+        if((t.spikes(col)||t.input(col))&&t.val(w.cursor->value(),col)>0)active.insert(part);
+        if(key==part+".Output"||key==part+".SumPotential"||key==part+".Output[0]"||key==part+".ExcChannel.Output"||key==part+".Signal")
             if(!channels.contains(part)||key.endsWith("SumPotential")||key.endsWith("Output[0]"))channels[part]=col;
-    }
-    // Draw the selected cell in detail on large networks. Preserve actual XML edges.
-    auto main=w.selection.section('.',0,0);
-    if(names.size()>18){
-        QStringList filtered;
-        for(auto n:names)if(!n.contains('.')||under(n,main))filtered<<n;
-        if(filtered.size()>24){
-            names.clear();
-            for(auto n:filtered)if(under(n,main)||group[n]==0)names<<n;
-            if(names.size()>24){
-                auto start=qMax(0,names.indexOf(w.selection)-10);names=names.mid(start,24);
-            }
-        }else names=filtered;
     }
     QVector<int> sizes(5),rows(5);QMap<QString,QRect> boxes;
     for(auto key:names)++sizes[group[key]];
-    int cols=5-sizes.count(0),fh=fontMetrics().height();
-    int cw=(width()-12)/qMax(cols,1),ymax=height()-fh-9;
+    int cols=5-sizes.count(0);
+    const auto article=node(doc,cell).attribute("Class")=="NArticleNeuron" && w.model.get(cell+".Mode")!="2";
+    const auto parts=article?w.model.get(cell+".Ns").toInt()+w.model.get(cell+".Nd").toInt():0;
+    int preview=parts>0&&height()>120?fh+15:0;
+    int cw=(width()-12)/qMax(cols,1),ymax=height()-fh-9-preview;
     for(auto key:names){
         int g=group[key],column=g;
         for(int i=0;i<g;++i)if(!sizes[i])--column;
@@ -95,6 +113,9 @@ void NeuronMonitorWidget::drawCells(QPainter& p){
         boxes[key]=QRect(12+column*cw,6+rows[g]++*pitch+(pitch-h)/2,cw-16,h);
     }
     auto lines=links(doc);QSet<QString> seen;
+    for(auto a:links(doc))if(node(doc,a.b).attribute("Class").contains("Mux")){
+        for(auto b:links(doc))if(b.a==a.b)lines.append({a.a,a.port,b.b,b.input});
+    }
     for(auto pair:lines){
         auto a=parent(pair.a),b=parent(pair.b);
         if(!boxes.contains(a)||!boxes.contains(b)||a==b||seen.contains(a+"|"+b))continue;
@@ -106,12 +127,17 @@ void NeuronMonitorWidget::drawCells(QPainter& p){
         if(u.x()==v.x())edge.quadTo(u.x()+cw*.58,(u.y()+v.y())*.5,v.x(),v.y());
         else edge.cubicTo((u.x()+v.x())/2,u.y(),(u.x()+v.x())/2,v.y(),v.x(),v.y());
         p.drawPath(edge);
+        QLineF arrow(edge.pointAtPercent(.5),edge.pointAtPercent(.46));
+        if(arrow.length()>0){
+            arrow.setLength(6);arrow.setAngle(arrow.angle()+28);p.drawLine(arrow);
+            arrow.setAngle(arrow.angle()-56);p.drawLine(arrow);
+        }
         if(fire){p.setBrush(QColor("#eb8c48"));p.drawEllipse(edge.pointAtPercent(.5),4,4);}
     }
     for(auto key:names){
         auto r=boxes[key];int col=channels.value(key,-1);
         auto v=t.val(w.cursor->value(),col);
-        auto color=activeColor(v,1.,palette());
+        auto color=active.contains(key)?QColor("#f0a445"):activeColor(v,t.unit(col)=="pulse"?1.:.1,palette());
         bool selected=key==w.selection;
         p.setBrush(color);p.setPen(QPen(selected?QColor("#e0793b"):color.darker(125),selected?2.5:1));
         p.drawRoundedRect(r,6,6);
@@ -123,7 +149,26 @@ void NeuronMonitorWidget::drawCells(QPainter& p){
         targets.append({r,key});
     }
     p.setPen(palette().text().color());
+    if(preview){
+        auto prefix=cell+".Channels[";
+        int drawn=qMin(parts,qMax(1,(width()-24)/20)),n=w.model.get(cell+".Nd").toInt();
+        for(int i=0;i<drawn;++i){
+            int span=(width()-16)/drawn;QRect tile(8+span*i,ymax+7,span-3,preview-6);
+            for(int polarity=0;polarity<2;++polarity){
+                QString port=prefix+QString::number(i+parts*polarity)+"]";int c=t.col(port);
+                auto v=t.val(w.cursor->value(),c);
+                QRect half=tile;half.setHeight(tile.height()/2);half.translate(0,polarity*half.height());
+                p.fillRect(half,activeColor(v,1.,palette()));targets.append({half,port});
+            }
+            if(span>42){
+                auto label=(i<n?"D":"S")+QString::number(i<n?i+1:i-n+1);
+                p.setPen(palette().base().color().lightness()>145?Qt::black:Qt::white);p.drawText(tile,Qt::AlignCenter,label);
+            }
+        }
+        p.setPen(palette().text().color());
+    }
     QString caption=trLab("Серый — нет записи","Grey means unavailable")+"   ·   "+w.selection;
+    if(preview)caption+=trLab(" · Каналы − / +, от конца к соме"," · Channels − / +, tip to soma");
     if(names.size()<group.size())caption+="  ·  "+QString::number(names.size())+"/"+QString::number(group.size());
     p.drawText(QRect(8,height()-fh-3,width()-16,fh),Qt::AlignLeft,caption);
 }
@@ -139,7 +184,13 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
     QVector<int> lanes{primary};
     int input=t.col(w.cmp.input->currentText()),capacity=qMax(1,(height()-fh-6)/(fh*3+12));
     auto add=[&](int c){if(c>=2&&!lanes.contains(c)&&lanes.size()<capacity)lanes.append(c);};
-    if(w.cmp.group->currentIndex()==0){add(input);add(t.col(t.names[primary].section('.',0,-2)+".Signal"));}
+    if(w.cmp.group->currentIndex()==0){
+        if(t.names[primary].endsWith("Output[0]")){
+            for(int i=2;i<t.names.size();++i)if(t.names[i].endsWith("Output[0]")){add(i);if(lanes.size()>1)break;}
+        }else if(t.spikes(primary)){
+            for(int i=2;i<t.names.size();++i)if(t.spikes(i)&&t.names[i].section('.',0,0)!=t.names[primary].section('.',0,0)){add(i);break;}
+        }
+        add(input);add(t.col(t.names[primary].section('.',0,-2)+".Signal"));}
     for(int i=0;i<w.cmp.signal->count();++i){
         auto key=w.cmp.signal->itemText(i);
         if(w.cmp.group->currentIndex()||key.endsWith("Output[0]")||key.endsWith("SumPotential"))add(t.col(key));
