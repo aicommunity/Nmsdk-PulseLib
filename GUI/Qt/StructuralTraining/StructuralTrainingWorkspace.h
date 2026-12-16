@@ -24,6 +24,7 @@ public:
     QString componentGuiId() const override;
     QSize sizeHint() const override { return {1100,655}; }
     const std::vector<SavedExperiment>& results() const { return runs; }
+    void configureStudy(const QJsonObject& card);
     void saveReport(const QString& path);
     void openReport(const QString& path);
     QByteArray suspendForDesign();
@@ -35,6 +36,7 @@ public:
     void savePendingRuns();
     UComponentGuiContext subject() const {return context;}
 signals:
+    void relatedExperiment(QString name);
     void stateChanged(QString state);
     void experimentFinished(QString name);
 private:
@@ -87,6 +89,9 @@ private:
     int rollbackRun=-1;
     void releaseChannel();
     void undoSnapshot();
+    QJsonObject study;
+    QTabWidget* studyTabs=nullptr;
+    QWidget* leftPanel=nullptr;
     PatternDatasetWidget* patterns;
     NeuronParametersWidget* params;
     TrainingMonitorWidget* monitor;

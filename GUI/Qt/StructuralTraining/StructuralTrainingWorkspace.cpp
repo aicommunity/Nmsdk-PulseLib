@@ -201,7 +201,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     panes=new QSplitter;
     panes->setObjectName("trainingPanes");
     patterns=new PatternDatasetWidget;
-    panes->addWidget(patterns);
+    leftPanel=patterns;
+    panes->addWidget(leftPanel);
     monitor=new TrainingMonitorWidget;
     panes->addWidget(monitor);
     panes->setChildrenCollapsible(false);
@@ -397,7 +398,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     };
     monitor->retrain=[this](int row,int group){guard([&]{training(row,group);});};
     connect(datasetButton,&QPushButton::clicked,this,[this]{
-        if(monitor->tabs->indexOf(patterns)>=0)monitor->tabs->setCurrentWidget(patterns);
+        if(monitor->tabs->indexOf(leftPanel)>=0)monitor->tabs->setCurrentWidget(leftPanel);
+        if(studyTabs)studyTabs->setCurrentIndex(0);
         patterns->findChild<QTableWidget*>("patterns")->setFocus();
     });
     monitor->tabs->setCurrentIndex(1);
@@ -455,17 +457,17 @@ void StructuralTrainingWorkspace::arrange()
     protocol->setToolTip(protocol->currentText());
     headline->invalidate();
     bool compact=width()<810;
-    if(compact && monitor->tabs->indexOf(patterns)<0)
+    if(compact && monitor->tabs->indexOf(leftPanel)<0)
     {
         previousTab=monitor->tabs->currentIndex();
-        monitor->tabs->addTab(patterns,trText("Паттерны","Patterns"));
+        monitor->tabs->addTab(leftPanel,trText("Паттерны","Patterns"));
     }
-    if(!compact && monitor->tabs->indexOf(patterns)>=0)
+    if(!compact && monitor->tabs->indexOf(leftPanel)>=0)
     {
-        if(monitor->tabs->currentWidget()==patterns) monitor->tabs->setCurrentIndex(monitor->tabs->isTabVisible(previousTab)?previousTab:1);
-        monitor->tabs->removeTab(monitor->tabs->indexOf(patterns));
-        panes->insertWidget(0,patterns);
-        patterns->show();
+        if(monitor->tabs->currentWidget()==leftPanel) monitor->tabs->setCurrentIndex(monitor->tabs->isTabVisible(previousTab)?previousTab:1);
+        monitor->tabs->removeTab(monitor->tabs->indexOf(leftPanel));
+        panes->insertWidget(0,leftPanel);
+        leftPanel->show();
         panes->setSizes(splitSizes.isEmpty()?QList<int>{335,width()-355}:splitSizes);
     }
     monitor->updateNavigation();
@@ -538,6 +540,73 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
             if(mapping.prototypeIds.size()==view.structures.size()) monitor->showNetwork(view,&mapping);
         }
     });
+}
+void StructuralTrainingWorkspace::configureStudy(const QJsonObject& card)
+{
+    if(card.isEmpty())return;
+    study=card;
+    const auto paper=card["publication"].toObject(),topic=card["topic"].toObject();
+    auto label=paper.isEmpty()?trText("Описание","Description"):trText("Статья","Article");
+    if(!studyTabs){
+        const int index=monitor->tabs->indexOf(patterns);
+        auto sizes=panes->sizes();
+        auto tabs=studyTabs=new QTabWidget;
+        tabs->setObjectName("studyTabs");
+        if(index>=0)monitor->tabs->removeTab(index);
+        else panes->replaceWidget(0,tabs);
+        tabs->addTab(patterns,trText("Паттерны","Patterns"));
+        tabs->addTab(new experiments::ExperimentArticleWidget,label);
+        tabs->addTab(new experiments::ExperimentReferenceWidget,trText("Архив","Archive"));
+        leftPanel=tabs;
+        if(index>=0)monitor->tabs->addTab(tabs,trText("Паттерны","Patterns"));
+        else panes->setSizes(sizes);
+        tabs->show();
+    }
+    studyTabs->setTabText(1,label);
+    auto article=static_cast<experiments::ExperimentArticleWidget*>(studyTabs->widget(1));
+    article->setOpenLinks(false);
+    article->setOpenExternalLinks(false);
+    auto e=[](QJsonValue v){return v.toString().toHtmlEscaped();};
+    auto html="<h3>"+e(card["title"])+"</h3><p>"+e(topic["text"])+"</p><p>"+e(card["variant"])+
+        "</p><h4>"+trText("Возможности исследования","Further exploration")+"</h4><p>"+e(topic["task"])+"</p>";
+    if(!paper.isEmpty()){
+        html+="<h4>"+e(paper["title"])+"</h4><p>"+e(paper["abstract"])+"</p><p>"+e(paper["citation"])+
+              "</p><p><a href='"+e(paper["url"])+"'>"+trText("Источник","Source")+"</a> · "+
+              e(paper["experiments"].toObject()[topic["id"].toString()])+"</p>";
+    }
+    html+="<p><a href='"+e(card["bibliography"])+"'>NeuroModeler.ru</a></p>";
+    if(card["protocol"].toInt()>0)html+="<p><a href='study:epoch-51-61'>Iris 51 → 61</a> · <a href='study:iris-mean'>"+
+        trText("Средний паттерн","Mean pattern")+"</a></p>";
+    const auto readme=project+"/README.md";
+    article->document()->setBaseUrl(QUrl::fromLocalFile(project+"/"));
+    if(QFileInfo::exists(readme)){
+        QTextDocument doc;
+        QString md=QString::fromUtf8(readFile(readme));
+        md.remove(QRegularExpression("<!--.*?-->",QRegularExpression::DotMatchesEverythingOption));
+        doc.setMarkdown(md);
+        html+="<hr>"+doc.toHtml();
+    }
+    article->setHtml(html);
+    article->disconnect(this);
+    connect(article,&QTextBrowser::anchorClicked,this,[this](QUrl url){
+        if(url.scheme()=="study")emit relatedExperiment(url.path());
+        if(url.scheme()=="https" || url.scheme()=="http")QDesktopServices::openUrl(url);
+    });
+    static_cast<experiments::ExperimentReferenceWidget*>(studyTabs->widget(2))->display(card,trText("ru","en")=="ru");
+    auto action=card["action"].toString();
+    if(action=="pair"){
+        protocol->setCurrentIndex(card["managed"].toInt()==2?4:5);
+        patterns->selectRows({0,1});
+    }else{
+        if(!patterns->data().rows.empty())patterns->selectRows({0});
+        if(action=="presetOnly")protocol->setCurrentIndex(2);
+        if(action=="preset" || action=="presetOnly")params->start->setCurrentIndex(int(Initial::Analytical));
+        if(action=="continue" || action=="check")params->start->setCurrentIndex(int(Initial::Existing));
+    }
+    if(action=="check")setStatus("ready",trText("Готовая структура. «Проверить» предъявит паттерн без обучения.",
+                                                "Prepared neuron. Check presents the pattern without training."));
+    title->setToolTip(card["title"].toString());
+    arrange();monitor->updateNavigation();
 }
 void StructuralTrainingWorkspace::refreshFromModel(bool force)
 {
