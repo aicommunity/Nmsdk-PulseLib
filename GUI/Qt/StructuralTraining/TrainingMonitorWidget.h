@@ -9,6 +9,7 @@ class TrainingMonitorWidget : public QWidget
 {
 public:
     explicit TrainingMonitorWidget(QWidget* parent=nullptr);
+    void updateNavigation();
     void showResult(const ExperimentResult& data,const std::vector<Sample>* live=nullptr);
     void showTrace(const std::vector<Sample>& trace,double threshold);
     void showNetwork(const SessionView& view,const ExperimentResult* result=nullptr);
@@ -22,6 +23,8 @@ public:
     TrainingPlot *wave,*progress,*structure;
     QTableWidget *history,*responses,*confusion,*details;
 private:
+    void resizeEvent(QResizeEvent*) override;
+    QComboBox* navigation;
     QComboBox *input,*convergence,*prototype;
     QTreeWidget* tree;
     QCheckBox *overlay,*expanded,*detail;

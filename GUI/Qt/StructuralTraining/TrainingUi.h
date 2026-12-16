@@ -13,6 +13,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPainter>
+#include <QStyleOptionComboBox>
+#include <QMouseEvent>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
@@ -62,11 +65,27 @@ inline QString numbers(const std::vector<int>& values)
     for (auto v : values) list << QString::number(v);
     return list.join("  ");
 }
+// Native double-click delivery must not submit a second step once the
+// engine has already returned to a pause between the two mouse presses.
+class TrainingButton final : public QPushButton
+{
+public:
+    using QPushButton::QPushButton;
+protected:
+    void mouseDoubleClickEvent(QMouseEvent* e) override
+    {
+        if(objectName()=="step"){e->accept();return;}
+        QPushButton::mouseDoubleClickEvent(e);
+    }
+};
 inline QPushButton* button(const char* id, const QString& title, const QString& help = {})
 {
-    auto* b = new QPushButton(title);
+    auto* b = new TrainingButton(title);
     b->setObjectName(id);
-    b->setAccessibleName(help.isEmpty() ? title : help);
+    b->setAccessibleName(title=="+" ? help : title);
+    b->setAccessibleDescription(help);
+    b->setAutoDefault(false);
+    b->setMinimumHeight(qMax(30,b->fontMetrics().height()+12));
     b->setToolTip(help);
     return b;
 }
@@ -75,6 +94,10 @@ inline QTableWidget* grid(const char* id, const QStringList& headers = {})
     auto* t = new QTableWidget(0,headers.size());
     t->setObjectName(id);
     t->setHorizontalHeaderLabels(headers);
+    for(int i=0;i<headers.size();++i){
+        t->setColumnWidth(i,qMax(80,t->horizontalHeader()->fontMetrics().horizontalAdvance(headers[i])+30));
+        t->horizontalHeaderItem(i)->setToolTip(headers[i]);
+    }
     t->setAlternatingRowColors(true);
     t->setShowGrid(false);
     t->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -97,13 +120,39 @@ inline QScrollArea* scroller(QWidget* child)
     area->setWidget(child);
     return area;
 }
+// Some application styles reserve the drop-down rectangle but supply no
+// indicator. Draw the same chevron for all training selectors and DPI values.
+class TrainingChoice final : public QComboBox
+{
+public:
+    explicit TrainingChoice(QWidget* parent=nullptr):QComboBox(parent)
+    {
+        setStyleSheet("QComboBox::down-arrow{image:none;width:0;height:0;}");
+    }
+protected:
+    void paintEvent(QPaintEvent* e) override
+    {
+        QComboBox::paintEvent(e);
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        auto box=style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(palette().color(QPalette::Text),1.6,Qt::SolidLine,Qt::RoundCap));
+        p.translate(box.center());
+        p.drawLine(-4,-1,0,3);
+        p.drawLine(0,3,4,-1);
+    }
+};
 inline QComboBox* choice(const char* id, const QStringList& items)
 {
-    auto* box = new QComboBox;
+    auto* box = new TrainingChoice;
     box->setObjectName(id);
     box->addItems(items);
     box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     box->setMinimumContentsLength(4);
+    box->setToolTip(box->currentText());
+    QObject::connect(box,&QComboBox::currentTextChanged,box,&QWidget::setToolTip);
     return box;
 }
 inline void alert(QWidget* parent, const std::exception& e)
