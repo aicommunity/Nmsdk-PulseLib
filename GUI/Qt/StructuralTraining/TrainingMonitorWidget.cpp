@@ -1,5 +1,6 @@
 #include "TrainingMonitorWidget.h"
 #include <QSplitter>
+#include <QTabBar>
 #include <QTimer>
 #include <QSignalBlocker>
 #include <algorithm>
@@ -10,6 +11,22 @@ namespace NMSDK::structural::ui
 {
 namespace
 {
+class TrainingTabBar final : public QTabBar
+{
+protected:
+    QSize tabSizeHint(int index) const override
+    {
+        auto hint=QTabBar::tabSizeHint(index);
+        // Keep glyph bearings clear of the selected tab's style margins.
+        hint.rwidth()+=qMax(10,fontMetrics().horizontalAdvance("M"));
+        return hint;
+    }
+};
+class TrainingTabs final : public QTabWidget
+{
+public:
+    TrainingTabs(){setTabBar(new TrainingTabBar);}
+};
 QVBoxLayout* page(QTabWidget* t,const QString& title)
 {
     auto* w=new QWidget;
@@ -24,6 +41,25 @@ QStringList ids(const std::vector<std::string>& labels)
     for(const auto& l:labels) names<<qs(l);
     return names;
 }
+}
+void TrainingMonitorWidget::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    updateNavigation();
+}
+void TrainingMonitorWidget::updateNavigation()
+{
+    auto* bar=tabs->tabBar();
+    const bool narrow=width()<bar->sizeHint().width()+16;
+    bar->setVisible(!narrow);
+    navigation->setVisible(narrow);
+    if(!narrow)return;
+    QSignalBlocker guard(navigation);
+    navigation->clear();
+    for(int i=0;i<tabs->count();++i)
+        if(tabs->isTabVisible(i) && tabs->isTabEnabled(i))navigation->addItem(tabs->tabText(i),i);
+    navigation->setCurrentIndex(navigation->findData(tabs->currentIndex()));
+    navigation->setToolTip(navigation->currentText());
 }
 TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
 {
@@ -41,12 +77,19 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     };
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
-    tabs=new QTabWidget;
+    tabs=new TrainingTabs;
     tabs->setObjectName("trainingTabs");
     tabs->setUsesScrollButtons(true);
+    navigation=choice("trainingSection",{});
+    navigation->setAccessibleName(trText("Раздел результатов","Results section"));
+    layout->addWidget(navigation);
     layout->addWidget(tabs);
+    connect(navigation,QOverload<int>::of(&QComboBox::activated),this,[this](int i){
+        tabs->setCurrentIndex(navigation->itemData(i).toInt());
+    });
+    connect(tabs,&QTabWidget::currentChanged,this,[this]{updateNavigation();});
     auto* l=page(tabs,trText("Сигналы","Signals"));
-    auto* top=new QHBoxLayout;
+    auto* top=new QGridLayout;
     signalsBox=choice("signalKind",{trText("Сомы и сумма","Somas and sum"),trText("Импульсы на входах","Input pulses"),
         trText("Дендриты","Dendrites"),trText("Сомы","Somas"),trText("Потенциал НПЗ и порог","LTZ potential and threshold"),
         trText("Выход нейрона","Neuron output"),trText("Классы • растр","Class raster"),
@@ -60,8 +103,9 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     detail->setToolTip(trText("Увеличить положительные пики. Сними флажок для полного диапазона.",
                              "Focus on positive peaks. Uncheck for the full range."));
     connect(detail,&QCheckBox::toggled,this,[this]{draw();});
-    top->addWidget(detail);
-    top->addWidget(signalsBox,3); top->addWidget(input,2); top->addWidget(overlay);
+    top->addWidget(signalsBox,0,0);top->addWidget(detail,0,1);
+    top->addWidget(input,1,0);top->addWidget(overlay,1,1);
+    top->setColumnStretch(0,1);
     prototype=choice("tracePrototype",{});
     prototype->hide();
     l->addLayout(top);
@@ -100,6 +144,8 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     tree=new QTreeWidget;
     tree->setObjectName("prototypeTree");
     tree->setHeaderLabels({trText("Класс и прототип","Class and prototype"),trText("Сегменты","Segments"),trText("Синапсы","Synapses")});
+    tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    tree->header()->setStretchLastSection(false);
     tree->setMinimumHeight(72);
     tree->setAlternatingRowColors(true);
     stack->addWidget(tree);

@@ -9,6 +9,8 @@
 #include <QPointer>
 #include <QHash>
 #include <QScreen>
+#include <QShortcut>
+#include <QStyleOptionButton>
 #include <QToolBar>
 #include <QUrl>
 #include <algorithm>
@@ -123,7 +125,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(8,7,8,7);
     layout->setSpacing(6);
-    headline=new QHBoxLayout;
+    headline=new QGridLayout;
+    headline->setSpacing(4);
     title=new QLabel;
     title->setObjectName("experimentTitle");
     title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
@@ -133,24 +136,28 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         trText("Сравнить три режима","Compare three modes"),
         trText("Второй паттерн • 1 + 4","Second pattern • 1 + 4"),
         trText("Инкрементное обучение","Incremental training")});
-    protocol->setMaximumWidth(360);
-    headline->addWidget(title,2); headline->addWidget(protocol,1);
-    reserve=new QSpacerItem(0,29,QSizePolicy::Fixed,QSizePolicy::Fixed);
-    headline->addItem(reserve);
+    headline->addWidget(title,0,0);
+    headline->addWidget(protocol,0,1);
+    headline->setColumnStretch(0,1);
     layout->addLayout(headline);
 
-    actions=new QHBoxLayout;
-    actions->setSpacing(4);
+    actions=new QWidget;
+    actions->setObjectName("trainingCommands");
+    actions->setFocusPolicy(Qt::ClickFocus);
+    actions->setAccessibleName(trText("Управление обучением","Training controls"));
+    layout->addWidget(actions);
     auto tool=[this](const char* id, const QString& text, const QString& help={}) {
         auto* b=button(id,text,help);
-        b->setStyleSheet("min-width:0px;padding:4px 8px");
-        actions->addWidget(b);
+        b->setAutoRepeat(false);
+        b->setParent(actions);
+        b->setStyleSheet("QPushButton{min-width:0;padding:4px 8px;border-radius:5px;}"
+                        "QPushButton:focus{border:1px solid #3184d3;}"
+                        "QPushButton#train:enabled{color:white;background:#087d79;}"
+                        "QPushButton#train:hover:enabled{background:#096763;}");
+        commands.append(b);
         return b;
     };
-    datasetButton=tool("datasetTab",trText("Данные","Data"));
     train=tool("train",trText("Обучить","Train"));
-    train->setStyleSheet("QPushButton:enabled{color:white;background:#087d79;padding:5px 13px;border-radius:4px;}"
-                         "QPushButton:hover{background:#096763;}");
     pause=tool("pause",trText("Пауза","Pause"));
     step=tool("step",trText("Итерация","Step"),trText("До следующей границы итерации","Advance one training iteration"));
     stopButton=tool("stop",trText("Стоп","Stop"));
@@ -159,29 +166,36 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     repeat=tool("repeat",trText("Повторить","Repeat"));
     restore=tool("undoRebuild",trText("Вернуть","Restore"),trText("Вернуть снимок перед последней операцией","Restore the previous snapshot"));
     report=tool("report",trText("Отчёт","Report"));
+    datasetButton=tool("datasetTab",trText("Паттерны","Patterns"),trText("Перейти к таблице паттернов","Focus the pattern table"));
     more=tool("more",trText("Ещё","More"));
+    more->setToolTip(trText("Сброс, чтение модели и открытие опыта","Reset, read model or open experiment"));
     auto* menu=new QMenu(more);more->setMenu(menu);
-    secondary={pause,step,stopButton,checkButton,repeat,restore,report};
-    for(auto* b:secondary)
-    {
-        auto* proxy=menu->addAction(b->text(),b,&QPushButton::click);
-        overflow.append(proxy);
+    QWidget* previous=protocol;
+    for(auto* b:commands){
+        QWidget::setTabOrder(previous,b);
+        previous=b;
     }
-    connect(menu,&QMenu::aboutToShow,this,[this]{
-        for(int i=0;i<secondary.size();++i)
-        {
-            auto* b=secondary[i];
-            overflow[i]->setText(b->text());
-            overflow[i]->setVisible(!b->isVisible());
-            overflow[i]->setEnabled(b->isEnabled());
-        }
-    });
-    menu->addSeparator();
+    auto shortcut=[this](QPushButton* b,QString key,QString help){
+        auto* active=new QShortcut(QKeySequence(key),this);
+        active->setContext(Qt::WidgetWithChildrenShortcut);
+        active->setAutoRepeat(false);
+        connect(active,&QShortcut::activated,b,&QPushButton::click);
+        b->setAccessibleDescription(help+" ("+key+")");
+        b->setToolTip(b->accessibleDescription());
+    };
+    shortcut(train,"Ctrl+Return",trText("Начать обучение","Start training"));
+    shortcut(step,"F10",step->toolTip());
+    shortcut(pause,"F8",trText("Приостановить или продолжить","Pause or resume"));
+    shortcut(stopButton,"Shift+F8",trText("Остановить текущий опыт","Stop the current run"));
+    shortcut(checkButton,"Ctrl+Shift+Return",checkButton->toolTip());
+    shortcut(repeat,"Ctrl+Shift+R",trText("Повторить последний запуск с теми же данными","Repeat last run with the same data"));
+    shortcut(restore,"Ctrl+Shift+Z",restore->toolTip());
+    shortcut(report,"Ctrl+Alt+R",trText("Сохранить опыт и открыть отчёт","Save experiment and open report"));
+    for(auto* b:commands)b->setProperty("help",b->toolTip());
     auto* reset=menu->addAction(trText("Сбросить модель","Reset model"));
     auto* read=menu->addAction(trText("Обновить из модели","Read from model"));
     auto* open=menu->addAction(trText("Открыть опыт…","Open experiment…"));
-    actions->addStretch();
-    layout->addLayout(actions);
+
 
     panes=new QSplitter;
     panes->setObjectName("trainingPanes");
@@ -192,7 +206,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     panes->setChildrenCollapsible(false);
     panes->setStretchFactor(0,0); panes->setStretchFactor(1,1);
     panes->setSizes({335,715});
-    layout->addWidget(panes,1);
+    auto* body=scroller(panes);
+    body->setObjectName("trainingBody");
+    body->setMinimumHeight(72);
+    layout->addWidget(body,1);
+    connect(panes,&QSplitter::splitterMoved,this,[this]{splitSizes=panes->sizes();});
     params=new NeuronParametersWidget;
     params->stepChanged=[this](double step){patterns->setStep(step);};
     monitor->tabs->addTab(scroller(params),trText("Параметры","Parameters"));
@@ -204,6 +222,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     fpr->setObjectName("maxFpr");
     fpr->setRange(0,100); fpr->setSuffix("%"); fpr->setValue(5);
     auto* form=new QFormLayout;
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->addRow(trText("Критерий","Criterion"),criterion);
     form->addRow(trText("Ложные срабатывания ≤","False positives ≤"),fpr);
     sweepAxis=choice("sweepAxis",{trText("Порог прототипов","Prototype threshold"),trText("Порог ИЛИ","OR threshold")});
@@ -216,6 +235,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto* row=new QHBoxLayout(options);
     row->setContentsMargins(0,0,0,0);
     row->addWidget(sweepAxis);row->addWidget(new QLabel("×"));row->addWidget(sweepFactors);
+    criterion->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     t->addLayout(form);t->addWidget(options);
     auto* choose=button("calibrate",trText("Подобрать и перепроверить порог","Find and verify threshold"));
     apply=button("applyThreshold",trText("Применить","Apply"));
@@ -246,7 +266,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     rl->addWidget(fullTraces);
     auto* recover=button("restoreRun",trText("Загрузить выбранную структуру","Load selected structure"));
     rl->addWidget(recover);
-    monitor->tabs->addTab(results,trText("Опыты","Experiments"));
+    monitor->tabs->addTab(scroller(results),trText("Опыты","Experiments"));
     auto* topology=new QWidget;
     auto* mapLayout=new QVBoxLayout(topology);
     auto* legend=new QLabel(trText("Нажми на прототип, чтобы открыть его структуру. Выбери выход, чтобы увидеть его тормозные связи. Цветом отмечен последний ответ.",
@@ -259,6 +279,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto* footer=new QHBoxLayout;
     statusLabel=new QLabel;statusLabel->setObjectName("trainingStatus");
     statusLabel->setWordWrap(true);
+    statusLabel->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     progress=new QProgressBar;progress->setRange(0,1000);progress->setTextVisible(false);
     progress->setFixedSize(95,6);
     footer->addWidget(statusLabel,1);footer->addWidget(progress);
@@ -284,12 +305,17 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         setStatus(paused?"paused":"running",paused?trText("Пауза","Paused"):trText("Расчёт","Running"));
         controls();
     });
-    connect(step,&QPushButton::clicked,this,[this]{guard([this]{
-        if(queue.empty()) training();
-        if(queue.empty()) return;
-        stepFrom=started?int(session->result().history.size()):0;
-        stepping=true; paused=false;setStatus("running",trText("Расчёт","Running"));timer->start();controls();
-    });});
+    connect(step,&QPushButton::clicked,this,[this]{
+        if(stepping || (!queue.empty() && !paused))return;
+        returnStepFocus=step->hasFocus();
+        if(returnStepFocus)actions->setFocus(Qt::OtherFocusReason);
+        guard([this]{
+            if(queue.empty()) training();
+            if(queue.empty()) return;
+            stepFrom=started?int(session->result().history.size()):0;
+            stepping=true; paused=false;setStatus("running",trText("Расчёт","Running"));timer->start();controls();
+        });
+    });
     connect(stopButton,&QPushButton::clicked,this,&StructuralTrainingWorkspace::cancel);
     connect(checkButton,&QPushButton::clicked,this,[this]{guard([this]{verify();});});
     connect(test,&QPushButton::clicked,this,[this]{guard([this]{verify(true);});});
@@ -367,7 +393,10 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         monitor->networkMap->showResponse(row);
     };
     monitor->retrain=[this](int row,int group){guard([&]{training(row,group);});};
-    connect(datasetButton,&QPushButton::clicked,this,[this]{monitor->tabs->setCurrentWidget(patterns);});
+    connect(datasetButton,&QPushButton::clicked,this,[this]{
+        if(monitor->tabs->indexOf(patterns)>=0)monitor->tabs->setCurrentWidget(patterns);
+        patterns->findChild<QTableWidget*>("patterns")->setFocus();
+    });
     monitor->tabs->setCurrentIndex(1);
     controls();
 }
@@ -385,7 +414,8 @@ bool StructuralTrainingWorkspace::event(QEvent* e)
                 host->move(bounds.center()-host->rect().center());
             }
         });
-    if(e->type()==QEvent::DynamicPropertyChange && property("componentGuiQuickActionsHost").toBool())
+    if(e->type()==QEvent::StyleChange || e->type()==QEvent::FontChange || e->type()==QEvent::ScreenChangeInternal ||
+       e->type()==QEvent::Show || (e->type()==QEvent::DynamicPropertyChange && property("componentGuiQuickActionsHost").toBool()))
         QTimer::singleShot(0,this,[this]{arrange();});
     return UVisualControllerWidget::event(e);
 }
@@ -397,39 +427,84 @@ void StructuralTrainingWorkspace::resizeEvent(QResizeEvent* event)
 void StructuralTrainingWorkspace::arrange()
 {
     auto* host=findChild<QWidget*>("ComponentGuiQuickActionsPanel");
-    int reserved=host ? std::max(host->width(),host->sizeHint().width())+14 : 0;
-    if(host && width()-reserved<155)
-    {
-        headline->setContentsMargins(0,host->height()+5,0,0);
-        reserved=0;
+    const int reserved=host ? qMax(host->width(),host->sizeHint().width())+14 : 0;
+    const int top=host && width()-reserved<128 ? qMax(host->height(),host->sizeHint().height())+6 : 0;
+    const int right=top?0:reserved;
+    int selector=0;
+    for(int i=0;i<protocol->count();++i)
+        selector=qMax(selector,protocol->fontMetrics().horizontalAdvance(protocol->itemText(i))+54);
+    const int available=width()-16;
+    const bool stacked=available-right<selector+125;
+    if(stacked!=stackedHeader){
+        headline->removeWidget(protocol);
+        headline->addWidget(protocol,stacked?1:0,stacked?0:1,1,stacked?2:1);
+        stackedHeader=stacked;
     }
-    else headline->setContentsMargins(0,0,0,0);
-    reserve->changeSize(reserved,host?host->sizeHint().height()+2:29,QSizePolicy::Fixed,QSizePolicy::Fixed);
-    title->setVisible(width()-reserved>475);
+    headline->setContentsMargins(0,top,stacked?0:right,0);
+    protocol->setFixedWidth(stacked?available:qMin(selector,available-right-90));
+    const auto fullName=context.componentClassName+"   /   "+context.componentLongName;
+    title->setToolTip(fullName);
+    title->setText(title->fontMetrics().elidedText(fullName,Qt::ElideMiddle,
+                   qMax(40,available-right-(stacked?0:protocol->width()+8))));
+    const int headHeight=qMax(32,protocol->sizeHint().height());
+    title->setFixedHeight(headHeight);
+    protocol->setFixedHeight(headHeight);
+    protocol->setToolTip(protocol->currentText());
     headline->invalidate();
     bool compact=width()<810;
     if(compact && monitor->tabs->indexOf(patterns)<0)
     {
+        previousTab=monitor->tabs->currentIndex();
         monitor->tabs->addTab(patterns,trText("Паттерны","Patterns"));
-        if(queue.empty()) monitor->tabs->setCurrentWidget(patterns);
     }
     if(!compact && monitor->tabs->indexOf(patterns)>=0)
     {
-        if(monitor->tabs->currentWidget()==patterns) monitor->tabs->setCurrentIndex(1);
+        if(monitor->tabs->currentWidget()==patterns) monitor->tabs->setCurrentIndex(monitor->tabs->isTabVisible(previousTab)?previousTab:1);
         monitor->tabs->removeTab(monitor->tabs->indexOf(patterns));
         panes->insertWidget(0,patterns);
         patterns->show();
-        panes->setSizes({335,width()-355});
+        panes->setSizes(splitSizes.isEmpty()?QList<int>{335,width()-355}:splitSizes);
     }
-    datasetButton->setVisible(compact);
-    int left=width()-40-train->sizeHint().width()-more->sizeHint().width()-
-        (compact?datasetButton->sizeHint().width()+4:0);
-    for(auto* b:secondary)
-    {
-        const int cost=b->sizeHint().width()+5;
-        b->setVisible(left>=cost);
-        if(left>=cost) left-=cost;
+    monitor->updateNavigation();
+    // Geometry depends on available width and font metrics only. Never pack by
+    // current caption, enabled state or progress of a running experiment.
+    const int space=width()-16, gap=5;
+    int lineHeight=32;
+    QVector<int> widths;
+    for(auto* b:commands){
+        b->ensurePolished();
+        auto fm=b->fontMetrics();
+        int label=fm.horizontalAdvance(b->text());
+        if(b==pause)label=qMax(fm.horizontalAdvance(trText("Продолжить","Resume")),
+                                fm.horizontalAdvance(trText("Пауза","Pause")));
+        int arrow=b->menu()?b->style()->pixelMetric(QStyle::PM_MenuButtonIndicator,nullptr,b)+6:0;
+        widths<<qMax(56,label+26+arrow);
+        lineHeight=qMax(lineHeight,fm.height()+16);
     }
+    int total=(commands.size()-1)*gap+10;
+    for(auto w:widths)total+=w;
+    int x=0,y=0;
+    // Keep the four run controls together; put results and utility
+    // commands on a new line as a group when the full row does not fit.
+    for(int i=0;i<commands.size();++i){
+        const int group=i==4?8:i==8?10:i;
+        int span=0;
+        for(int j=i;j<group;++j)span+=widths[j]+(j==i?0:gap);
+        if(x && ((i==4 && total>space) || (span<=space && x+span>space) || x+widths[i]>space)){
+            x=0;y+=lineHeight+gap;
+        }
+        commands[i]->setGeometry(x,y,widths[i],lineHeight);
+        x+=widths[i]+gap;
+        if(i==3 || i==7)x+=5;
+    }
+    actions->setFixedHeight(y+lineHeight);
+    // Keep room for a scrollable viewport even in a small dock. Qt otherwise
+    // compresses the space between fixed widgets when a status message wraps.
+    const int footerHeight=fontMetrics().lineSpacing()*2+6;
+    statusLabel->setFixedHeight(footerHeight);
+    setMinimumHeight(qMax(270,top+headHeight+(stacked?headHeight+4:0)+
+                          actions->height()+footerHeight+72+32));
+
 }
 
 QString StructuralTrainingWorkspace::componentGuiId() const { return "pulse.structural.training"; }
@@ -470,8 +545,8 @@ void StructuralTrainingWorkspace::reload()
 {
     liveRun=-1;
     view=session->inspect();
-    title->setText(context.componentClassName+"   /   "+context.componentLongName);
-    title->setToolTip(title->text());
+    arrange();
+
     params->load(view);
     patterns->setStep(view.config.step);
     patterns->replace(view.dataset,false);
@@ -488,6 +563,7 @@ void StructuralTrainingWorkspace::reload()
     sweepAxis->setEnabled(view.kind==ModelKind::Multiclass);
     if(view.kind!=ModelKind::Multiclass) sweepAxis->setCurrentIndex(0);
     monitor->tabs->setTabVisible(7,network);
+    monitor->updateNavigation();
     if(network)
     {
         monitor->signalsBox->setCurrentIndex(6);
@@ -539,13 +615,33 @@ void StructuralTrainingWorkspace::controls()
     apply->setEnabled(idle && candidate.has_value() && liveRun==currentRun);
     saved->setEnabled(idle);criterion->setEnabled(idle);fpr->setEnabled(idle);sweepFactors->setEnabled(idle);
     patterns->setEnabled(idle); params->setEnabled(idle);
-    if(isVisible()) arrange();
+    pause->setAccessibleName(pause->text());
+    if(returnStepFocus && (paused || idle) && !stepping){
+        if(actions->hasFocus() && step->isEnabled())step->setFocus(Qt::OtherFocusReason);
+        returnStepFocus=false;
+    }
     protocol->setEnabled(idle);
-    for(auto id:{"more","trainPrototype","restoreRun","testSplit","calibrate"})
+    for(auto id:{"trainPrototype","restoreRun","testSplit","calibrate"})
         if(auto* w=findChild<QPushButton*>(id)) w->setEnabled(idle && loaded);
     for(auto id:{"testSplit","calibrate","trainPrototype"})
         findChild<QPushButton*>(id)->setEnabled(idle && loaded && !view.training);
     sweepAxis->setEnabled(idle && view.kind==ModelKind::Multiclass);
+    more->setEnabled(loaded && idle);
+    for(auto* action:more->menu()->actions())action->setEnabled(idle && loaded);
+    for(auto* b:commands){
+        QString reason;
+        if(!b->isEnabled()){
+            if(!loaded) reason=trText("Нет активной модели","No active model");
+            else if(!idle) reason=b==step?trText("Дождитесь паузы","Wait for a pause"):trText("Завершите текущий опыт","Finish the current run");
+            else if(b==pause || b==stopButton)reason=trText("Расчёт не запущен","No running experiment");
+            else if(b==report)reason=trText("Нет готового результата","No completed result");
+            else if(b==repeat || b==restore)reason=trText("Нет предыдущего запуска","No previous run");
+            else reason=trText("Недоступно в текущем режиме модели","Unavailable in this model state");
+        }
+        auto hint=b->property("help").toString();
+        b->setToolTip(reason.isEmpty()?hint:reason+"\n"+hint);
+        b->setAccessibleDescription(b->toolTip());
+    }
 }
 void StructuralTrainingWorkspace::releaseChannel()
 {

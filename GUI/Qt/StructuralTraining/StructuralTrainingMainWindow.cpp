@@ -75,7 +75,9 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     auto* row=new QHBoxLayout;form->addLayout(row);
     auto make=[&](QHBoxLayout* box,QString id,QString title,std::function<void()> action){
         auto* btn=new QPushButton(title);btn->setObjectName(id);btn->setCursor(Qt::PointingHandCursor);
-        btn->setMinimumHeight(36);box->addWidget(btn,1);
+        btn->setMinimumHeight(qMax(38,btn->fontMetrics().height()+16));
+        btn->setMinimumWidth(btn->sizeHint().width()+10);
+        btn->setToolTip(title);box->addWidget(btn,1);
         connect(btn,&QPushButton::clicked,this,[this,action]{run(action);});return btn;
     };
     QStringList labels{trText("Обучение нейрона","Neuron training")+"\nNNeuronLearner / Trainer",
@@ -86,7 +88,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         auto* tile=make(row,"create"+key,labels[i],[this,key]{wizard(key);});
         tile->setMinimumHeight(88);
         tile->setStyleSheet("QPushButton{font-size:15px;font-weight:600;border:1px solid #769cac;border-radius:10px;padding:8px;}"
-                            "QPushButton:hover,QPushButton:focus{border:2px solid #128780;background:rgba(35,160,150,28);}");
+                            "QPushButton:hover,QPushButton:focus{border:1px solid #128780;background:rgba(35,160,150,28);}");
     }
     auto open=[this]{
         auto path=QFileDialog::getOpenFileName(this,trText("Открыть проект","Open project"),trainingConfigPath(&app),"Project (*.ini)");
@@ -153,8 +155,8 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     toolbar->addAction(add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");}));
     add(menuBar()->addMenu(trText("Справка","Help")),trText("Работа со структурным обучением","Training guide"),"trainingHelp",[this]{
         QMessageBox::information(this,trainingScenario().title,trText(
-            "Создай эксперимент или открой пример Iris. На вкладке параметров выбери начальную структуру. Выдели обучающий паттерн и нажми «Обучить». Для сети используются все основные строки обучения.\n\nДля подбора порога используй калибровочные строки, затем проверь на тестовых. «Отчёт» сохраняет результаты. Команда «Открыть в проектировании» приостанавливает расчёт и показывает схему.",
-            "Create an experiment or open Iris. Choose the initial structure, select training rows and click Train. Networks use all target training rows. Calibrate on a separate split and evaluate the test set. Report saves the run. Open in Design pauses the experiment."));});
+            "Создай эксперимент или открой пример Iris. На вкладке параметров выбери начальную структуру. Выдели обучающий паттерн и нажми «Обучить». Для сети используются все основные строки обучения.\n\nДля подбора порога используй калибровочные строки, затем проверь на тестовых. «Отчёт» сохраняет результаты. Команда «Открыть в проектировании» приостанавливает расчёт и показывает схему.\n\nF10 — итерация, F8 — пауза или продолжение, Shift+F8 — остановка, Ctrl+Enter — обучение.",
+            "Create an experiment or open Iris. Choose the initial structure, select training rows and click Train. Networks use all target training rows. Calibrate on a separate split and evaluate the test set. Report saves the run. Open in Design pauses the experiment.\n\nF10 steps once, F8 pauses or resumes, Shift+F8 stops, Ctrl+Enter trains."));});
 }
 void StructuralTrainingMainWindow::run(std::function<void()> fn)
 {
@@ -187,9 +189,10 @@ void StructuralTrainingMainWindow::wizard(QString key)
 {
     QDialog dialog(this);dialog.setObjectName("newExperiment");dialog.setWindowTitle(trText("Новый эксперимент","New experiment"));
     QFormLayout form(&dialog);
-    QComboBox backend;backend.addItems({"NNeuronLearner","NNeuronTrainer"});
+    form.setRowWrapPolicy(QFormLayout::WrapLongRows);
+    TrainingChoice backend;backend.addItems({"NNeuronLearner","NNeuronTrainer"});
     QSpinBox inputs;inputs.setRange(2,64);inputs.setValue(5);
-    QComboBox dataSource;dataSource.addItems({trText("Iris • 5 входов","Iris • 5 inputs"),trText("Новые паттерны","New patterns"),trText("Файл CSV, TSV или JSON","CSV, TSV or JSON")});
+    TrainingChoice dataSource;dataSource.addItems({trText("Iris • 5 входов","Iris • 5 inputs"),trText("Новые паттерны","New patterns"),trText("Файл CSV, TSV или JSON","CSV, TSV or JSON")});
     inputs.setEnabled(false);
     connect(&dataSource,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,[&](int i){inputs.setEnabled(i==1);});
     form.addRow(trText("Тип нейрона","Neuron type"),&backend);
@@ -200,6 +203,8 @@ void StructuralTrainingMainWindow::wizard(QString key)
     QDoubleSpinBox rate;rate.setDecimals(3);rate.setRange(.001,1000);rate.setValue(1.5);
     form.addRow(trText("Частота, Гц","Frequency, Hz"),&rate);
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    buttons.button(QDialogButtonBox::Ok)->setText(trText("Создать","Create"));
+    buttons.button(QDialogButtonBox::Cancel)->setText(trText("Отмена","Cancel"));
     form.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);

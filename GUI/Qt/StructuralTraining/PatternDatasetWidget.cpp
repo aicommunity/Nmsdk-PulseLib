@@ -203,7 +203,8 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     auto* menu=new QMenu(actions);
     actions->setMenu(menu);
     add->setStyleSheet("min-width: 20px; padding: 4px;");
-    add->setFixedWidth(32);
+    add->setFixedWidth(qMax(34,add->fontMetrics().horizontalAdvance("+")+16));
+    units->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     top->addWidget(add); top->addWidget(edit); top->addWidget(actions); top->addWidget(units,1);
     layout->addLayout(top);
     table=grid("patterns");
@@ -425,7 +426,7 @@ void PatternDatasetWidget::display(int row)
         }
     }
     const int widths[]={58,62,107,102};
-    for(int i=0;i<table->columnCount();++i) table->setColumnWidth(i,i<4?widths[i]:96);
+    for(int i=0;i<table->columnCount();++i) table->setColumnWidth(i,qMax(i<4?widths[i]:96,table->horizontalHeader()->sectionSizeHint(i)));
     table->setUpdatesEnabled(true);
     if(table->rowCount()>0)
     {

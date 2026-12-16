@@ -41,12 +41,15 @@ private:
     bool event(QEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void arrange();
-    QHBoxLayout *headline,*actions;
+    QGridLayout* headline;
+    QWidget* actions=nullptr;
+    QList<QPushButton*> commands;
+    QList<int> splitSizes;
+    int previousTab=1;
+    bool returnStepFocus=false;
     QSplitter* panes;
     QPushButton *more,*datasetButton;
-    QList<QPushButton*> secondary;
-    QList<QAction*> overflow;
-    QSpacerItem* reserve;
+    bool stackedHeader=false;
     int liveRun=-1;
     struct Job
     {
