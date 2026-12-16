@@ -78,8 +78,11 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     scale->setFixedWidth(scale->fontMetrics().horizontalAdvance("500%")+20);
     tool("zoomIn","+",trLab("Увеличить","Zoom in"),[this]{canvas->zoom(1.25);});
     tool("fitLevel",trLab("Вписать","Fit"),trLab("Вписать уровень (F)","Fit level (F)"),[this]{canvas->fit(true);});
-    layout=tool("diagramMenu",trLab("Вид","View"),trLab("Расстановка и переходы","Layout and navigation"),[]{});
-    auto menu=new QMenu(layout);layout->setMenu(menu);layout->setPopupMode(QToolButton::InstantPopup);
+    layout=new LabMenuButton(trLab("Вид","View"));
+    layout->setObjectName("diagramMenu");layout->setAutoRaise(true);
+    layout->setToolTip(trLab("Расстановка и переходы","Layout and navigation"));
+    tools->addWidget(layout);
+    auto menu=new QMenu(layout);layout->setMenu(menu);
     menu->addAction(trLab("К выделению","Center on selection"),this,[this]{select(w.selection,true);});
     menu->addAction(trLab("Вписать уровень","Fit level"),this,[this]{canvas->fit(true);});
     menu->addAction(trLab("Исходный размер","Actual size"),this,[this]{canvas->zoom(1./canvas->transform().m11());});
@@ -95,7 +98,7 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     connect(actual,&QAction::toggled,this,[this]{rebuild();});
     menu->addAction(trLab("Найти компонент","Find component"),this,[this]{search();});
 
-    withPlot=tool("diagramPlot",trLab("График","Plot"),trLab("Показать выбранный сигнал","Show selected signal"),[this]{w.layoutView();});
+    withPlot=tool("diagramPlot",trLab("График","Plot"),trLab("Показать выбранный сигнал","Show selected signal"),[this]{w.showDiagramPlot();});
     withPlot->setCheckable(true);withPlot->setChecked(w.prefs.value("diagramPlot",false).toBool());
     detach=tool("detachDiagram","↗",trLab("В отдельное окно / вернуть","Detach / dock"),[this]{popout(!floating->isVisible());});
     find=combo();find->setEditable(true);find->setInsertPolicy(QComboBox::NoInsert);find->hide();box->addWidget(find);
@@ -146,12 +149,14 @@ void NeuronLabDiagram::popout(bool on){
         if(!floating->restoreGeometry(w.prefs.value("diagramWindow").toByteArray()))floating->resize(1090,680);
         detach->setText("↙");withPlot->setEnabled(false);
         show();floating->show();floating->raise();
-        if(w.view->currentIndex()==5)w.view->setCurrentIndex(0);
+        if(w.view->currentIndex()==5)w.view->setCurrentIndex(w.previousView);
     }else{
         w.prefs.setValue("diagramWindow",floating->saveGeometry());
         w.charts->insertWidget(1,this);
         floating->hide();detach->setText("↗");withPlot->setEnabled(true);
-        w.view->setCurrentIndex(5);w.layoutView();show();
+        if(w.view->currentIndex()==5)w.layoutView();
+        else w.view->setCurrentIndex(5);
+        show();
     }
     scheduleView();
 }

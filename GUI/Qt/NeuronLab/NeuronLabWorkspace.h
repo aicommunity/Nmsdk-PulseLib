@@ -74,6 +74,40 @@ struct ExperimentSeriesWidget {
     QCheckBox* family;
     QVector<QVector<QPointF>> curves;
 };
+// Keep the menu indicator out of the caption even with compact styles
+// that center the label in the entire tool button.
+class LabMenuButton final : public QToolButton {
+public:
+    explicit LabMenuButton(const QString& caption){
+        setText(caption);
+        setPopupMode(InstantPopup);
+        setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+    }
+    int arrowSize()const{return qMax(10,fontMetrics().height()*2/3);}
+    QSize sizeHint()const override{
+        return QToolButton::sizeHint().expandedTo(
+            QSize(fontMetrics().horizontalAdvance(text())+arrowSize()+18,fontMetrics().height()+8));
+    }
+    QSize minimumSizeHint()const override{return sizeHint();}
+protected:
+    void paintEvent(QPaintEvent*) override{
+        QStyleOptionToolButton opt;
+        initStyleOption(&opt);
+        opt.features=QStyleOptionToolButton::ToolButtonFeatures();
+        opt.subControls=QStyle::SC_ToolButton;
+        opt.text.clear();
+        QStylePainter painter(this);
+        painter.drawComplexControl(QStyle::CC_ToolButton,opt);
+        const int side=arrowSize();
+        auto caption=rect().adjusted(6,0,-side-12,0);
+        auto arrow=QRect(width()-side-6,(height()-side)/2,side,side);
+        painter.drawItemText(QStyle::visualRect(layoutDirection(),rect(),caption),Qt::AlignCenter,
+                             opt.palette,isEnabled(),text(),QPalette::ButtonText);
+        opt.rect=QStyle::visualRect(layoutDirection(),rect(),arrow);
+        painter.drawPrimitive(QStyle::PE_IndicatorArrowDown,opt);
+    }
+};
+
 class NeuronLabWorkspace:public QWidget {
 public:
     QSettings prefs{"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
@@ -97,8 +131,8 @@ public:
     NeuronMonitorWidget *scheme,*plot;
     NeuronLabDiagram* diagram=nullptr;
     QWidget *signalsBar,*limitsBar;
-    QPushButton* diagramButton;
-    int previousView=0;
+    QPushButton *diagramButton,*panelButton;
+    int previousView=0,activeView=-1;
     QProcess* process=nullptr;
     QElapsedTimer clock;
     QTimer replay;
@@ -130,6 +164,8 @@ public:
     void explain();
     void setupWork();
     void layoutView();
+    void showDiagramPlot();
+    void showPanel(bool visible);
     void saveLayout();
     void resizeEvent(QResizeEvent*) override;
     void buttons();

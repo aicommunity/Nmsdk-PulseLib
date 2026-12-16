@@ -37,7 +37,7 @@ void NeuronLabWorkspace::setupWork(){
     pause=button(bar,trLab("Пауза","Pause"),[this]{paused=true;buttons();setStatus(trLab("Пауза","Paused"));},"pause");
     step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
     stop=button(bar,trLab("Стоп","Stop"),[this]{cancel();},"stop");
-    auto until=new QToolButton;until->setText(trLab("До…","Until…"));until->setPopupMode(QToolButton::InstantPopup);
+    auto until=new LabMenuButton(trLab("До…","Until…"));
     auto commands=new QMenu(until);until->setMenu(commands);bar->addWidget(until);
     commands->addAction(trLab("Фронт входа","Input edge"),this,[this]{guard([&]{launch("input");});});
     commands->addAction(trLab("Разряд выбранного канала","Spike on selected channel"),this,[this]{guard([&]{launch("edge");});});
@@ -45,7 +45,7 @@ void NeuronLabWorkspace::setupWork(){
     rate=new QSpinBox;rate->setRange(1,10000000);rate->setSuffix(" Hz");
     bar->addWidget(duration);bar->addWidget(rate);
     speed=combo({trLab("Быстро","Fast"),"1×","0.1×","0.01×"});speed->setMinimumWidth(96);bar->addWidget(speed);
-    auto report=new QToolButton;report->setText(trLab("Отчёт","Export"));report->setPopupMode(QToolButton::InstantPopup);
+    auto report=new LabMenuButton(trLab("Отчёт","Export"));
     auto formats=new QMenu(report);report->setMenu(formats);bar->addWidget(report);
     for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});});
     formats->addSeparator();formats->addAction(trLab("В проектировщик на копии","Open copy in Designer"),this,[this]{guard([&]{designer();});});
@@ -53,15 +53,21 @@ void NeuronLabWorkspace::setupWork(){
     auto header=line(l);name=new QLabel;name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(name,1);
     view=combo({trLab("Эксперимент","Experiment"),trLab("Наблюдение","Monitor"),trLab("Сравнение","Compare"),trLab("Исследование","Research"),trLab("Разбор статьи","Article"),trLab("Схема","Diagram")});
     view->setMinimumWidth(175);view->setMaximumWidth(250);header->addWidget(view);
-    button(header,trLab("Панель","Panel"),[this]{tabs->setVisible(!tabs->isVisible());if(tabs->isVisible() && panels->sizes().first()<20)panels->setSizes({355,700});});
+    panelButton=button(header,trLab("Панель","Panel"),[this]{showPanel(panelButton->isChecked());},"togglePanel");
+    panelButton->setCheckable(true);
+    panelButton->setToolTip(trLab("Показать или скрыть боковую панель","Show or hide the side panel"));
     diagramButton=button(header,trLab("Схема","Diagram"),[this]{
         if(diagram->parentWidget()==diagram->floating)diagram->popout(false);
         else view->setCurrentIndex(view->currentIndex()==5?previousView:5);
     },"showDiagram");
     diagramButton->setCheckable(true);
     diagramButton->setToolTip(trLab("Развернуть схему или вернуться к предыдущему виду","Open diagram or return to the previous view"));
-    diagramButton->setStyleSheet("QPushButton:checked{background:#087d79;color:white;}");
+    for(auto button:{diagramButton,panelButton})
+        button->setStyleSheet("QPushButton:checked{background:#087d79;color:white;}");
     panels=new QSplitter;l->addWidget(panels,1);tabs=new QTabWidget;panels->addWidget(tabs);tabs->setUsesScrollButtons(true);tabs->setMinimumWidth(250);
+    // Keep the five pages reachable at the default pane width without
+    // changing tab width when the current page changes.
+    tabs->tabBar()->setStyleSheet("QTabBar::tab, QTabBar::tab:selected { padding-left: 6px; padding-right: 6px; }");
     setupEditor();setupStimulus();
     auto lesson=panel(tabs,trLab("Статья","Article"));
     article.lesson=combo();lesson->addWidget(article.lesson);
@@ -93,7 +99,7 @@ void NeuronLabWorkspace::setupWork(){
     notes=new QPlainTextEdit;notes->setPlaceholderText(trLab("Комментарии исследователя…","Notes…"));results->addWidget(notes,1);
     connect(notes,&QPlainTextEdit::textChanged,this,[this]{changed=true;});
     forms=new QWidget;auto body=new QVBoxLayout(forms);body->setContentsMargins(0,0,0,0);body->setSpacing(3);panels->addWidget(forms);
-    signalsBar=new QWidget;body->addWidget(signalsBar);auto controls=new QVBoxLayout(signalsBar);
+    signalsBar=new QWidget;auto controls=new QVBoxLayout(signalsBar);
     controls->setContentsMargins(0,0,0,0);controls->setSpacing(2);
     auto choose=line(controls);cmp.group=combo({trLab("Все сигналы","All signals"),trLab("Входы","Inputs"),trLab("Потенциалы","Potentials"),trLab("Разряды","Spikes"),trLab("Синапсы","Synapses"),trLab("Ионы","Ions"),trLab("Генератор","Generator")});
     cmp.signal=combo();cmp.signal->setObjectName("trace");choose->addWidget(cmp.group,1);choose->addWidget(cmp.signal,3);
@@ -109,7 +115,12 @@ void NeuronLabWorkspace::setupWork(){
     charts=new QSplitter(Qt::Vertical);body->addWidget(charts,1);scheme=new NeuronMonitorWidget(*this,true);
     plot=new NeuronMonitorWidget(*this,false);charts->addWidget(scheme);
     diagram=new NeuronLabDiagram(*this);charts->addWidget(diagram);diagram->hide();charts->addWidget(plot);
+    charts->setChildrenCollapsible(false);panels->setChildrenCollapsible(false);
     charts->setSizes({180,0,280});panels->setSizes({355,770});panels->setStretchFactor(1,1);
+    // The signal selectors belong to the bottom plot. Their visibility
+    // must not change the origin of the diagram or its toolbar.
+    for(auto box:{cmp.group,cmp.signal,cmp.input,cmp.other})box->setMinimumWidth(48);
+    body->addWidget(signalsBar);
     info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
     auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
     button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
@@ -140,44 +151,68 @@ void NeuronLabWorkspace::setupWork(){
     connect(rate,qOverload<int>(&QSpinBox::valueChanged),this,[this](int hz){if(!model.file.isEmpty()&&model.hz!=hz)guard([&]{change([&](Project& m){m.hz=hz;});});});
     panels->restoreState(prefs.value("panels").toByteArray());charts->restoreState(prefs.value("charts3").toByteArray());
 }
-void NeuronLabWorkspace::layoutView(){
-    auto index=view->currentIndex();
-    bool dedicated=index==5;
-    bool floating=diagram->parentWidget()==diagram->floating;
-    if(floating&&dedicated){diagram->popout(false);return;}
-    diagramButton->setChecked(dedicated||floating);
-    if(!dedicated){
-        if(!floating && diagram->isVisible()){
-            prefs.setValue("diagramPanel",tabs->isVisible());
-            prefs.setValue("diagramSplit",charts->saveState());
-        }
-        previousView=index;
-    }
-    bool graph=!dedicated||diagram->withPlot->isChecked();
+void NeuronLabWorkspace::showPanel(bool visible){
+    panelButton->setChecked(visible);
+    tabs->setVisible(visible);
+    if(visible && panels->sizes().value(0)<20)panels->setSizes({355,700});
+}
+void NeuronLabWorkspace::showDiagramPlot(){
+    if(view->currentIndex()!=5||diagram->parentWidget()!=charts)return;
+    const bool graph=diagram->withPlot->isChecked();
+    if(!graph&&plot->isVisible()&&diagram->isVisible()&&charts->sizes().value(2)>0)
+        prefs.setValue("diagramSplit",charts->saveState());
     signalsBar->setVisible(graph);
+    plot->setVisible(graph);
+    if(graph){
+        if(!charts->restoreState(prefs.value("diagramSplit").toByteArray())||
+           charts->sizes().value(1)<50||charts->sizes().value(2)<60)
+            charts->setSizes({0,390,160});
+    }
+}
+void NeuronLabWorkspace::layoutView(){
+    const int index=view->currentIndex();
+    const bool dedicated=index==5;
+    const bool floating=diagram->parentWidget()==diagram->floating;
+    if(floating&&dedicated){diagram->popout(false);return;}
+    const int from=activeView;
+    activeView=index;
+    // Diagram is a temporary view. Going back is not a request to
+    // reapply the article's interval or the comparison's default overlay.
+    const bool resume=from==5 && (index==previousView || floating);
+    diagramButton->setChecked(dedicated||floating);
     limitsBar->setVisible(!dedicated);
     cmp.summary->setVisible(!dedicated);info->setVisible(!dedicated);
-    if(dedicated&&scheme->isVisible()&&!floating&&charts->sizes().value(0)>50)prefs.setValue("charts3",charts->saveState());
-    if(!floating){
-        if(!dedicated&&diagram->isVisible())diagram->rememberView();
-        diagram->setVisible(dedicated);
-    }
-    plot->setVisible(graph);
     if(dedicated){
-        scheme->hide();tabs->setCurrentIndex(0);
-        tabs->setVisible(prefs.value("diagramPanel",false).toBool()&&width()>=850);
-        if(!charts->restoreState(prefs.value("diagramSplit").toByteArray())||charts->sizes().value(1)<50||
-           (graph&&charts->sizes().value(2)<60))charts->setSizes({0,390,160});
-        diagram->setVisible(true);plot->setVisible(graph);
+        if(from>=0&&from!=5){
+            previousView=from;
+            if(scheme->isVisible()&&charts->sizes().value(0)>50)prefs.setValue("charts3",charts->saveState());
+        }else if(from<0){
+            previousView=qBound(0,prefs.value("previousView",0).toInt(),4);
+            tabs->setCurrentIndex(qBound(0,prefs.value("diagramTab",0).toInt(),tabs->count()-1));
+            showPanel(prefs.value("diagramPanel",false).toBool()&&width()>=850);
+        }
+        scheme->hide();
+        if(from!=5)plot->hide();
+        diagram->show();
+        showDiagramPlot();
         diagram->stack->currentWidget()->setFocus();
         return;
     }
-    plot->show();
-    tabs->setVisible(index!=1 && (width()>=850||index>=2));scheme->setVisible(index!=2 && index!=3);
+    if(!floating){
+        if(from==5){
+            diagram->rememberView();
+            if(diagram->withPlot->isChecked())prefs.setValue("diagramSplit",charts->saveState());
+        }
+        diagram->hide();
+    }
+    previousView=index;
+    signalsBar->show();plot->show();scheme->setVisible(index!=2 && index!=3);
     if(floating)charts->setSizes({180,280});
     else if(!charts->restoreState(prefs.value("charts3").toByteArray())||
             (scheme->isVisible() && charts->sizes().value(0)<50) || charts->sizes().value(2)<60)
         charts->setSizes({180,0,280});
+    if(resume)return;
+    showPanel(index!=1 && (width()>=850||index>=2));
     if(index!=1)tabs->setCurrentIndex(index==2?4:index==4?2:index==3?3:0);
     if(index==3)panels->setSizes({qMax(340,width()/2),width()/2});
     else if(index!=1 && !panels->restoreState(prefs.value("panels").toByteArray()))panels->setSizes({398,730});
@@ -189,8 +224,10 @@ void NeuronLabWorkspace::saveLayout(){
         if(tabs->isVisible())prefs.setValue("panels",panels->saveState());
         if(scheme->isVisible() && diagram->parentWidget()==charts)prefs.setValue("charts3",charts->saveState());
         if(view->currentIndex()==5){
-            prefs.setValue("diagramPanel",tabs->isVisible());
-            prefs.setValue("diagramSplit",charts->saveState());
+            prefs.setValue("diagramPanel",!tabs->isHidden());
+            prefs.setValue("diagramTab",tabs->currentIndex());
+            prefs.setValue("previousView",previousView);
+            if(diagram->withPlot->isChecked())prefs.setValue("diagramSplit",charts->saveState());
         }
         prefs.setValue("diagramPlot",diagram->withPlot->isChecked());
         diagram->rememberView();
@@ -198,7 +235,8 @@ void NeuronLabWorkspace::saveLayout(){
     }
 }
 void NeuronLabWorkspace::resizeEvent(QResizeEvent* e){
-    QWidget::resizeEvent(e);if(width()<850 && work->isVisible())tabs->hide();
+    QWidget::resizeEvent(e);
+    if(width()<850 && e->oldSize().width()>=850 && work->isVisible())showPanel(false);
     if(catalog.search)catalog.search->setPlaceholderText(width()<1000?trLab("Поиск","Search"):catalog.search->toolTip());
     if(auto title=findChild<QLabel*>("catalogTitle")){
         auto label=labScenario().title;
@@ -232,7 +270,10 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
         refPath=assets()+"/References/"+key;reference.open(refPath,true);
     }
     cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
-    stack->setCurrentWidget(work);view->setCurrentIndex(prefs.value("view",0).toInt());layoutView();if(width()<850)tabs->hide();changed=false;
+    stack->setCurrentWidget(work);
+    activeView=-1;
+    {QSignalBlocker stop(view);view->setCurrentIndex(qBound(0,prefs.value("view",0).toInt(),5));}
+    layoutView();if(width()<850)showPanel(false);changed=false;
     setStatus(trLab("Рабочая копия","Working copy")+" · "+QDir::cleanPath(model.file));
 }
 void NeuronLabWorkspace::explain(){
