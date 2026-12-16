@@ -108,6 +108,8 @@ public:
         if(!result.ticks){
             plan={};result.names.resize(2);
             plan.bind(*model.Get(),"",0,def,result);
+            plan.validate();
+            if(result.names.size()<=2)throw std::runtime_error("No observable signals in the loaded model");
         }
         auto& row=result.row;
         row.clear();row.reserve(result.names.size());
