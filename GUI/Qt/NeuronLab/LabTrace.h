@@ -6,6 +6,9 @@ struct Trace {
     QJsonObject meta;
     QStringList names;
     QVector<double> data;
+    // Time axes are properties of columns. Resolve the component metadata
+    // once, outside the per-sample plotting and comparison loops.
+    QVector<quint8> timeColumns;
     double hz=0;
     QString origin;
     int count() const{return names.empty()?0:int(data.size()/names.size());}
@@ -16,6 +19,8 @@ struct Trace {
     void init(QJsonObject obj){
         meta=obj;names=meta["columns"].toVariant().toStringList();hz=meta["hz"].toDouble();
         require(names.size()>=3 && names[0]=="t0" && names[1]=="t1" && hz>0,"Invalid trace");
+        timeColumns.resize(names.size());
+        for(int i=0;i<names.size();++i)timeColumns[i]=input(i)?0:1;
         data.clear();
     }
     void append(QByteArray bytes){
@@ -55,7 +60,7 @@ struct Trace {
         if(spikes(c)||input(c))return "pulse";
         return "a.u.";
     }
-    double time(int i,int col) const {return val(i,input(col)?0:1);}
+    double time(int i,int col) const {return val(i,timeColumns.value(col,1));}
     QVector<double> events(int c,double from,double to,bool end=false) const {
         QVector<double> result;
         if(c<2||c>=names.size()||(!input(c)&&!spikes(c)))return result;

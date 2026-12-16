@@ -187,6 +187,8 @@ void NeuronLabWorkspace::seriesPreset(){
     if(s.preset->currentIndex()==8){
         auto signal=s.x->currentText().section('.',0,-2)+".Output";
         cmp.signal->setCurrentText(signal);
+        setStatus(trLab("Кабель · Проверьте сходимость по dx. Пик первого отсчёта не измеряет время передачи.",
+                        "Cable · Check mesh convergence. A peak in the first sample does not measure transmission time."));
     }
     if(s.preset->currentIndex()==9&&cmp.signal->findText("CSNM.Output[0]")>=0){
         cmp.signal->setCurrentText("CSNM.Output[0]");s.y->setCurrentText("CSNM.IntegrationMethod");
