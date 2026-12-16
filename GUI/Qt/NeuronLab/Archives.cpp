@@ -73,7 +73,9 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
     auto dir=QFileInfo(file).absolutePath();auto suffix=QFileInfo(file).suffix().toLower();
     if(suffix=="json"){
         auto meta=json(file);
-        if(meta["format"].toString()!="NeuronLab/1"){
+        auto kind=experiments::archiveKind(meta);
+        require(kind!=experiments::ArchiveKind::Training,trLab("Этот архив открывается в сценарии структурного обучения.","Open this archive in Structural training."));
+        if(kind!=experiments::ArchiveKind::Neuron){
             if(meta.contains("columns")){importData(file,false);return;}
             require(false,"Unknown archive");
         }
