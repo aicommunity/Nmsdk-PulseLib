@@ -1,4 +1,5 @@
-#include "StructuralTrainingWorkspace.h"
+#include "StructuralTrainingMainWindow.h"
+#include <QCryptographicHash>
 #include "../../../../../Rdk/GUI/Qt/UGEngineControlWidget.h"
 #include <QDateTime>
 #include <QDesktopServices>
@@ -301,6 +302,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         session->applyThreshold(*candidate,candidateOutput);
         params->outputThreshold(candidateOutput);
         auto& run=runs.at(liveRun);
+        run.path.clear();
         run.result.config.threshold=*candidate;
         run.result.config.outputThreshold=candidateOutput;
         run.after=QByteArray::fromStdString(session->save());
@@ -944,6 +946,7 @@ void StructuralTrainingWorkspace::finishJob()
                 "Actual spikes • correct %1 of %2, false positives %3. Candidate %4 V.")
                 .arg(correct).arg(calibration.size()).arg(fp).arg(num(job.threshold,10)));
         }
+        run.path.clear();
         run.result.responses.push_back(std::move(response));
         if(job.finish || queue.empty()) completeRun();
     }
@@ -1018,6 +1021,75 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
         "Archive open. Use Load selected structure to restore it."));
 }
 
+QByteArray StructuralTrainingWorkspace::suspendForDesign()
+{
+    if(!loaded)return {};
+    if(!queue.empty() && !paused)pause->click();
+    auto state=QByteArray::fromStdString(session->save(true));
+    state.append(QByteArray::number(session->inspect().config.step,'g',17));
+    state.append(QByteArray::number(qulonglong(session->modelTick())));
+    return QCryptographicHash::hash(state,QCryptographicHash::Sha256);
+}
+
+void StructuralTrainingWorkspace::AClearInterface()
+{
+    timer->stop();releaseChannel();
+    loaded=false;started=paused=stepping=false;
+    queue.clear();repeatJobs.clear();session.reset();
+    UVisualControllerWidget::AClearInterface();
+}
+
+bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
+{
+    if(loaded && suspendForDesign()==previous)return false;
+    auto dataset=patterns->data();
+    if(liveRun>=0 && started && !queue.empty() && queue.front().training){
+        auto& run=runs.at(liveRun);
+        auto id=run.result.id;
+        run.result=session->result();run.result.id=id;run.result.complete=false;
+    }
+    timer->stop();releaseChannel();
+    started=paused=stepping=false;queue.clear();repeatJobs.clear();
+    rollback.clear();rollbackRun=-1;
+    session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
+    reload();
+    if(!dataset.rows.empty() && !view.dataset.rows.empty() &&
+            dataset.rows.front().seconds.size()==view.dataset.rows.front().seconds.size())
+        patterns->replace(dataset,false);
+    setStatus("changed",trText("Модель изменилась. Параметры перечитаны. Начни новый опыт.",
+        "Model changed. Parameters refreshed. Start a new run."));
+    return true;
+}
+
+void StructuralTrainingWorkspace::savePendingRuns()
+{
+    int i=0;
+    for(auto& run:runs)
+        if(run.path.isEmpty() && !run.after.isEmpty())
+            saveExperiment(run,filePath(filePath(project,"Experiments"),runId()+"-"+QString::number(++i)),fullTraces->isChecked());
+}
+
+QString trainingConfigPath(RDK::UApplication* app){return configPath(app);}
+QString copyTrainingTemplate(RDK::UApplication* app,const QString& key)
+{
+    auto source=configPath(app)+"/StructuralTraining/"+key;
+    return copyTrainingProject(app,source,key);
+}
+QString copyTrainingProject(RDK::UApplication* app,const QString& source,const QString& key)
+{
+    auto dest=configPath(app)+"/Users/StructuralTraining/"+key+"-"+runId();
+    require(QFileInfo::exists(source+"/project.ini"),source);
+    require(!QFileInfo::exists(dest) && QDir().mkpath(dest),dest);
+    if(key=="PCAReplay"){
+        for(auto entry:QDir(source).entryList(QDir::Files))
+            require(QFile::copy(filePath(source,entry),filePath(dest,entry)),entry);
+        return dest+"/Project.ini";
+    }
+    for(auto file:{"project.ini","Model_00.xml","Parameters_00.xml","Interface.xml","patterns.json","README.md"})
+        require(QFile::copy(filePath(source,file),filePath(dest,file)),filePath(dest,file));
+    return dest+"/project.ini";
+}
+
 void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app)
 {
     auto* menu=window.menuBar()->addMenu(trText("Эксперименты","Experiments"));
@@ -1033,16 +1105,12 @@ void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplicati
         QObject::connect(action,&QAction::triggered,&window,[&window,&app,key,type]{
             try
             {
-                auto source=configPath(&app)+"/StructuralTraining/"+key;
-                auto dest=configPath(&app)+"/Users/StructuralTraining/"+key+"-"+runId();
-                require(QFileInfo::exists(source+"/project.ini"),source);
                 if(app.GetProjectOpenFlag() && QMessageBox::question(&window,trText("Новый опыт","New experiment"),
                     trText("Открыть новый проект? Сохрани текущий проект перед переключением.",
                     "Open a new project? Save current work before switching."))!=QMessageBox::Yes) return;
-                require(QDir().mkpath(dest),dest);
-                for(auto file:{"project.ini","Model_00.xml","Parameters_00.xml","Interface.xml","patterns.json","README.md"})
-                    require(QFile::copy(filePath(source,file),filePath(dest,file)),filePath(dest,file));
-                window.loadProjectExternal(dest+"/project.ini");
+                auto path=copyTrainingTemplate(&app,key);
+                auto dest=QFileInfo(path).absolutePath();
+                window.loadProjectExternal(path);
                 if(app.GetProjectOpenFlag() && QDir(projectPath(&app))==QDir(dest))
                     window.openComponentGuiFromScheme({"Subject",type,0});
             }

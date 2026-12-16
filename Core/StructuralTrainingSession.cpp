@@ -329,6 +329,26 @@ void setupNeuron(Net node, const TrainingRequest& request)
 }
 }
 
+std::vector<std::pair<std::string,std::string>> trainingSubjects(int channel)
+{
+    std::vector<std::pair<std::string,std::string>> found;
+    auto model=RDK::GetModelLock<UNet>(channel);
+    if(!model)return found;
+    auto visit=[&](auto& self,UContainer* node,const std::string& prefix)->void {
+        for(int i=0;i<node->GetNumComponents();++i){
+            auto child=node->GetComponentByIndex(i);
+            if(!child)continue;
+            const auto path=prefix+child->GetName();
+            const auto name=child->GetCompClassName();
+            if(name=="NClassifier" || name=="NSpikeClassifier" || name=="NPCAClassifier" ||
+               name=="NNeuronLearner" || name=="NNeuronTrainer")found.emplace_back(path,name);
+            else self(self,child.Get(),path+".");
+        }
+    };
+    visit(visit,model.Get(),"");
+    return found;
+}
+
 struct StructuralTrainingSession::Impl
 {
     int channel;
@@ -375,6 +395,7 @@ StructuralTrainingSession::StructuralTrainingSession(int channel, std::string pa
 
 StructuralTrainingSession::~StructuralTrainingSession() = default;
 Phase StructuralTrainingSession::phase() const { return p->state; }
+unsigned long long StructuralTrainingSession::modelTick() const { return MModel_GetTime(p->channel); }
 double StructuralTrainingSession::elapsed() const { return p->now; }
 const ExperimentResult& StructuralTrainingSession::result() const { return p->result; }
 const TrainingIterationRecord& StructuralTrainingSession::current() const { return p->current; }

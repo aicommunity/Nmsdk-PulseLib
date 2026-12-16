@@ -112,7 +112,7 @@ void project(const QString& path,const QByteArray& model,const QByteArray& datas
     auto params=model;
     params.replace("<Save ","<SaveProperties ").replace("</Save>","</SaveProperties>");
     writeFile(path+"/Parameters_00.xml",params);
-    writeFile(path+"/Interface.xml","<Interface />\n");
+    writeFile(path+"/Interface.xml","<Interfaces />\n");
     writeFile(path+"/patterns.json",dataset);
     writeFile(path+"/README.md",trText("# Структурное обучение\n\nПараметры, история обучения и ответы сохранены в соседнем отчёте report.html.",
         "# Structural training\n\nSee report.html in the parent folder for parameters, iterations and responses.").toUtf8());
