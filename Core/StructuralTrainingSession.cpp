@@ -427,12 +427,19 @@ void StructuralTrainingSession::restore(const std::string& xml,double step)
 }
 void StructuralTrainingSession::stop()
 {
-    if (p->state == Phase::Checking)
+    if (p->historical){
+        p->access([](Network& net,UNet&){
+            if(auto n=dynamic_cast<NNeuronLearner*>(net.subject.Get()))n->ExperimentMode=false;
+        });
+        p->historical=0;
+    }
+    else if (p->state == Phase::Checking)
         p->access([&](Network& net,UNet&){ net.bind(); p->finishPresentation(net); });
     p->state = Phase::Stopped;
 }
 void StructuralTrainingSession::reset()
 {
+    if(p->historical)stop();
     p->restart();
     p->state = Phase::Ready;
     p->current = {};
@@ -529,6 +536,9 @@ void StructuralTrainingSession::begin(const TrainingRequest& request)
     check(!rows.empty(),"Empty training set");
     PatternDataset{rows}.validate();
     const int inputs = int(rows[0].seconds.size());
+    // A one-input archive can be inspected and presented, but has no
+    // independent timing reference for structural training.
+    check(inputs>=2,"Training needs an informative input and a reference");
     auto config = request.config;
     if (request.initial != Initial::Existing) config.preset = request.initial == Initial::Analytical;
     check(config.step >= 1e-6 && config.step <= 1 && config.limit > 0 && config.delay >= 0 &&

@@ -74,7 +74,7 @@ void PatternDataset::validate(bool checkLeakage) const
         require((row.role==Role::Target || row.role==Role::Distractor) &&
                 (row.split==Split::Train || row.split==Split::Calibration || row.split==Split::Test),
                 "Unknown role or split: "+row.id);
-        require(row.seconds.size() >= 2 && row.seconds.size() == rows.front().seconds.size(),
+        require(!row.seconds.empty() && row.seconds.size() == rows.front().seconds.size(),
                 "Input count: " + row.id);
         require(std::all_of(row.seconds.begin(), row.seconds.end(), valid), "Invalid delay: " + row.id);
         for (double x : row.features) require(std::isfinite(x), "Missing feature: " + row.id);
