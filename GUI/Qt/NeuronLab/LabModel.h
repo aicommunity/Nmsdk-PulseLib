@@ -55,6 +55,12 @@ inline QString textOf(QByteArray data){
     auto s=QString::fromUtf8(data);
     return s.contains(QChar::ReplacementCharacter)?QTextCodec::codecForName("Windows-1251")->toUnicode(data):s;
 }
+inline QString labMarkdown(const QString& path){
+    auto md=textOf(load(path));
+    md.remove(QRegularExpression("<!--.*?-->",QRegularExpression::DotMatchesEverythingOption));
+    return md;
+}
+
 inline QString value(QString ini,QString name,QString fallback={}){
     auto m=QRegularExpression("<"+name+">([^<]+)</"+name+">").match(ini);
     return m.hasMatch()?m.captured(1):fallback;

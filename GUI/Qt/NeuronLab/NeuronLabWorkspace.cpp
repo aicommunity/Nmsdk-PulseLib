@@ -19,7 +19,8 @@ NeuronLabWorkspace::NeuronLabWorkspace(QWidget* parent):QWidget(parent){
         int step=qMax(1,int(current().hz/1500.));
         cursor->setValue(cursor->value()+step);if(cursor->value()==cursor->maximum())replay.stop();
     });
-    if(!catalog.data.isEmpty())setStatus(trLab("Доступно офлайн","Available offline")+QString("   ·   %1 / %2").arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
+    if(!catalog.data.isEmpty())setStatus(trLab("Доступно офлайн · Статьи %1 · Темы %2 · Конфигурации %3","Offline · Articles %1 · Topics %2 · Configurations %3")
+        .arg(catalog.data["publications"].toArray().size()).arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
 }
 NeuronLabWorkspace::~NeuronLabWorkspace(){
     if(process){process->disconnect(this);process->closeWriteChannel();if(!process->waitForFinished(1800)){process->kill();process->waitForFinished(1800);}}
@@ -147,11 +148,19 @@ void NeuronLabWorkspace::saveLayout(){
 }
 void NeuronLabWorkspace::resizeEvent(QResizeEvent* e){
     QWidget::resizeEvent(e);if(width()<850 && work->isVisible())tabs->hide();
+    if(catalog.search)catalog.search->setPlaceholderText(width()<1000?trLab("Поиск","Search"):catalog.search->toolTip());
+    if(auto title=findChild<QLabel*>("catalogTitle")){
+        auto label=labScenario().title;
+        if(title->fontMetrics().horizontalAdvance(label)>title->width())label=trLab("Лаборатория","Lab");
+        title->setText(title->fontMetrics().horizontalAdvance(label)>title->width()?QString():label);
+    }
 }
 void NeuronLabWorkspace::showHome(){
     require(!process,"Running");saveLayout();replay.stop();
     if(changed)archive({},trLab("Черновик","Draft"));
-    recent();stack->setCurrentWidget(landing);time->clear();setStatus(home());
+    recent();stack->setCurrentWidget(landing);time->clear();
+    setStatus(trLab("Доступно офлайн · Статьи %1 · Темы %2 · Конфигурации %3","Offline · Articles %1 · Topics %2 · Configurations %3")
+        .arg(catalog.data["publications"].toArray().size()).arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
 }
 void NeuronLabWorkspace::setStatus(QString text){status->setText(text.simplified());status->setToolTip(text);}
 void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected){
@@ -179,7 +188,11 @@ void NeuronLabWorkspace::explain(){
     QString html;
     for(auto o:catalog.data["articles"].toArray()){
         auto t=o.toObject();if(t["id"].toString()!=article.lesson->currentData().toString())continue;
-        html+="<h3>"+t["title"].toString()+"</h3><p>"+t["text"].toString()+"</p><p><b>"+t["task"].toString()+"</b></p>";
+        html+="<h3>"+t["title"].toString().toHtmlEscaped()+"</h3>";
+        if(!card["variantOnly"].toBool())html+="<p>"+t["text"].toString().toHtmlEscaped()+"</p>";
+        if(!card["topicOnly"].toArray().contains(t["id"]))html+="<p>"+card["variant"].toString().toHtmlEscaped()+"</p>";
+        html+="<b>"+trLab("Возможности исследования","Further exploration")+
+            "</b><p>"+t["task"].toString().toHtmlEscaped()+"</p>";
         for(auto key:t["models"].toVariant().toStringList())html+="<a href='lab:"+key+"'>"+key+"</a> &nbsp; ";
         html+="<p><a href='"+t["url"].toString()+"'>NeuroModeler.ru</a></p>";
         auto limits=t["window"].toArray();
@@ -218,7 +231,7 @@ void NeuronLabWorkspace::explain(){
     }
     auto path=QFileInfo(model.file).absolutePath()+"/README.md";
     if(QFile::exists(path)){
-        QTextDocument doc;doc.setMarkdown(textOf(load(path)));html+="<hr>"+doc.toHtml();
+        QTextDocument doc;doc.setMarkdown(labMarkdown(path));html+="<hr>"+doc.toHtml();
     }
     const auto theme=palette().base().color().lightness()>140?"#126494":"#81d6ed";
     article.text->setHtml("<style>a { color:"+QString(theme)+"; }</style>"+html);

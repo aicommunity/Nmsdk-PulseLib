@@ -171,7 +171,7 @@ void NeuronLabWorkspace::seriesPreset(){
             i=k;break;
         }
         box->setCurrentIndex(qMax(0,i));(box==s.x?s.xs:s.ys)->setText(box==s.x?spec.xs:spec.ys);
-        require(i>=0,trLab("Выберите проект с параметром ","Choose a project containing ")+suffix);
+        require(i>=0,trLab("Выберите конфигурацию с параметром ","Choose a configuration containing ")+suffix);
     }
     // A lesson may focus on recovery after the stimulus. Include the input
     // and the full response when selecting a new plan. The user can then

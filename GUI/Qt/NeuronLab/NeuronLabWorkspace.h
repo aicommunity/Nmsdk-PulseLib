@@ -21,9 +21,16 @@ public:
     double at(int x);
 };
 struct ExperimentCatalogWidget {
-    QComboBox *filter,*kind;
+    QComboBox *filter,*variant;
+    QTabBar* kind;
+    QSplitter *split,*papers;
+    QWidget* metadata;
+    QLabel *heading,*paperTitle,*variantTitle;
     QListWidget *list,*history;
-    QTextBrowser *detail;
+    QTableWidget *configs,*experiments;
+    QTabWidget* details;
+    QTextBrowser *detail,*readme,*abstractText;
+    QPushButton *copy,*explore,*favourite,*recentButton;
     QLineEdit* search;
     QJsonObject data;
 };
@@ -103,6 +110,8 @@ public:
     QPushButton* button(QLayout*,QString,std::function<void()>,QString id={});
     void setupCatalog();
     void refreshCatalog();
+    void selectPaper();
+    void selectTopic();
     void preview();
     void recent();
     void showHome();
