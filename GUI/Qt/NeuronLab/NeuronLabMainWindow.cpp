@@ -101,7 +101,7 @@ void NeuronLabWorkspace::setupCatalog(){
     auto l=new QVBoxLayout(landing);l->setContentsMargins(22,14,22,10);
     auto title=new QLabel(labScenario().title);auto font=title->font();font.setBold(true);font.setPointSizeF(qMax(16.,font.pointSizeF()*1.7));title->setFont(font);
     auto header=line(l);header->addWidget(title);header->addStretch();
-    auto count=new QLabel(trLab("18 статей   ·   68 проектов","18 articles   ·   68 projects"));header->addWidget(count);
+    auto count=new QLabel;header->addWidget(count);
     auto nav=new QWidget;auto actions=new QHBoxLayout(nav);actions->setContentsMargins(0,0,0,0);
     button(actions,trLab("Исторические эксперименты","Historical experiments"),[&]{c.kind->setCurrentIndex(0);c.search->clear();c.filter->setCurrentIndex(0);c.list->setFocus();});
     button(actions,trLab("+ Новый эксперимент","+ New experiment"),[this]{newProject();},"new");

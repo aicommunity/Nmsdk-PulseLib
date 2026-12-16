@@ -274,6 +274,9 @@ void NeuronLabWorkspace::cancel(){
 }
 void NeuronLabWorkspace::nextBlock(){
     if(!process||requestedStop||busy||paused)return;
+    if(record.count()&&record.val(record.count()-1,1)>=duration->value()/1000.-1e-12){
+        process->write("stop\n");process->closeWriteChannel();return;
+    }
     int count=single||!record.count()?1:packet;
     if(speed->currentIndex()&&series.index<0)count=qMax(1,qMin(count,int(.032*model.hz/std::pow(10.,speed->currentIndex()-1))));
     auto idx=record.col(edge);
@@ -316,7 +319,10 @@ void NeuronLabWorkspace::lines(){
         if(requestedStop)return;
         if(now>=duration->value()/1000.-1e-12){process->write("stop\n");process->closeWriteChannel();continue;}
         if(single || pieces.value(3)=="1"||(!before&&record.col(edge)>1&&record.val(0,record.col(edge))>0))paused=true;
-        setStatus(paused?trLab("Пауза","Paused"):trLab("Расчёт","Running"));buttons();
+        QString phase=paused?trLab("Пауза","Paused"):trLab("Расчёт","Running");
+        if(series.index>=0)phase+=QString(" %1 / %2").arg(series.index+1).arg(series.plan["points"].toArray().size());
+        if(cpu>0)phase+=QString(" · %1 µs / %2 · %3 Hz").arg(num(double(cpu)/total/1e3,4)).arg(trLab("такт","tick")).arg(num(1e9*total/cpu,5));
+        setStatus(phase);buttons();
         if(paused){metrics();return;}
         auto wait=speed->currentIndex()&&series.index<0 ? int((total-before)*1e3*std::pow(10.,speed->currentIndex()-1)/model.hz):0;
         QTimer::singleShot(wait,process,[this]{nextBlock();});

@@ -9,7 +9,7 @@ QColor activeColor(double value,double bound,const QPalette& p){
 }
 }
 NeuronMonitorWidget::NeuronMonitorWidget(NeuronLabWorkspace& host,bool mode):w(host),scheme(mode){
-    setMinimumSize(210,mode?90:135);setMouseTracking(true);
+    setMinimumSize(210,mode?70:98);setMouseTracking(true);
     setToolTip(scheme?trLab("Выберите участок. Серые узлы без записи.","Click a section. Grey means unrecorded."):
         trLab("Щелчок ставит курсор, перетаскивание выделяет окно. Двойной щелчок разворачивает график.","Click to seek, drag to measure. Double-click to expand."));
 }
@@ -61,7 +61,7 @@ void NeuronMonitorWidget::drawCells(QPainter& p){
         auto type=node(doc,key).attribute("Class");
         if(type.contains("Statistic")||type.contains("Mux"))continue;
         if(!key.contains('.')||type.contains("Membr")||type.contains("Synapse")||key.endsWith("LTZone")){
-            names.append(key);group[key]=type.contains("Generator")?0:type.contains("Synapse")?1:type.contains("Membr")?2:key.endsWith("LTZone")?3:4;
+            names.append(key);group[key]=(type.contains("Generator")||type=="NPulseSchedule")?0:type.contains("Synapse")?1:type.contains("Membr")?2:key.endsWith("LTZone")?3:4;
         }
     }
     if(!names.size())return;
@@ -243,11 +243,15 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
         if(hi==lo){hi+=.5;lo-=.5;}
         auto y=[&](double v){return bottom-(bottom-top)*(v-lo)/(hi-lo);};
         auto trace=[&](QVector<Bucket>& bins,QColor color,bool secondary){
+            const bool pulse=t.input(c)||t.spikes(c);
             QPainterPath path;bool first=true;
             for(int j=0;j<bins.size();++j){
                 auto& bin=bins[j];if(bin.low>bin.high)continue;
                 if(first){path.moveTo(x0+j,y(bin.first));first=false;}
-                else path.lineTo(x0+j,y(bin.first));
+                else {
+                    if(pulse)path.lineTo(x0+j,path.currentPosition().y());
+                    path.lineTo(x0+j,y(bin.first));
+                }
                 if(bin.high>bin.low){path.lineTo(x0+j,y(bin.low));path.lineTo(x0+j,y(bin.high));path.lineTo(x0+j,y(bin.last));}
             }
             p.setPen(QPen(color,secondary?2:1.55,secondary?Qt::DashLine:Qt::SolidLine));p.drawPath(path);
