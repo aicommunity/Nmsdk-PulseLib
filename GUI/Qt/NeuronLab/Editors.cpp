@@ -117,8 +117,9 @@ QString clonePart(Project& p,QString from,QString parent,QString label){
         auto x=node(*doc,from).cloneNode(true).toElement();require(!x.isNull(),from);
         auto list=node(*doc,parent).firstChildElement("Components");require(!list.isNull(),"Components");
         x.setTagName(name);list.appendChild(x);list.setAttribute("Size",list.childNodes().count());
-        if(parent.isEmpty()&&!prop(x,"Coord").isEmpty())put(x,"Coord",QString("%1 %2 1").arg(35+i*4).arg(10+i*6));
+
     }
+    placeNewComponent(p,to,from);
     for(auto pair:links(p.model))if(under(pair.a,from)&&under(pair.b,from)){
         pair.a=to+pair.a.mid(from.size());pair.b=to+pair.b.mid(from.size());wire(p.model,pair);
     }
@@ -162,7 +163,9 @@ void NeuronLabWorkspace::setupEditor(){
     l->addWidget(ed.action);ed.source=combo();ed.dest=combo();auto link=line(l);link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
     button(l,trLab("Применить к копии","Apply on copy"),[this]{transform();},"applyStructure");
     ed.watch=new QLineEdit;ed.watch->setPlaceholderText(trLab("Доп. выходы через |","Additional outputs, separated by |"));l->addWidget(ed.watch);
-    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this](QString key){selection=key;properties();scheme->update();});
+    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this](QString key){selection=key;properties();scheme->update();
+        if(diagram){diagram->canvas->selectPath(key);diagram->pin->setEnabled(diagram->canvas->nodes.contains(key));
+            diagram->pin->setChecked(diagram->pinned.contains(key));diagram->readout();}});
     connect(ed.more,&QCheckBox::toggled,this,[this]{properties();});
     connect(ed.find,&QLineEdit::textChanged,this,[this]{properties();});
     connect(ed.props,&QTableWidget::currentCellChanged,this,[&](int i,int,int,int){
@@ -225,6 +228,7 @@ void NeuronLabWorkspace::rebuild(QString path){
     editor.nodes->setCurrentText(path);selection=editor.nodes->currentText();editor.dest->setCurrentText(path);
     stim.source->setCurrentText(generator);properties();readStimulus();scheme->update();
     if(model.hz>0)rate->setValue(model.hz);
+    diagram->rebuild();
 }
 void NeuronLabWorkspace::change(std::function<void(Project&)> op,QString selected){
     require(!process&&!model.file.isEmpty(),"Model unavailable");
@@ -306,7 +310,7 @@ void NeuronLabWorkspace::transform(){
         };
         connectParts(src,dst);if(op==7)connectParts(dst,src);
     });
-    if(!selected.isEmpty())editor.nodes->setCurrentText(selected);
+    if(!selected.isEmpty())diagram->select(selected,true);
 }
 namespace {
 class Timeline final:public QWidget{

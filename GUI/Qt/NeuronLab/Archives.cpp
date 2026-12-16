@@ -40,6 +40,7 @@ QJsonObject NeuronLabWorkspace::snapshot()const{
             if(original.get(id)!=model.get(id))changes[id]=model.get(id);
         }
     }
+    data["diagram"]=diagram->state();
     data["metrics"]=metrics;data["changes"]=changes;return data;
 }
 void NeuronLabWorkspace::archive(QString dir,QString state){
@@ -58,7 +59,7 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
             }
         }
     }
-    if(!QFile::exists(dir+"/model/project.ini")&&!model.file.isEmpty())model.publish(dir+"/model");
+    if(!portableSeries&&!model.file.isEmpty()&&(!QFile::exists(dir+"/model/project.ini")||dir==directory))model.publish(dir+"/model");
     if(!portableSeries&&!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",record);
     if(!portableSeries&&!directory.isEmpty()&&dir!=directory&&QFile::exists(directory+"/assembled.xml"))save(dir+"/assembled.xml",load(directory+"/assembled.xml"));
     if(!original.file.isEmpty())original.publish(dir+"/base");
@@ -85,7 +86,9 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         editor.watch->setText(meta["keys"].toString());notes->setPlainText(meta["notes"].toString());
         bindTrace();cmp.signal->setCurrentText(meta["column"].toString());cmp.other->setCurrentText(meta["reference"].toString());
         cmp.input->setCurrentText(meta["stimulus"].toString());cursor->setValue(meta["cursor"].toInt());cmp.zoom->setChecked(meta["zoom"].toBool());
-        view->setCurrentIndex(meta["view"].toInt());cmp.overlay->setChecked(meta["overlay"].toBool());directory=dir;
+        if(record.count()&&QFile::exists(dir+"/assembled.xml")) diagram->setAssembled(Project::parse(load(dir+"/assembled.xml")));
+        diagram->restore(meta["diagram"].toObject());
+        view->setCurrentIndex(meta["view"].toInt());layoutView();cmp.overlay->setChecked(meta["overlay"].toBool());directory=dir;
         if(meta.contains("series")){
             auto& s=series;s.folder=dir;s.plan=meta["series"].toObject();
             s.x->setCurrentText(s.plan["x"].toString());s.y->setCurrentText(s.plan["y"].toString());s.metric->setCurrentIndex(s.plan["metric"].toInt());
@@ -229,7 +232,7 @@ void NeuronLabWorkspace::exportData(QString type){
         auto report=QString("<!doctype html><meta charset='utf-8'><style>body{font:15px sans-serif;max-width:970px;margin:auto;color:#183748}img{max-width:100%}td,th{padding:4px 10px;border-bottom:1px solid #cdd}pre{white-space:pre-wrap}</style><h1>")+name->text().toHtmlEscaped()+"</h1>";
         report+="<p>NeuroModeler "+QCoreApplication::applicationVersion()+" · "+num(t.hz)+" Hz · "+num(t.count())+" · "+num(left())+" … "+num(right())+" s</p>";
         report+="<p>"+notes->toPlainText().toHtmlEscaped()+"</p><p>"+cmp.signal->currentText().toHtmlEscaped()+" / "+cmp.other->currentText().toHtmlEscaped()+"</p>";
-        report+=image(scheme)+image(plot)+htmlTable(cmp.results);
+        report+=diagram->report()+image(plot)+htmlTable(cmp.results);
         report+="<p>t0 → t1 · RMSE · Δt ±0.25 ms · ISI ≤ 20 ms</p>";
         report+="<pre>"+article.text->toPlainText().toHtmlEscaped()+"</pre>";
         if(!series.plan.isEmpty()){

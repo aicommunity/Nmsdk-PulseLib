@@ -23,10 +23,10 @@ void NeuronMonitorWidget::mousePressEvent(QMouseEvent* e){
         for(auto& hit:targets)if(hit.first.contains(e->pos())){
             auto item=hit.second;
             if(item.contains(".Channels[")){
-                w.cmp.group->setCurrentIndex(0);w.cmp.signal->setCurrentText(item);return;
+                if(w.current().col(item)<2){w.setStatus(trLab("Канал не записан","Channel not recorded"));return;}
+                int tick=w.cursor->value();w.cmp.group->setCurrentIndex(0);w.cursor->setValue(tick);w.cmp.signal->setCurrentText(item);return;
             }
-            w.editor.nodes->setCurrentText(item);w.selection=item;
-            for(int i=0;i<w.cmp.signal->count();++i)if(under(w.cmp.signal->itemText(i),item)){w.cmp.signal->setCurrentIndex(i);break;}
+            w.diagram->select(item);
             update();break;
         }
     }else if(w.current().count()){anchor=e->pos().x();w.seek(at(anchor));}
@@ -44,7 +44,10 @@ void NeuronMonitorWidget::mouseReleaseEvent(QMouseEvent* e){
     anchor=-1;
 }
 void NeuronMonitorWidget::mouseDoubleClickEvent(QMouseEvent*){
-    if(!scheme)w.scheme->setVisible(!w.scheme->isVisible());
+    if(!scheme){
+        if(w.view->currentIndex()==5)w.diagram->withPlot->click();
+        else w.scheme->setVisible(!w.scheme->isVisible());
+    }else if(this==w.scheme)w.view->setCurrentIndex(5);
 }
 void NeuronMonitorWidget::paintEvent(QPaintEvent*){
     QPainter p(this);p.fillRect(rect(),palette().base());p.setRenderHint(QPainter::Antialiasing);
@@ -53,124 +56,100 @@ void NeuronMonitorWidget::paintEvent(QPaintEvent*){
 }
 void NeuronMonitorWidget::drawCells(QPainter& p){
     const auto& t=w.current();
-    if(w.model.file.isEmpty()){p.drawText(rect(),Qt::AlignCenter,trLab("Запись без схемы","Recording without a diagram"));return;}
-    auto doc=w.model.model;
-    QStringList names;QHash<QString,int> group,channels;
-    auto all=paths(doc);
-    for(auto key:all){
-        auto type=node(doc,key).attribute("Class");
-        if(type.contains("Statistic")||type.contains("Mux"))continue;
-        if(!key.contains('.')||type.contains("Membr")||type.contains("Synapse")||key.endsWith("LTZone")){
-            names.append(key);group[key]=(type.contains("Generator")||type=="NPulseSchedule")?0:type.contains("Synapse")?1:type.contains("Membr")?2:key.endsWith("LTZone")?3:4;
+    if(w.model.file.isEmpty()){
+        p.drawText(rect(),Qt::AlignCenter,trLab("Запись без схемы","Recording without a diagram"));return;
+    }
+    const auto cell=this==w.diagram->sections?w.diagram->level:w.selection.section('.',0,0);
+    const int fh=fontMetrics().height();
+    const auto model=node(w.model.model,cell);
+    const bool article=model.attribute("Class")=="NArticleNeuron" && w.model.get(cell+".Mode")!="2";
+    const int nd=article?w.model.get(cell+".Nd").toInt():0;
+    const int count=article?nd+w.model.get(cell+".Ns").toInt():0;
+    int top=fh+12;
+    if(count>0 && this==w.diagram->sections && height()>fh*8){
+        // Channel traces and the total output are distinct observations.
+        // Old archives often contain only the latter.
+        auto summary=trLab("Сегменты дендрита","Dendrite sections")+"  "+QString::number(nd)
+            +"     "+trLab("Участки сомы","Soma sections")+"  "+QString::number(count-nd)
+            +"     "+trLab("Синапсы","Synapses")+"  "+w.model.get(cell+".Nsyn");
+        auto drawLine=[&](QString text){
+            p.drawText(QRect(8,top,width()-16,fh+4),Qt::AlignVCenter|Qt::AlignLeft,
+                fontMetrics().elidedText(text,Qt::ElideRight,width()-16));
+            top+=fh+7;
+        };
+        drawLine(summary);
+        int c=t.col(cell+".Output[0]");
+        if(c>=2)drawLine(trLab("Выход нейрона","Neuron output")+"   "+t.names[c]+"  =  "+num(t.val(w.cursor->value(),c))+" "+t.unit(c));
+        if(t.col(cell+".Channels[0]")<0)
+            drawLine(trLab("В записи нет значений отдельных участков. «Пуск» запишет их для этой модели.",
+                           "This record has no section values. Run the model to record them."));
+    }
+    const int available=qMax(fh+4,height()-top-4);
+    QStringList names,labels;
+    auto caption=trLab("Активность","Activity")+"   ·   "+cell;
+    if(count>0){
+        caption+=trLab("   ·   Дендрит → сома     − / +","   ·   Dendrite → soma     − / +");
+        for(int i=0;i<count;++i){
+            names<<cell+".Channels["+QString::number(i)+"]";
+            labels<<(i<nd?"D":"S")+QString::number(i<nd?i+1:i-nd+1);
         }
+    }else{
+        // Only measurements are shown here. Component topology always lives
+        // in the Rdk diagram, including when a recording has no channel.
+        if(!w.selection.isEmpty())names<<w.selection;
+        for(auto e=model.firstChildElement("Components").firstChildElement();!e.isNull();e=e.nextSiblingElement()){
+            auto path=cell+"."+e.tagName();
+            if(!names.contains(path)&&(e.attribute("Class").contains("Membr")||w.diagram->channels.contains(path)))names<<path;
+        }
+        if(names.size()<=1)for(auto item=w.model.model.documentElement().firstChildElement("Model").firstChildElement("Components").firstChildElement();
+            !item.isNull();item=item.nextSiblingElement()){
+            auto path=item.tagName();
+            if(!names.contains(path)&&w.diagram->channels.contains(path))names<<path;
+        }
+        for(const auto& name:names)labels<<name.section('.',-1);
     }
     if(!names.size())return;
-    // Collapse synapses first in the overview. Keep the selected branch inspectable.
-    const auto selected=w.selection;
-    const auto cell=selected.section('.',0,0);
-    int fh=fontMetrics().height();
-    auto collapse=[&](int column){
-        int limit=qMax(2,(height()-fh-10)/(fh+8));
-        QStringList set;
-        for(auto n:names)if(group[n]==column)set<<n;
-        if(set.size()<=limit)return;
-        for(auto n:set)if(n!=selected&&!under(selected,n))names.removeOne(n);
-        if(column==2){
-            for(auto n:set)if(under(n,cell)&&!names.contains(n)&&--limit>0)names<<n;
+    int maxColumns=qMax(1,(width()-12)/(article?90:152));
+    int columns=qMin(int(names.size()),maxColumns);
+    int rows=qMax(1,qMin((int(names.size())+columns-1)/columns,available/(fh*(article?3:2)+10)));
+    int total=rows*columns;
+    offset=qBound(0,offset,qMax(0,int(names.size())-total));
+    if(names.size()>total)caption+="    "+QString::number(offset+1)+"–"+QString::number(offset+total)+"/"+QString::number(names.size())+trLab(" · колесо"," · scroll");
+    caption+=trLab("    Серый — нет записи","    Grey — unrecorded");
+    p.drawText(QRect(8,3,width()-16,fh+4),Qt::AlignLeft|Qt::AlignVCenter,fontMetrics().elidedText(caption,Qt::ElideRight,width()-16));
+    int span=qMin(260,(width()-12)/columns),dy=qMin(available/rows,fh*(article?4:3)+18);
+    for(int k=0;k<total&&k+offset<names.size();++k){
+        int i=k+offset;
+        QRect tile(7+k%columns*span,top+k/columns*dy,span-5,dy-4);
+        auto key=names[i];
+        if(article){
+            p.setPen(palette().text().color());
+            p.drawText(tile.adjusted(0,0,0,0),Qt::AlignHCenter|Qt::AlignTop,labels[i]);
+            tile.adjust(0,fh+2,0,0);
         }
-    };
-    collapse(1);collapse(2);collapse(3);
-    if(names.size()>18){
-        QStringList subset;
-        for(auto n:names)if(under(n,cell))subset<<n;
-        for(auto n:names)if(!subset.contains(n)&&subset.size()<12)subset<<n;
-        names=subset;
-    }
-    const QSet<QString> visible(names.begin(),names.end());
-    auto parent=[&](QString key){
-        while(!key.isEmpty()&&!visible.contains(key))key=key.contains('.')?key.section('.',0,-2):QString{};
-        return key;
-    };
-    QSet<QString> active;
-    for(int col=2;col<t.names.size();++col){
-        auto key=t.names[col],part=parent(key.section('.',0,-2));
-        if(part.isEmpty())continue;
-        if((t.spikes(col)||t.input(col))&&t.val(w.cursor->value(),col)>0)active.insert(part);
-        if(key==part+".Output"||key==part+".SumPotential"||key==part+".Output[0]"||key==part+".ExcChannel.Output"||key==part+".Signal")
-            if(!channels.contains(part)||key.endsWith("SumPotential")||key.endsWith("Output[0]"))channels[part]=col;
-    }
-    QVector<int> sizes(5),rows(5);QMap<QString,QRect> boxes;
-    for(auto key:names)++sizes[group[key]];
-    int cols=5-sizes.count(0);
-    const auto article=node(doc,cell).attribute("Class")=="NArticleNeuron" && w.model.get(cell+".Mode")!="2";
-    const auto parts=article?w.model.get(cell+".Ns").toInt()+w.model.get(cell+".Nd").toInt():0;
-    int preview=parts>0&&height()>120?fh+15:0;
-    int cw=(width()-12)/qMax(cols,1),ymax=height()-fh-9-preview;
-    for(auto key:names){
-        int g=group[key],column=g;
-        for(int i=0;i<g;++i)if(!sizes[i])--column;
-        int pitch=qMax(5,ymax/sizes[g]),h=qMin(fh+13,qMax(4,pitch-4));
-        boxes[key]=QRect(12+column*cw,6+rows[g]++*pitch+(pitch-h)/2,cw-16,h);
-    }
-    auto lines=links(doc);QSet<QString> seen;
-    for(auto a:links(doc))if(node(doc,a.b).attribute("Class").contains("Mux")){
-        for(auto b:links(doc))if(b.a==a.b)lines.append({a.a,a.port,b.b,b.input});
-    }
-    for(auto pair:lines){
-        auto a=parent(pair.a),b=parent(pair.b);
-        if(!boxes.contains(a)||!boxes.contains(b)||a==b||seen.contains(a+"|"+b))continue;
-        seen.insert(a+"|"+b);
-        auto u=boxes[a].center(),v=boxes[b].center();
-        int col=t.col(pair.a+"."+pair.port);bool fire=col>=2&&(t.spikes(col)||t.input(col))&&t.val(w.cursor->value(),col)>0;
-        p.setPen(QPen(fire?QColor("#eb8c48"):QColor("#8b9fad"),fire?3:1.45));
-        QPainterPath edge;edge.moveTo(u);
-        if(u.x()==v.x())edge.quadTo(u.x()+cw*.58,(u.y()+v.y())*.5,v.x(),v.y());
-        else edge.cubicTo((u.x()+v.x())/2,u.y(),(u.x()+v.x())/2,v.y(),v.x(),v.y());
-        p.drawPath(edge);
-        QLineF arrow(edge.pointAtPercent(.5),edge.pointAtPercent(.46));
-        if(arrow.length()>0){
-            arrow.setLength(6);arrow.setAngle(arrow.angle()+28);p.drawLine(arrow);
-            arrow.setAngle(arrow.angle()-56);p.drawLine(arrow);
-        }
-        if(fire){p.setBrush(QColor("#eb8c48"));p.drawEllipse(edge.pointAtPercent(.5),4,4);}
-    }
-    for(auto key:names){
-        auto r=boxes[key];int col=channels.value(key,-1);
-        auto v=t.val(w.cursor->value(),col);
-        auto color=active.contains(key)?QColor("#f0a445"):activeColor(v,t.unit(col)=="pulse"?1.:.1,palette());
-        bool selected=key==w.selection;
-        p.setBrush(color);p.setPen(QPen(selected?QColor("#e0793b"):color.darker(125),selected?2.5:1));
-        p.drawRoundedRect(r,6,6);
-        if(r.height()>=fh){
+        for(int part=0;part<(article?2:1);++part){
+            QString path=part?cell+".Channels["+QString::number(i+count)+"]":key;
+            int c=article?t.col(path):w.diagram->channels.value(path,-1);
+            auto val=t.val(w.cursor->value(),c);
+            QRect r=tile;
+            if(article){r.setHeight(tile.height()/2);r.translate(0,r.height()*part);}
+            if(r.height()<2)continue;
+            auto color=activeColor(val,1.,palette());
+            if(c>=2 && (t.spikes(c)||t.input(c)) && val>0)color=QColor("#f0a445");
+            p.setBrush(color);p.setPen(QPen(w.channel()==c&&c>=2?QColor("#d68422"):color.darker(115),1.5));
+            p.drawRoundedRect(r,4,4);
             p.setPen(color.lightness()>145?Qt::black:Qt::white);
-            auto text=key.section('.',-1)+"  "+num(v,4);
-            p.drawText(r.adjusted(4,0,-4,0),Qt::AlignCenter,fontMetrics().elidedText(text,Qt::ElideRight,qMax(1,r.width()-8)));
+            QString number=std::isfinite(val)?num(val,4)+" "+t.unit(c):QStringLiteral("—");
+            if(!article)number=fontMetrics().elidedText(labels[i],Qt::ElideMiddle,r.width()-8)+(r.height()>2*fh+3?"\n":"  ")+number;
+            else number=(part?"+  ":"−  ")+number;
+            if(r.height()>=fh)p.drawText(r.adjusted(3,0,-3,0),Qt::AlignCenter,number.contains('\n')?number:fontMetrics().elidedText(number,Qt::ElideRight,r.width()-6));
+            targets.append({r,path});
         }
-        targets.append({r,key});
     }
-    p.setPen(palette().text().color());
-    if(preview){
-        auto prefix=cell+".Channels[";
-        int drawn=qMin(parts,qMax(1,(width()-24)/20)),n=w.model.get(cell+".Nd").toInt();
-        for(int i=0;i<drawn;++i){
-            int span=(width()-16)/drawn;QRect tile(8+span*i,ymax+7,span-3,preview-6);
-            for(int polarity=0;polarity<2;++polarity){
-                QString port=prefix+QString::number(i+parts*polarity)+"]";int c=t.col(port);
-                auto v=t.val(w.cursor->value(),c);
-                QRect half=tile;half.setHeight(tile.height()/2);half.translate(0,polarity*half.height());
-                p.fillRect(half,activeColor(v,1.,palette()));targets.append({half,port});
-            }
-            if(span>42){
-                auto label=(i<n?"D":"S")+QString::number(i<n?i+1:i-n+1);
-                p.setPen(palette().base().color().lightness()>145?Qt::black:Qt::white);p.drawText(tile,Qt::AlignCenter,label);
-            }
-        }
-        p.setPen(palette().text().color());
-    }
-    QString caption=trLab("Серый — нет записи","Grey means unavailable")+"   ·   "+w.selection;
-    if(preview)caption+=trLab(" · Каналы − / +, от конца к соме"," · Channels − / +, tip to soma");
-    if(names.size()<group.size())caption+="  ·  "+QString::number(names.size())+"/"+QString::number(group.size());
-    p.drawText(QRect(8,height()-fh-3,width()-16,fh),Qt::AlignLeft,caption);
+}
+void NeuronMonitorWidget::wheelEvent(QWheelEvent* e){
+    if(!scheme){QWidget::wheelEvent(e);return;}
+    offset=qMax(0,offset+(e->angleDelta().y()<0?1:-1));update();e->accept();
 }
 void NeuronMonitorWidget::drawGraph(QPainter& p){
     auto& t=w.current();int primary=w.channel();

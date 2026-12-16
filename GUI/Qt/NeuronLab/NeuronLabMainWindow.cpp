@@ -73,6 +73,7 @@ bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
     return true;
 }
 void NeuronLabMainWindow::suspend(){
+    workspace->diagram->popout(false);
     workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());hide();
 }
 bool NeuronLabMainWindow::canExit(){

@@ -1,5 +1,6 @@
 #pragma once
 #include "LabTrace.h"
+#include "NeuronLabDiagram.h"
 namespace NMSDK::lab {
 void expandArticleProperties(Project&);
 QString cloneInhibitor(Project&);
@@ -9,7 +10,8 @@ public:
     NeuronLabWorkspace& w;
     bool scheme;
     QVector<QPair<QRect,QString>> targets;
-    int anchor=-1;
+    int anchor=-1,offset=0;
+    void wheelEvent(QWheelEvent*) override;
     NeuronMonitorWidget(NeuronLabWorkspace&,bool);
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
@@ -93,6 +95,10 @@ public:
     QSpinBox* rate;
     QLabel *status,*name,*time,*info;
     NeuronMonitorWidget *scheme,*plot;
+    NeuronLabDiagram* diagram=nullptr;
+    QWidget *signalsBar,*limitsBar;
+    QPushButton* diagramButton;
+    int previousView=0;
     QProcess* process=nullptr;
     QElapsedTimer clock;
     QTimer replay;

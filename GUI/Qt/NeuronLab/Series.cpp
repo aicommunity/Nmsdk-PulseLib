@@ -276,7 +276,9 @@ void NeuronLabWorkspace::openPoint(int i){
     auto list=series.plan["points"].toArray();require(!process&&i>=0&&i<list.size()&&list[i].toObject()["done"].toBool(),trLab("Нет записи","Point not recorded"));
     auto folder=childFile(series.folder,list[i].toObject()["folder"].toString());
     Project p;p.open(folder+"/model/project.ini");Trace t;t.open(folder+"/trace");
-    model=p;record=t;directory=folder;rebuild(selection);bindTrace();series.rows->selectRow(i);buttons();
+    diagram->reset();model=p;record=t;directory=folder;rebuild(selection);
+    if(QFile::exists(folder+"/assembled.xml"))diagram->setAssembled(Project::parse(load(folder+"/assembled.xml")));
+    bindTrace();series.rows->selectRow(i);buttons();
     cmp.signal->setCurrentText(series.plan["channel"].toString());scheme->show();
     setStatus(folder);
 }
