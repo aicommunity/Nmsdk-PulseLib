@@ -15,6 +15,7 @@ See file license.txt for more information
 
 #include "NPulseLibrary.h"
 #include "NArticleNeuron.h"
+#include "NPulseSchedule.h"
 #include "NPulseProfile.h"
 #include "NPulseGridChannels.h"
 #include "NPulseChannelV01.h"
@@ -134,6 +135,11 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("PulseLTZone");
  cont->Default();
  UploadClass("NPulseLTZoneIaFGrid",cont);
+
+ cont=new NPulseSchedule;
+ cont->SetName("PulseSchedule");
+ cont->Default();
+ UploadClass("NPulseSchedule",cont);
 
  cont=new NArticleNeuron;
  cont->SetName("ArticleNeuron");
