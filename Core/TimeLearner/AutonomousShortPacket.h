@@ -318,7 +318,13 @@ inline Packet earlyMaximum(Packet early,const Branch& b) {
     return early;
 }
 
-inline Branch trainBranch(Packet t) {
+struct Projection {
+    int site, peakTick, limitingPanel, limitingTick, projectedTick, isolatedOffset;
+    double gap, amplitudeError;
+    Point position, step;
+};
+
+inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr) {
     auto p=panel(t);
     const auto src=transmitter(t,1400);
     Design base=initial(t,src);
@@ -341,11 +347,23 @@ inline Branch trainBranch(Packet t) {
         for(size_t i=0;i<values.size();++i) s.observe(values[i],int(i));
         // When the later third impulse limits separation at the anchor,
         // project onto the next sample. Final checks use the actual peak.
-        if ((b.extension || (!moved && s.worst==2)) && pass>=2 && s.high<=s.low && s.tick==base.anchor) {
+        const int natural=s.tick;
+        // If the limiting neighbour peaks at the anchor while the target
+        // peaks one tick earlier, follow that competing maximum as well.
+        if (!moved && s.worst==2 && pass>=2 && s.high<=s.low &&
+            s.tick+1==base.anchor && peak(values[2])==base.anchor) {
+            s.tick=base.anchor;
+            s.high=values[0][s.tick];
+        } else if ((b.extension || (!moved && s.worst==2)) && pass>=2 && s.high<=s.low && s.tick==base.anchor) {
             ++s.tick;
             s.high=values[0][s.tick];
         }
         const auto solo=response(b,src,true);
+        if(history) {
+            const int k=peak(solo,base.anchor-6,base.anchor+7);
+            history->push_back({m,natural,s.worst,peak(values[s.worst],0,s.worst?1400:520),
+                s.tick,k-base.anchor,values[0][natural]-s.low,solo[k]-base.reference,x,{}});
+        }
         const int center=peak(solo,base.anchor-2,base.anchor+3);
         double violation=0;
         int outside=0;
@@ -414,6 +432,7 @@ inline Branch trainBranch(Packet t) {
             for(int j=0;j<3;++j)
                 delta[j]=std::max(low[j]-x[j],std::min(high[j]-x[j],delta[j]));
         }
+        if(history)history->back().step=delta;
         // A saturated middle delay with a still dominant late third
         // neighbour warrants one new site and a fresh isolated fit.
         if(pass>=4 && !moved && s.worst==2 && x[0]>=.02498*(m-1) && delta[0]>=-1.e-6
