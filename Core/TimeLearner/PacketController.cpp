@@ -521,7 +521,13 @@ struct PacketController::Session {
         if(++index!=17)return;
         index=0;
         if(++pass==1){
-            r.threshold=ShortPacket::calibratedThreshold(early,late,foils);
+            double lower=early;
+            if(fitted.contains("stability")) {
+                auto quality=Object(fitted["stability"]);
+                Require(std::abs(Number(quality["high"])-late)<1.e-10,"packet_target_prediction");
+                lower=std::max(lower,Number(quality["low"]));
+            }
+            r.threshold=ShortPacket::calibratedThreshold(lower,late,foils);
             r.phase="Confirm";
         }else if(pass==2)r.phase="Repeat";
         else{
@@ -550,7 +556,7 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
-                           const std::string& model,const std::string& traceDirectory){
+                           const std::string& model,const std::string& traceDirectory,bool robust){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     const bool start=request && !latched;
@@ -565,8 +571,9 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.target=target;s.calibration=calibration;s.inputs=patterns;
             const auto ticks=ReadTicks(QJsonDocument::fromJson(QByteArray::fromStdString(target)).array());
             const QString method=axon?"stem":"branch";
-            const QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
+            QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
+            if(robust)binding["stability_version"]=1;
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
             if(start){
                 s.panel={ticks};
@@ -576,7 +583,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                     Require(std::find(s.panel.begin(),s.panel.end(),row)==s.panel.end(),"packet_duplicate");
                     s.panel.push_back(row);
                 }
-                s.fitted=PacketFit::train(method,ticks);
+                s.fitted=PacketFit::train(method,ticks,nullptr,robust);
                 s.fitted["binding"]=key;
                 r.phase="Measure";
             }else{
@@ -597,6 +604,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
         if(!session)return;
         auto& s=*session;
         if(!request && !r.calibrated){reset();return;}
+        Require(s.fitted.contains("stability")==robust,"packet_robustness_changed");
         Require(s.target==target && s.calibration==calibration && owner.GetTimeStep()==20000,
                 "packet_settings_changed");
         if(s.inputs!=patterns){
