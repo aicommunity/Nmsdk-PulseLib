@@ -287,6 +287,8 @@ void setupNeuron(Net node, const TrainingRequest& request)
     if (learner)
     {
         update(learner->ExperimentMode,false);
+        check(config.compatibility>=0 && config.compatibility<=2,"Invalid HistoricalCompatibility");
+        update(learner->HistoricalCompatibility,config.compatibility);
         if (!existing)
         {
             learner->ClearTrainingStructure();
@@ -506,7 +508,10 @@ SessionView StructuralTrainingSession::inspect() const
                     config.addedResistance = n.SynapseResistanceStep.GetData();
                 });
                 if (auto* l = dynamic_cast<NNeuronLearner*>(node.Get()))
+                {
                     config.preset = l->UseAutoPreset.GetData();
+                    config.compatibility = l->HistoricalCompatibility.GetData();
+                }
                 if (auto* t = dynamic_cast<NNeuronTrainer*>(node.Get()))
                 {
                     config.normalization = t->AmplitudeNormalizationMode.GetData();
@@ -681,7 +686,10 @@ void StructuralTrainingSession::present(const SpikePattern& pattern, double thre
             for(int i=0;i<int(pattern.seconds.size());++i)
             {
                 auto source=need<NPulseGeneratorTransit>(net.subject,"Source"+std::to_string(i+1));
-                check(std::abs(source->Delay.GetData()-n.Delay.GetData()-pattern.seconds[i])<1e-10,
+                double expected=pattern.seconds[i];
+                if(auto* learner=dynamic_cast<NNeuronLearner*>(net.subject.Get()))
+                    expected=learner->EffectiveDelay(expected);
+                check(std::abs(source->Delay.GetData()-n.Delay.GetData()-expected)<1e-10,
                     "Generator did not receive pattern "+pattern.id+", input "+std::to_string(i+1));
             }
         });
@@ -691,16 +699,16 @@ void StructuralTrainingSession::present(const SpikePattern& pattern, double thre
 
 void StructuralTrainingSession::beginHistorical(int protocol, double limit)
 {
-    check((protocol==1 || protocol==2) && limit>0,"Invalid file protocol");
+    check((protocol==1 || protocol==2 || protocol==4 || protocol==5) && limit>0,"Invalid file protocol");
     check(modelTick()==0,"Open a fresh working copy before replay");
     p->access([&](Network& net, UNet&){
         auto n=dynamic_cast<NNeuronLearner*>(net.subject.Get());
         check(n && n->ExperimentMode.GetData() && n->ExperimentNum.GetData()==protocol,
               "Loaded model and native protocol differ");
-        check(n->FileExperimentEpoch()==1 && n->IsNeedToTrain.GetData()==(protocol==2),
+        check(n->FileExperimentEpoch()==1 && n->IsNeedToTrain.GetData()==(protocol!=1),
               "Invalid initial training state");
         p->historyCounter=n->CompletedPresentations();
-        p->state=protocol==2?Phase::Training:Phase::Checking;
+        p->state=protocol!=1?Phase::Training:Phase::Checking;
     });
     // Do not call begin(): it configures a managed presentation and would
     // replace both the initial neuron and the native input-file sequence.
@@ -720,6 +728,7 @@ HistoricalFrame StructuralTrainingSession::tickHistorical()
         auto n=dynamic_cast<NNeuronLearner*>(net.subject.Get());
         check(n && n->NumInputDendrite.GetData()==5,"Unexpected historical neuron");
         event.epoch=n->FileExperimentEpoch();
+        event.primary=n->PrimaryPending();
         event.active=n->ExperimentMode.GetData();
         event.training=n->IsNeedToTrain.GetData();
         event.trained=n->CompletedPresentations()!=p->historyCounter;

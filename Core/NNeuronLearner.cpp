@@ -20,6 +20,7 @@ See file license.txt for more information
 #define NOMINMAX
 #endif
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include "NNeuronLearner.h"
 #include "AmplitudeNormalization.h"
@@ -73,7 +74,7 @@ std::string MakeLearnerExcSynapsePath(const int dendrite_index1, const int segme
  return MakeLearnerDendriteName(dendrite_index1, segment_index1) + std::string(".ExcSynapse") + sntoa(synapse_index1);
 }
 
-double GetSafeIterationLength(const double spikes_frequency, const int time_step)
+double GetSafeIterationLength(const double spikes_frequency, const int time_step, bool historicalWindow)
 {
  const double kMinIterationLength = 1.0e-6;
  if(spikes_frequency <= 0.0 || time_step <= 0)
@@ -83,6 +84,14 @@ double GetSafeIterationLength(const double spikes_frequency, const int time_step
  if(raw_length < kMinIterationLength)
   return kMinIterationLength;
 
+ // Compare elapsed time halfway between the last two grid points.
+ // The left endpoint counts as the first sample. This avoids an extra
+ // sample from cancellation at large absolute model times.
+ if(historicalWindow)
+ {
+  const double ticks = std::floor(time_step / spikes_frequency);
+  if(ticks>=2) return (ticks-1.5)/time_step;
+ }
  return raw_length;
 }
 }
@@ -93,6 +102,7 @@ double GetSafeIterationLength(const double spikes_frequency, const int time_step
 // --------------------------
 
 NNeuronLearner::NNeuronLearner(void):
+ HistoricalCompatibility("HistoricalCompatibility",this,&NNeuronLearner::SetHistoricalCompatibility),
  StructureBuildMode("StructureBuildMode",this,&NNeuronLearner::SetStructureBuildMode),
  PulseGeneratorClassName("PulseGeneratorClassName",this,&NNeuronLearner::SetPulseGeneratorClassName),
  NeuronClassName("NeuronClassName",this,&NNeuronLearner::SetNeuronClassName),
@@ -148,6 +158,22 @@ NNeuronLearner::~NNeuronLearner(void)
 // --------------------------
 // Методы упраления параметрами
 // --------------------------
+
+/// Выбор условий воспроизведения для данного Learner.
+bool NNeuronLearner::SetHistoricalCompatibility(const int& value)
+{
+ if(value<Current || value>Iris2022) return false;
+ Ready = false;
+ return true;
+}
+
+double NNeuronLearner::EffectiveDelay(double seconds) const
+{
+ // Round only the effective delay. Switching back retains the original
+ // full-precision pattern and never accumulates a correction on reload.
+ return (HistoricalCompatibility.GetData()==Iris2022
+        ? std::round(seconds*10000.)/10000. : seconds);
+}
 
 /// Установка режима сборки структуры нейрона
 bool NNeuronLearner::SetStructureBuildMode(const int &value)
@@ -274,7 +300,7 @@ bool NNeuronLearner::SetDelay(const double &value)
 {
  for(int i = 0; i < int(Generators.size()); i++)
  {
-  Generators[i]->Delay = value + InputPattern[i];
+  Generators[i]->Delay = value + EffectiveDelay(InputPattern[i]);
   Generators[i]->Reset();
  }
  return true;
@@ -383,7 +409,7 @@ bool NNeuronLearner::SetInputPattern(const MDMatrix<double> &value)
 {
  for(int i = 0; i < int(Generators.size()); i++)
  {
-  Generators[i]->Delay = Delay + value[i];
+  Generators[i]->Delay = Delay.GetData() + EffectiveDelay(value[i]);
   Generators[i]->Reset();
  }
 
@@ -457,6 +483,7 @@ bool NNeuronLearner::SetExperimentMode(const bool &value)
  {
   Fin.close();
   Fout.close();
+  primaryPending_ = false;
   CanChangeDendLength = true;
  }
  else
@@ -536,7 +563,8 @@ bool NNeuronLearner::SetExperimentNum(const int &value)
   IsNeedToTrain.SetDataDirect(false);
   SetIsNeedToTrain(false);
  }
- if (value == 2)
+ primaryPending_ = value==4 || value==5;
+ if (value == 2 || primaryPending_)
  {
   IsNeedToTrain.SetDataDirect(true);
   SetIsNeedToTrain(true);
@@ -1149,6 +1177,7 @@ ComputeInitialStructureByAutoPreset();
 /// Восстановление настроек по умолчанию и сброс процесса счета
 bool NNeuronLearner::ADefault(void)
 {
+ HistoricalCompatibility = Current;
  Generators.clear();
  StructureBuildMode = 1;
  CalculateMode = 0;
@@ -1292,6 +1321,14 @@ void NNeuronLearner::UpdateComputationOrder(void)
 /// Сброс процесса счета
 bool NNeuronLearner::AReset(void)
 {
+ if(ExperimentMode && (ExperimentNum==4 || ExperimentNum==5))
+ {
+  Fin.close(); Fout.close();
+  IsFirstFileStep = true;
+  CanChangeDendLength = true;
+  EpochCur = 1;
+  SetExperimentNum(ExperimentNum.GetData());
+ }
  // Устанавливаем значение порога по умолчанию
  UEPtr<NPulseNeuron> n_in = GetComponentL<NPulseNeuron>(std::string("Neuron"),true);
  if(!n_in)
@@ -1306,7 +1343,8 @@ bool NNeuronLearner::AReset(void)
  // Задаём воходной паттерн на генераторах
  for(size_t i = 0; i < Generators.size(); i++)
  {
-  Generators[i]->Delay = Delay + InputPattern[i];
+  Generators[i]->SetReplayOrigin(0);
+  Generators[i]->Delay = Delay.GetData() + EffectiveDelay(InputPattern[i]);
   Generators[i]->Frequency = SpikesFrequency;
   Generators[i]->Reset();
  }
@@ -1696,7 +1734,7 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
  // Надстройка для эксперимента с обучением второму примеру - необходимо, чтобы
  // определялось соответствующее число синапсов для каждого промежуточного числа дендритов
  int dendstatus = DendStatus[num];
- if (ExperimentNum == 2 && !CanChangeDendLength)
+ if ((ExperimentNum == 2 || ExperimentNum == 4) && !CanChangeDendLength)
   DendStatus[num] = 0;
 
  // Считаем, что количество синапсов оптимально, если
@@ -1783,7 +1821,7 @@ bool NNeuronLearner::PatternRecognition(void)
  if(IsFirstBeat)
  {
   StartIterTime = Environment->GetTime().GetDoubleTime();
-  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep);
+  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep, HistoricalCompatibility==Iris2022);
 
   // The legacy protocol spends one tick switching to the next training epoch.
   // Keep that boundary, but never present a partial or uninitialised vector.
@@ -2007,7 +2045,25 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
 /// 3 эксперимент - IncrementalLearning() - Инкрементное обучение
 bool NNeuronLearner::Experiment(void)
 {
- switch (ExperimentNum) {
+ // Protocols 4/5 replace the historical save/reload between the primary
+ // training and the file experiment. Preserve the actual learned graph and
+ // normalization targets. Only the local source clock and transient state
+ // restart. No dimensions, labels or decisions are supplied by an archive.
+ if(primaryPending_)
+ {
+  if(!CountIteration || !EndOfLearning()) return true;
+  primaryPending_ = false;
+  PrevInputPattern.Assign(NumInputDendrite,1,-1.0);
+  Dissynchronization.assign(NumInputDendrite,1.0 / SpikesFrequency + 0.001);
+  Dissynchronization.back()=0.;
+  AmpDifference.assign(NumInputDendrite,0.);
+  Neuron->Reset();
+  for(auto& generator:Generators)
+   generator->SetReplayOrigin(Environment->GetTime().GetTime());
+  if(ExperimentNum==4) IsNeedToTrain = true;
+ }
+ switch (ExperimentNum.GetData()) {
+ case 5:
  case 1:  // Распознавание данных из файла
  {
   PatternRecognition();
@@ -2020,6 +2076,7 @@ bool NNeuronLearner::Experiment(void)
   }
   break;
  }
+ case 4:
  case 2:  // Обучение дополнительному примеру
  {
   // Нейрон должен быть обучен некоторому примеру,
@@ -2136,7 +2193,7 @@ bool NNeuronLearner::Training(void)
 
   // Измеряем время начала текущей итерации и вычисляем её длительность
   StartIterTime = Environment->GetTime().GetDoubleTime();
-  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep);
+  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep, HistoricalCompatibility==Iris2022);
 
   // Обнуляем максимальные амплитуды выходного сигнала на сомах для данной итерации
   MaxIterSomaAmp.assign(NumInputDendrite, 0.0);

@@ -34,7 +34,14 @@ class RDK_LIB_TYPE NNeuronLearner: public UNet
     // Monotone within the life of this component. Independent of training
     // counters which are reset on the transition to recognition.
     unsigned long long completedPresentations_ = 0;
+    bool primaryPending_ = false;
+    bool SetHistoricalCompatibility(const int& value);
 public:
+    // Per learner. The shared pulse models and other learners keep their own order.
+    enum Compatibility { Current = 0, SomaFirst = 1, Iris2022 = 2 };
+    UProperty<int, NNeuronLearner, ptPubParameter> HistoricalCompatibility;
+    double EffectiveDelay(double seconds) const;
+    bool PrimaryPending() const { return primaryPending_; }
     unsigned long long CompletedPresentations() const { return completedPresentations_; }
     // Read under the channel lock, immediately after a native file-protocol tick.
     int FileExperimentEpoch() const { return EpochCur; }
@@ -132,7 +139,11 @@ public:
  UProperty<std::vector<int>, NNeuronLearner, ptPubParameter> NumSynapse;
 
  /// Номер эксперимента
+ /// 4 - сначала выучить основной паттерн, затем выполнить протокол 2
+ /// 5 - сначала выучить основной паттерн, затем выполнить протокол 1
  /// 2 - LearningSecondPattern() - изучение доп. паттерна
+ /// 4 - первичное обучение и протокол 2
+ /// 5 - первичное обучение и протокол 1
  UProperty<int, NNeuronLearner, ptPubParameter> ExperimentNum;
  
  /// Режим проведения экспериментов
