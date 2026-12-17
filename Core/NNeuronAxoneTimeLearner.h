@@ -9,6 +9,8 @@
 #include "TimeLearner/AxoneLocalTraining.h"
 #include "TimeLearner/AxonePrivateMutation.h"
 
+#include "TimeLearner/AutonomousShortPacket.h"
+
 namespace NMSDK {
 
 struct AxoneLearnerSample {
@@ -25,6 +27,11 @@ struct AxoneLearnerSample {
 // The coordinator resets/advances the root model between presentations.
 class RDK_LIB_TYPE NNeuronAxoneTimeLearner:public RDK::UNet {
 public:
+    // Explicit 20 kHz profile. Existing controllers keep their original defaults.
+    static TimeLearner::ShortPacket::Axon TrainShortPacket(TimeLearner::ShortPacket::Packet target) {
+        return TimeLearner::ShortPacket::trainAxon(target);
+    }
+
     RDK::UProperty<int,NNeuronAxoneTimeLearner,::ptPubParameter> ControllerVersion;
     RDK::UProperty<std::string,NNeuronAxoneTimeLearner,::ptPubParameter> SourcePath,TreePath,ReceiverPath,PathBindings;
     RDK::UProperty<int,NNeuronAxoneTimeLearner,::ptPubParameter> MaximumPresentations;

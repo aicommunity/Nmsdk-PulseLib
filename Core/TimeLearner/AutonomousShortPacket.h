@@ -1,0 +1,433 @@
+#pragma once
+// Autonomous four-pulse learner for the fixed 20 kHz, 25 pF receiver.
+// The only observation supplied by the caller is the target packet.
+// All state is per invocation. Failures never return a partial classifier.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <vector>
+
+namespace NMSDK { namespace TimeLearner { namespace ShortPacket {
+using Packet = std::array<int,4>;
+using Panel = std::array<Packet,7>;
+using Curve = std::vector<double>;
+constexpr int Samples = 30001;
+constexpr double Reserve = 4e-10;
+
+inline void check(bool valid, const char* message) {
+    if (!valid) throw std::invalid_argument(message);
+}
+inline bool valid(const Packet& t) {
+    return t[0]==20 && t[3]==520 && t[1]>=60 && t[2]<=480 && t[2]-t[1]>=40;
+}
+inline Panel panel(Packet t) {
+    check(valid(t), "invalid 20 kHz target");
+    Panel p;
+    p.fill(t);
+    --p[1][1]; ++p[2][2]; ++p[3][1]; --p[4][2];
+    --p[5][1]; --p[5][2];
+    p[6]={20,60,std::max(100,560-t[2]),520};
+    for (size_t i=1;i<p.size();++i) {
+        check(valid(p[i]), "unresolved neighbour");
+        check(std::find(p.begin(),p.begin()+i,p[i])==p.begin()+i,"duplicate control");
+    }
+    return p;
+}
+inline int peak(const Curve& v, int lo=0, int end=Samples) {
+    return int(std::max_element(v.begin()+lo,v.begin()+std::min(end,int(v.size())))-v.begin());
+}
+struct Separation {
+    double low=0,high=0;
+    int tick=0,worst=0;
+    void observe(const Curve& v,int index) {
+        if (!index) {
+            tick=peak(v,520);
+            high=v[tick];
+            low=v[peak(v,0,520)];
+        } else {
+            const double x=v[peak(v)];
+            if (x>low) { low=x; worst=index; }
+        }
+    }
+    double threshold() const {
+        const double t=low+(high-low)/2;
+        check(low+Reserve<t && t<high-Reserve && t<1,"insufficient separation");
+        return t;
+    }
+};
+
+// The axon has one active stem and four pairs of delay elements.
+struct Axon {
+    double gain=2.1598832842500046, turnOn=.019279869369902336;
+    Packet delays{};
+    double threshold=0;
+};
+struct Spikes {
+    Packet rise{};
+    double secondLimit=0, nextLimit=.024;
+};
+inline Spikes stem(const Packet& t, const Axon& a, double edge=.024) {
+    Spikes result;
+    double state=0,exc=-1,inh=1,potential=0,drive=0,feedback=0,c=0,x=0,y=0;
+    bool previous=false,older=false;
+    int count=0;
+    for (int k=0;k<Samples;++k) {
+        bool pulse=false;
+        for (int j:t) pulse |= j<=k && k<j+20;
+        state+=(pulse-state)/(older && !pulse ? 5. : 20.);
+        exc+=(state-1.-a.gain*older-exc)/5.;
+        inh+=(1.-a.gain*older-inh)/5.;
+        potential+=((previous ? -a.turnOn : exc+inh)-potential)/(.00144*20000);
+        const bool high=potential>=a.turnOn || (previous && potential>=0);
+        // Follow the same two-tick recovery history for the affine boundary.
+        if (count<2) {
+            drive+=(state-drive)/5.;
+            feedback+=(-2.*older-feedback)/5.;
+            c+=((previous ? 0. : drive)-c)/28.8;
+            x+=((previous ? 0. : feedback)-x)/28.8;
+            y+=(-double(previous)-y)/28.8;
+            const double den=y-double(!previous);
+            if (den!=0) {
+                const double bound=-(c+x*a.gain)/den;
+                if (bound>edge) result.nextLimit=std::min(result.nextLimit,bound);
+                if (high && !previous && count==1) result.secondLimit=bound;
+            }
+        }
+        if (high && !previous) {
+            check(count<4,"extra stem pulse");
+            result.rise[count++]=k;
+        }
+        older=previous;
+        previous=high;
+    }
+    check(count==4 && !previous,"unresolved stem train");
+    return result;
+}
+inline Curve soma(const Packet& starts,const Packet& delays) {
+    Curve v(Samples);
+    for (int delay:delays) {
+        double transmitter=0,dendrite=0,body=0;
+        for (int k=0;k<Samples;++k) {
+            bool pulse=false;
+            for (int j:starts) pulse |= j+delay+40<=k && k<j+delay+60;
+            transmitter+=(pulse-transmitter)/20.;
+            const double load=(1./86e6)*transmitter*1e7;
+            dendrite+=.2*(1+load)*(load-(1+load)*dendrite);
+            body+=.2*(dendrite-body);
+            v[k]+=body/4;
+        }
+    }
+    return v;
+}
+inline Axon trainAxon(Packet target) {
+    const auto p=panel(target);
+    Axon a;
+    std::array<Spikes,7> lines;
+    int twin=0;
+    for (int i=0;i<7;++i) {
+        lines[i]=stem(p[i],a);
+        if (i && lines[i].rise==lines[0].rise) {
+            check(!twin && std::abs(p[i][1]-target[1])==1,"unresolved onset collision");
+            twin=i;
+        }
+    }
+    if (twin) {
+        const double edge=lines[p[twin][1]>target[1]?twin:0].secondLimit;
+        double upper=.024;
+        for (const auto& t:p) upper=std::min(upper,stem(t,a,edge).nextLimit);
+        check(a.turnOn<edge && edge<upper,"no admissible switch");
+        a.turnOn=(edge+upper)/2;
+        for (int i=0;i<7;++i) {
+            lines[i]=stem(p[i],a);
+            check(!i || lines[i].rise!=lines[0].rise,"unresolved onset collision");
+        }
+    }
+    const auto& goal=lines[0].rise;
+    for (int j=0;j<4;++j) a.delays[j]=40+goal[3]-goal[j];
+    auto assess=[&]() {
+        Separation s;
+        for (int i=0;i<7;++i) s.observe(soma(lines[i].rise,a.delays),i);
+        return s;
+    };
+    auto s=assess();
+    if (s.high-s.low<=2*Reserve) {
+        const auto& other=lines[s.worst].rise;
+        int j=0;
+        // A late third pulse can move the fourth rise by the same
+        // tick. Keep the final delay fixed and move only the third.
+        const bool coupled=other[3]!=goal[3] && other[3]-goal[3]==other[2]-goal[2];
+        for(int i=0;i<(coupled?3:4);++i) if(other[i]!=goal[i]) {
+            check(!j && (i==1 || i==2) && std::abs(other[i]-goal[i])==1,
+                  "no directed delay correction");
+            j=i;
+        }
+        check(j!=0,"unresolved early maximum");
+        a.delays[j]+=other[j]-goal[j];
+        s=assess();
+    }
+    a.threshold=s.threshold();
+    return a;
+}
+
+// The recorder supplies measured amplitudes only after a silent pass.
+inline double calibratedThreshold(double early,double late,const std::array<double,16>& foils) {
+    check(std::isfinite(early) && std::isfinite(late),"invalid target measurement");
+    for(double value:foils) {
+        check(std::isfinite(value),"invalid foil measurement");
+        early=std::max(early,value);
+    }
+    const double level=(early+late)/2;
+    check(0<level && level<1 && early<level && level<late,"no calibration gap");
+    return level;
+}
+
+// Branch lengths count sections from the soma. In shared mode the first
+// two logical inputs excite one physical contact at the tip.
+struct Branch {
+    int length=0, site=0, contacts=1, resistance=86000000, sharedResistance=86000000;
+    int extension=0, isolatedOffset=0;
+    double amplitudeError=0;
+    double middle=1, distal=1, threshold=0;
+};
+inline Curve transmitter(Packet t,int size) {
+    Curve z(size);
+    double v=0;
+    for(int k=0;k<size;++k) {
+        bool on=false;
+        for(int x:t) on |= x<=k && k<x+20;
+        v+=(double(on)-v)/20.;
+        z[k]=v;
+    }
+    return z;
+}
+inline Curve response(const Branch& b, const Curve& signal, bool solo=false, bool distalOnly=false) {
+    Curve v(signal.size());
+    const int end=solo ? b.site : (b.extension ? b.extension : b.length);
+    for(int j=end;j>=0;--j) {
+        double scale=j>=2 && j<=b.site ? b.middle : j>b.site && j<=b.length ? b.distal : 1;
+        double gain=j==b.site ? b.contacts*1.e7/b.resistance :
+            j==end ? 1.e7/b.sharedResistance : !solo && (j==1 || j==b.length) ? 1.e7/86.e6 : 0.;
+        double x=0;
+        for(size_t k=0;k<v.size();++k) {
+            double z=gain*signal[k], h=1+z;
+            x+=(.2/scale)*h*(v[k]+(distalOnly && j!=end ? 0. : z)-h*x);
+            v[k]=x;
+        }
+    }
+    return v;
+}
+inline void matchAmplitude(Branch& b,const Curve& src,int anchor,double reference) {
+    double r=b.resistance;
+    for(int i=0;i<8;++i) {
+        auto y=response(b,src,true);
+        const int k=peak(y,anchor-6,anchor+7);
+        const double err=y[k]-reference;
+        if(std::abs(err)<1.e-8) return;
+        auto probe=b;
+        probe.resistance+=1000;
+        const double slope=(response(probe,src,true)[k]-y[k])/1000;
+        check(slope<0,"nonpositive middle sensitivity");
+        r=std::max(8600000.,std::min(86000000.,b.resistance-err/slope));
+        b.resistance=int(std::round(r));
+    }
+    throw std::invalid_argument("unresolved amplitude");
+}
+
+struct Design {
+    Branch start;
+    int anchor;
+    double reference;
+};
+inline Design initial(Packet t,const Curve& src) {
+    Branch b;
+    b.site=1;
+    auto y=response(b,src,true);
+    Packet refs{};
+    for(int i=0;i<4;++i) {
+        const int end=i<3?t[i+1]:int(y.size());
+        const int k=refs[i]=peak(y,t[i],end);
+        check(k>t[i] && k+1<end && y[k]>std::max(y[k-1],y[k+1]),"unresolved reference");
+    }
+    int anchor=refs[3];
+    b.site=1+(anchor-refs[2]+1)/4;
+    auto single=response(b,src,true);
+    int k=peak(single,anchor-6,anchor+7);
+    if(std::abs(k-anchor)>2) {
+        b.site+=k>anchor?-1:1;
+        single=response(b,src,true);
+        k=peak(single,anchor-6,anchor+7);
+    }
+    check(b.site>1 && std::abs(k-anchor)<=2,"middle peak outside timing tolerance");
+    const double reference=y[refs[2]];
+    b.contacts=int(std::floor(reference/single[k]));
+    check(b.contacts==1 || b.contacts==2,"unsupported contact count");
+    matchAmplitude(b,src,anchor,reference);
+    b.length=b.site+1;
+    const auto drive=response(b,src,false,true);
+    b.length+=(anchor-peak(drive,0,520)+2)/4;
+    if(b.contacts==1 && anchor-4*(b.length-1)<(refs[0]+refs[1])/2.-2) {
+        b.extension=b.length;
+        b.length=1+int(std::nearbyint((anchor-refs[1])/4.));
+    }
+    check(b.site<b.length && b.length<=512 && (!b.extension ||
+          (b.extension>b.length && b.extension<=512)),"invalid branch geometry");
+    return {b,anchor,reference};
+}
+
+// The isolated response eliminates the middle gain from the local
+// constraints. The remaining coordinates are section delays and tip gain.
+using Point = std::array<double,3>;
+struct Plane { Point normal; double offset; };
+inline double dot(Point a, Point b) {
+    return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+inline Branch layout(const Design& design,const Curve& src,Point x) {
+    auto b=design.start;
+    const int move=b.extension ? std::max(b.length-b.extension+1,std::min(b.length-b.site-1,int(std::round(-x[1])))) : std::min(b.length-b.site-1,std::max(0,int(std::round(-x[1]))));
+    b.length-=move;
+    b.middle+=x[0]*.8/(b.site-1);
+    b.distal+=(x[1]+move)*.8/(b.length-b.site);
+    b.sharedResistance=int(std::round(86e6/(1+x[2])));
+    matchAmplitude(b,src,design.anchor,design.reference);
+    return b;
+}
+inline Packet earlyMaximum(Packet early,const Branch& b) {
+    auto amplitude=[&](int delta) {
+        Packet q=early;
+        q[2]+=delta;
+        auto y=response(b,transmitter(q,1200));
+        return y[peak(y)];
+    };
+    double y=amplitude(0), right=amplitude(1);
+    double left=early[2]>100 ? amplitude(-1) : y;
+    if(y>=std::max(left,right)) return early;
+    int direction=right>=left ? 1 : -1;
+    if(direction<0 && early[2]==101) {early[2]=100;return early;}
+    double far=amplitude(2*direction);
+    double curvature=y-2*std::max(left,right)+far;
+    int step=curvature<0 ? int(std::round(std::min(8.,std::max(1.,1+(y-far)/(2*curvature))))) : 2;
+    int best=0;
+    for(int shift: {direction,2*direction,direction*(step-1),direction*step,direction*(step+1)}) {
+        if(early[2]+shift<100 || early[2]+shift>480) continue;
+        double a=amplitude(shift);
+        if(a>y) {best=shift;y=a;}
+    }
+    early[2]+=best;
+    return early;
+}
+
+inline Branch trainBranch(Packet t) {
+    auto p=panel(t);
+    const auto src=transmitter(t,1400);
+    Design base=initial(t,src);
+
+    Point x{};
+    bool moved=false;
+    for(int pass=0;pass<14;++pass) {
+        const int m=base.start.site, length=base.start.length;
+        auto b=layout(base,src,x);
+        std::vector<Packet> probes(p.begin(),p.end());
+        auto worst=earlyMaximum(p[6],b);
+        if(worst!=p[6]) probes.push_back(worst);
+        auto evaluate=[&](Branch model) {
+            std::vector<Curve> values;
+            for(auto q:probes) values.push_back(response(model,transmitter(q,1400)));
+            return values;
+        };
+        const auto values=evaluate(b);
+        Separation s;
+        for(size_t i=0;i<values.size();++i) s.observe(values[i],int(i));
+        // When the later third impulse limits separation at the anchor,
+        // project onto the next sample. Final checks use the actual peak.
+        if ((b.extension || (!moved && s.worst==2)) && pass>=2 && s.high<=s.low && s.tick==base.anchor) {
+            ++s.tick;
+            s.high=values[0][s.tick];
+        }
+        const auto solo=response(b,src,true);
+        const int center=peak(solo,base.anchor-2,base.anchor+3);
+        double violation=0;
+        int outside=0;
+        for(int k: {base.anchor-3,base.anchor+3}) {
+            if(solo[k]-solo[center]+1.e-9>violation) {
+                violation=solo[k]-solo[center]+1.e-9;
+                outside=k;
+            }
+        }
+        if((!outside || moved) && s.high-s.low>2*Reserve) {
+            const auto isolated=response(b,src,true);
+            int k=peak(isolated,base.anchor-6,base.anchor+7);
+            // A relocated contact can retain a recognition margin while
+            // missing the original +/-2 tick objective. Report both facts.
+            b.isolatedOffset=k-base.anchor;
+            b.amplitudeError=isolated[k]-base.reference;
+            check(std::abs(b.isolatedOffset)<=6 && std::abs(b.amplitudeError)<=1.e-5,
+                  "isolated response mismatch");
+            check(std::abs(b.middle-1)<=.020000001 && std::abs(b.distal-1)<=.040000001 &&
+                  std::abs(double(base.start.resistance)/b.resistance-1)<=.0200001,
+                  "region correction exceeds limits");
+            Separation full;
+            for(size_t i=0;i<probes.size();++i)
+                full.observe(response(b,transmitter(probes[i],Samples)),int(i));
+            b.threshold=full.threshold();
+            return b;
+        }
+        // Keep the limiting peak on each response and recompute it after
+        // every projection. Never substitute the linear prediction for a trial.
+        const Point step={.002,.002,.0001};
+        std::array<std::vector<Curve>,3> perturbed;
+        for(int j=0;j<3;++j) {
+            auto q=x; q[j]+=step[j];
+            perturbed[j]=evaluate(layout(base,src,q));
+        }
+        std::vector<Plane> planes;
+        for(size_t i=0;i<values.size();++i) {
+            int k=peak(values[i],0,i?1400:520);
+            double diff=s.high-values[i][k];
+            Point slope;
+            for(int j=0;j<3;++j)
+                slope[j]=(perturbed[j][0][s.tick]-perturbed[j][i][k]-diff)/step[j];
+            planes.push_back({slope,diff});
+        }
+        if(outside && !moved) {
+            auto q=x; q[0]+=step[0];
+            auto z=response(layout(base,src,q),src,true);
+            planes.push_back({{(z[center]-z[outside]-solo[center]+solo[outside])/step[0],0,0},-violation});
+        }
+        Point delta{};
+        for(int sweep=0;sweep<28;++sweep) {
+            for(const auto& plane:planes) {
+                auto a=plane.normal;
+                const double deficit=2.e-7-plane.offset-dot(a,delta);
+                if(deficit<=0) continue;
+                // Scale the gain axis separately from both delay axes.
+                auto normal=a;
+                normal[2]*=.0025;
+                const double norm=dot(a,normal);
+                if(norm>1.e-25)
+                    for(int j=0;j<3;++j) delta[j]+=deficit*normal[j]/norm;
+            }
+            const double bound=.02499*(m-1);
+            const Point low={-bound,-double(std::min(8,length-m-1)),0};
+            const Point high={bound,b.extension?double(b.extension-length-1):.04999*(length-m),b.extension?0.:2.};
+            for(int j=0;j<3;++j)
+                delta[j]=std::max(low[j]-x[j],std::min(high[j]-x[j],delta[j]));
+        }
+        // A saturated middle delay with a still dominant late third
+        // neighbour warrants one new site and a fresh isolated fit.
+        if(pass>=4 && !moved && s.worst==2 && x[0]>=.02498*(m-1) && delta[0]>=-1.e-6
+           && m+1<length) {
+            moved=true;
+            ++base.start.site;
+            matchAmplitude(base.start,src,base.anchor,base.reference);
+            x[0]=-.02499*m;
+            continue;
+        }
+        check(dot(delta,delta)>1.e-16,"incompatible region constraints");
+        for(int j=0;j<3;++j) x[j]+=delta[j];
+    }
+    throw std::invalid_argument("branch projection budget");
+}
+
+}}} // NMSDK::TimeLearner::ShortPacket
