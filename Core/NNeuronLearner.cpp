@@ -1785,20 +1785,31 @@ bool NNeuronLearner::PatternRecognition(void)
   StartIterTime = Environment->GetTime().GetDoubleTime();
   IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep);
 
-  // Если достигли конца файла - завершаем режим распознавания
-  if(Fin.eof())
-  {
+  // The legacy protocol spends one tick switching to the next training epoch.
+  // Keep that boundary, but never present a partial or uninitialised vector.
+  auto finishFile = [this]() {
    Fin.close();
    Fout.close();
    IsFirstFileStep = true;
+   IsFirstBeat = false;
+   IsWritten = false;
+  };
+  if(!Fin.eof())
+   Fin >> std::ws;
+  if(Fin.eof())
+  {
+   finishFile();
+   return true;
   }
-
-  // (конец файла не достигнут - продолжение распознавания)
-  // Считываем входной пример из файла
   for(int i = 0; i < NumInputDendrite; i++)
   {
-   double in;
-   Fin >> in;
+   double in = 0.0;
+   if(!(Fin >> in))
+   {
+    LogMessageEx(RDK_EX_WARNING, __FUNCTION__, "Invalid or incomplete pattern in input_data.txt");
+    finishFile();
+    return true;
+   }
    Inputs[i] = in;
   }
 
