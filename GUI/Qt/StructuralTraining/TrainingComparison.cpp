@@ -102,9 +102,9 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         if(study["reconstruction"]=="activity")
             out.note+=trText(" Контроль старой загрузки. На первом дендрите должны работать только синапсы 1–4.",
                              " Legacy load control. Only synapses 1–4 on branch 1 should be active.");
-        if(study["reconstruction"]=="timing")
-            out.note+=trText(" Реконструкция времени передачи. Входы сдвинуты на время прохождения ветви.",
-                             " Reconstructed timing. Input pulses include branch propagation delays.");
+        if(study["reconstruction"]=="timing" && changes.isEmpty())
+            out.note=trText("Стимулы учитывают время передачи. Δ относительно авторских данных.",
+                            "Stimuli include propagation delays. Δ relative to author records.");
         if(study["reconstruction"]=="shape")
             out.note+=trText(" Архивный этап %1. Контроль — авторские ответы. Выполняется только распознавание.",
                              " Archive stage %1. Reference is the authors' response vector. Recognition only.")
@@ -120,7 +120,18 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
             for(auto epoch:pair.first)values.push_back(epoch.toObject()["errors"].toDouble());
             graph.series.append(values);graph.names.append(out.columns[pair.second]);
         }
-        if(series.size()>1 || study["recorded"].toArray().isEmpty())out.plots.append(graph);
+        if(series.size()>1)out.plots.append(graph);
+        else if(study["recorded"].toArray().isEmpty()){
+            // A published confusion matrix is not a per-object reference.
+            ComparisonPlot totals{trText("Ошибки · 1 ложные, 2 пропуски","Errors · 1 false positives, 2 misses"),{},{}};
+            auto first=[](const QJsonArray& rows){return rows.isEmpty()?QJsonObject{}:rows.first().toObject();};
+            for(auto pair:{qMakePair(control,2),qMakePair(first(other),3),qMakePair(first(table),4)}){
+                if(!pair.first["fp"].isDouble() || !pair.first["fn"].isDouble())continue;
+                totals.names<<out.columns[pair.second];
+                totals.series<<QVector<double>{pair.first["fp"].toDouble(),pair.first["fn"].toDouble()};
+            }
+            out.plots.append(totals.names.isEmpty()?graph:totals);
+        }
         bool match=true;
         for(int i=0;i<series.size();++i){
             auto a=table.at(i).toObject(),b=other.at(i).toObject(),m=a.isEmpty()?b:a;
