@@ -66,6 +66,7 @@ struct Axon {
 };
 struct Spikes {
     Packet rise{};
+    double thirdGain=0, previousGain=0;
     double secondLimit=0, nextLimit=.024;
 };
 inline Spikes stem(const Packet& t, const Axon& a, double edge=.024) {
@@ -82,7 +83,7 @@ inline Spikes stem(const Packet& t, const Axon& a, double edge=.024) {
         potential+=((previous ? -a.turnOn : exc+inh)-potential)/(.00144*20000);
         const bool high=potential>=a.turnOn || (previous && potential>=0);
         // Follow the same two-tick recovery history for the affine boundary.
-        if (count<2) {
+        if (count<3) {
             drive+=(state-drive)/5.;
             feedback+=(-2.*older-feedback)/5.;
             c+=((previous ? 0. : drive)-c)/28.8;
@@ -91,8 +92,12 @@ inline Spikes stem(const Packet& t, const Axon& a, double edge=.024) {
             const double den=y-double(!previous);
             if (den!=0) {
                 const double bound=-(c+x*a.gain)/den;
-                if (bound>edge) result.nextLimit=std::min(result.nextLimit,bound);
+                if (count<2 && bound>edge) result.nextLimit=std::min(result.nextLimit,bound);
                 if (high && !previous && count==1) result.secondLimit=bound;
+                if(count==2 && !previous && x<0) {
+                    result.previousGain=result.thirdGain;
+                    result.thirdGain=-(c+den*a.turnOn)/x;
+                }
             }
         }
         if (high && !previous) {
@@ -121,7 +126,7 @@ inline Curve soma(const Packet& starts,const Packet& delays) {
     }
     return v;
 }
-inline Axon trainAxon(Packet target) {
+inline Axon trainAxon(Packet target,bool recover=false) {
     const auto p=panel(target);
     Axon a;
     std::array<Spikes,7> lines;
@@ -129,11 +134,37 @@ inline Axon trainAxon(Packet target) {
     for (int i=0;i<7;++i) {
         lines[i]=stem(p[i],a);
         if (i && lines[i].rise==lines[0].rise) {
-            check(!twin && std::abs(p[i][1]-target[1])==1,"unresolved onset collision");
+            check(!twin && (std::abs(p[i][1]-target[1])==1 || (recover && (i==2 || i==4))),"unresolved onset collision");
             twin=i;
         }
     }
-    if (twin) {
+    if(recover && !twin && target[2]-target[1]<=60 &&
+       (lines[0].rise[2]==lines[2].rise[2] || lines[0].rise[2]==lines[4].rise[2])) twin=2;
+    if(recover && (twin==2 || twin==4)) {
+        // With the first two rises fixed, the third crossing is affine
+        // in feedback gain up to the next change of recovery history.
+        const auto& goal=lines[0];
+        const auto& early=lines[4];
+        const auto& late=lines[2];
+        const int tick=goal.rise[2];
+        check(early.rise[2]>=tick-1 && early.rise[2]<=tick &&
+              late.rise[2]>=tick && late.rise[2]<=tick+1,"unresolved third timing");
+        const double lower=std::max({1.6,goal.previousGain,
+            late.rise[2]==tick ? late.thirdGain : late.previousGain});
+        const double upper=std::min({2.4,goal.thirdGain,
+            early.rise[2]==tick ? early.previousGain : early.thirdGain});
+        check(lower<upper,"no third-rise gain interval");
+        a.gain=(lower+upper)/2;
+        for(int i=0;i<7;++i) {
+            const auto prior=lines[i].rise;
+            lines[i]=stem(p[i],a);
+            check(!i || lines[i].rise!=lines[0].rise,"third-rise collision");
+            if(i==0 || i==2 || i==4) {
+                check(lines[i].rise[0]==prior[0] && lines[i].rise[1]==prior[1]
+                      && lines[i].rise[2]==tick+p[i][2]-target[2],"third-rise history changed");
+            }
+        }
+    } else if (twin) {
         const double edge=lines[p[twin][1]>target[1]?twin:0].secondLimit;
         double upper=.024;
         for (const auto& t:p) upper=std::min(upper,stem(t,a,edge).nextLimit);
@@ -190,6 +221,7 @@ struct Branch {
     int extension=0, isolatedOffset=0;
     double amplitudeError=0;
     double middle=1, distal=1, threshold=0;
+    bool paired=false;
 };
 inline Curve transmitter(Packet t,int size) {
     Curve z(size);
@@ -239,8 +271,20 @@ struct Design {
     Branch start;
     int anchor;
     double reference;
+    int thirdTick=0;
+    bool corrected=false;
 };
-inline Design initial(Packet t,const Curve& src) {
+
+// The narrow search returns an endpoint if the maximum lies outside.
+// Follow the rising side to the first actual maximum, never a remote peak.
+inline int localMaximum(const Curve& y,int anchor) {
+    int k=peak(y,anchor-6,anchor+7);
+    int direction=k<anchor ? -1 : 1;
+    while(std::abs(k-anchor)<40 && y[k+direction]>y[k])k+=direction;
+    check(std::abs(k-anchor)<40 && y[k]>std::max(y[k-1],y[k+1]),"unresolved local maximum");
+    return k;
+}
+inline Design initial(Packet t,const Curve& src,bool recover=false) {
     Branch b;
     b.site=1;
     auto y=response(b,src,true);
@@ -254,16 +298,36 @@ inline Design initial(Packet t,const Curve& src) {
     b.site=1+(anchor-refs[2]+1)/4;
     auto single=response(b,src,true);
     int k=peak(single,anchor-6,anchor+7);
+    bool corrected=false;
     if(std::abs(k-anchor)>2) {
-        b.site+=k>anchor?-1:1;
-        single=response(b,src,true);
-        k=peak(single,anchor-6,anchor+7);
+        const int direction=k>anchor?-1:1;
+        b.site+=direction;
+        auto next=response(b,src,true);
+        k=peak(next,anchor-6,anchor+7);
+        if(recover && std::abs(k-anchor)>2) {
+            const int first=localMaximum(single,anchor);
+            const int second=localMaximum(next,anchor);
+            const int slope=(second-first)*direction;
+            check(slope>0,"invalid peak displacement");
+            b.site+=int(std::round(double(anchor-second)/slope));
+            check(b.site>1 && b.site<512,"invalid projected site");
+            next=response(b,src,true);
+            k=localMaximum(next,anchor);
+            corrected=true;
+        }
+        single.swap(next);
     }
     check(b.site>1 && std::abs(k-anchor)<=2,"middle peak outside timing tolerance");
     const double reference=y[refs[2]];
     b.contacts=int(std::floor(reference/single[k]));
     check(b.contacts==1 || b.contacts==2,"unsupported contact count");
     matchAmplitude(b,src,anchor,reference);
+    if(corrected) {
+        auto matched=response(b,src,true);
+        const int actual=localMaximum(matched,anchor);
+        check(std::abs(actual-anchor)<=2 && std::abs(matched[actual]-reference)<1e-8,
+              "projected contact mismatch");
+    }
     b.length=b.site+1;
     const auto drive=response(b,src,false,true);
     b.length+=(anchor-peak(drive,0,520)+2)/4;
@@ -273,7 +337,7 @@ inline Design initial(Packet t,const Curve& src) {
     }
     check(b.site<b.length && b.length<=512 && (!b.extension ||
           (b.extension>b.length && b.extension<=512)),"invalid branch geometry");
-    return {b,anchor,reference};
+    return {b,anchor,reference,refs[2],corrected};
 }
 
 // The isolated response eliminates the middle gain from the local
@@ -318,16 +382,101 @@ inline Packet earlyMaximum(Packet early,const Branch& b) {
     return early;
 }
 
+inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitude) {
+    auto p=panel(t);
+    const int gap=t[2]-t[1];
+    // Initial spacing estimate only. A unit cable section contributes
+    // 20 ticks^2 of variance, the transmitter and pulse about 380+33.
+    // Approximate two nearby maxima by a symmetric pair of broadened
+    // responses. All decisions below use the original nonlinear response.
+    double center=1+(anchor-ref)/4.;
+    double span=std::sqrt(4*(20*center+413)+gap*gap/3.);
+    Branch base;
+    base.site=int(std::round(center-(span-gap)/8));
+    base.length=int(std::round(center+(span+gap)/8));
+    check(base.site>1 && base.site<base.length && base.length<=512,"invalid paired geometry");
+    check(valid({20,t[1]+1,t[2]+1,520}),"invalid paired neighbour");
+    // Ratio of the middle and distal conductances, keeping one at baseline.
+    auto make=[&](Point x){
+        Branch b=base;
+        b.middle+=x[0]*.01;
+        b.distal+=x[1]*.02;
+        b.resistance=int(std::round(86e6/(1+.08*std::max(0.,x[2]))));
+        b.sharedResistance=int(std::round(86e6/(1+.08*std::max(0.,-x[2]))));
+        return b;
+    };
+    Point x{};
+    for(int pass=0;pass<12;++pass){
+        auto b=make(x);
+        std::array<Packet,9> panel9;
+        std::copy(p.begin(),p.end(),panel9.begin());
+        panel9[7]=t; ++panel9[7][1];++panel9[7][2];
+        panel9[8]=earlyMaximum(p[6],b);
+        auto gaps=[&](Branch q){
+            std::array<double,9> v{}; double high=0;
+            for(int i=0;i<9;++i) {
+                auto y=response(q,transmitter(panel9[i],1400));
+                if(!i)high=y[peak(y,520)];
+                v[i]=high-y[peak(y,0,i?1400:520)];
+            }
+            return v;
+        };
+        auto v=gaps(b);
+        if(*std::min_element(v.begin(),v.end())>2*Reserve) {
+            Separation s;
+            for(int i=0;i<9;++i)s.observe(response(b,transmitter(panel9[i],Samples)),i);
+            b.threshold=s.threshold();
+            b.paired=true;
+            auto solo=response(b,transmitter(t,1400),true);
+            int k=peak(solo,anchor-60,anchor+61);
+            check(k>anchor-60 && k<anchor+60,"paired peak not localized");
+            b.isolatedOffset=k-anchor;
+            b.amplitudeError=solo[k]-amplitude;
+            return b;
+        }
+        // Project the deficits of all active peaks onto the three
+        // physical coordinates. Remeasure after each bounded correction.
+        std::array<Point,9> slopes{};
+        for(int j=0;j<3;++j) {
+            auto q=x; q[j]+=.001;
+            auto next=gaps(make(q));
+            for(int i=0;i<9;++i)slopes[i][j]=(next[i]-v[i])/.001;
+        }
+        Point delta{};
+        for(int sweep=0;sweep<50;++sweep) {
+            for(int i=0;i<9;++i) {
+                auto a=slopes[i];
+                auto deficit=2.e-7-v[i]-dot(a,delta);
+                double norm=dot(a,a);
+                if(deficit>0 && norm>1e-25)
+                    for(int j=0;j<3;++j)delta[j]+=deficit*a[j]/norm;
+            }
+            for(int j=0;j<3;++j){
+                double limit=j==2?6.:1.999;
+                delta[j]=std::clamp(delta[j],-limit-x[j],limit-x[j]);
+            }
+        }
+        for(int j=0;j<3;++j)x[j]+=delta[j];
+    }
+    throw std::invalid_argument("unresolved paired peaks");
+}
+
 struct Projection {
     int site, peakTick, limitingPanel, limitingTick, projectedTick, isolatedOffset;
     double gap, amplitudeError;
     Point position, step;
 };
 
-inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr) {
+inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,bool recover=false) {
     auto p=panel(t);
     const auto src=transmitter(t,1400);
-    Design base=initial(t,src);
+    Design base=initial(t,src,recover);
+    if(base.corrected && t[2]-t[1]<=60) {
+        Separation probe;
+        for(int i=0;i<7;++i)probe.observe(response(base.start,transmitter(p[i],Samples)),i);
+        if(probe.high-probe.low<=2*Reserve)
+            return balanceInnerContacts(t,base.anchor,base.thirdTick,base.reference);
+    }
 
     Point x{};
     bool moved=false;
