@@ -3,7 +3,7 @@ namespace NMSDK::lab {
 NeuronLabWorkspace::NeuronLabWorkspace(QWidget* parent):QWidget(parent){
     auto l=new QVBoxLayout(this);l->setContentsMargins(2,2,2,2);l->setSpacing(2);
     stack=new QStackedWidget;l->addWidget(stack);
-    landing=new QWidget;work=new QWidget;stack->addWidget(landing);stack->addWidget(work);
+    landing=&catalog;work=new QWidget;stack->addWidget(landing);stack->addWidget(work);
     auto h=line(l);status=new QLabel;time=new QLabel;status->setMinimumWidth(60);status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     h->addWidget(status,1);h->addWidget(time);
     setupCatalog();setupWork();

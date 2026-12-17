@@ -31,7 +31,8 @@ void TrainingPlot::showRaster(const std::vector<SpikePattern>& patterns, double 
     showLines({},trText("мс","ms"),trText("Вход","Input"));
     rows = patterns;
     step = dt;
-    setMinimumHeight(std::max(155, int(rows.empty()?0:rows.front().seconds.size())*21+57));
+    const int fh=fontMetrics().height();
+    setMinimumHeight(std::max(96, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+18));
     update();
 }
 void TrainingPlot::showStructure(const NeuronStructureSnapshot& graph, const NeuronStructureSnapshot& prior)
@@ -94,7 +95,7 @@ void TrainingPlot::paintEvent(QPaintEvent*)
     {
         p.setPen(palette().placeholderText().color());
         p.drawText(rect().adjusted(12,10,-12,-10), Qt::AlignCenter|Qt::TextWordWrap,
-            trText("Выбери паттерн и запусти опыт","Select a pattern and start an experiment"));
+            trText("Выбери паттерн и запусти эксперимент","Select a pattern and start an experiment"));
         return;
     }
 

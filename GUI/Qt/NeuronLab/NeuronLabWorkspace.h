@@ -1,5 +1,6 @@
 #pragma once
 #include "LabTrace.h"
+#include "../../../../../Rdk/GUI/Qt/ExperimentCatalog/ExperimentCatalog.h"
 #include "NeuronLabDiagram.h"
 namespace NMSDK::lab {
 void expandArticleProperties(Project&);
@@ -23,20 +24,6 @@ public:
     int laneCapacity()const;
     void drawCells(QPainter&);
     double at(int x);
-};
-struct ExperimentCatalogWidget {
-    QComboBox *filter,*variant;
-    QTabBar* kind;
-    QSplitter *split,*papers;
-    QWidget* metadata;
-    QLabel *heading,*paperTitle,*variantTitle;
-    QListWidget *list,*history;
-    QTableWidget *configs,*experiments;
-    QTabWidget* details;
-    QTextBrowser *detail,*readme,*abstractText;
-    QPushButton *copy,*explore,*favourite,*recentButton;
-    QLineEdit* search;
-    QJsonObject data;
 };
 struct ArticleExperimentWidget {
     QTextBrowser* text;
@@ -110,10 +97,14 @@ protected:
     }
 };
 
-class NeuronLabWorkspace:public QWidget {
+class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogProvider, public experiments::IExperimentLauncher {
 public:
     QSettings prefs{"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
-    ExperimentCatalogWidget catalog;
+    experiments::ExperimentHomeWidget catalog;
+    QJsonObject catalogue() const override;
+    QString descriptionPath(const QJsonObject&) const override;
+    void launch(const QJsonObject& card,QString topic,QString) override {openCatalogExperiment(card,topic);}
+    void openStudy(QString path) override {openFile(path);}
     ArticleExperimentWidget article;
     ExperimentComparisonWidget cmp;
     NeuronStructureEditor editor;
@@ -151,16 +142,12 @@ public:
     void guard(std::function<void()>);
     QPushButton* button(QLayout*,QString,std::function<void()>,QString id={});
     void setupCatalog();
-    void refreshCatalog();
-    void selectPaper();
-    void selectTopic();
-    void preview();
     void recent();
     void showHome();
-    void openEntry();
+    void openEntry(){catalog.openEntry();}
     void openCatalogExperiment(const QJsonObject& entry,QString topicId={});
     void newProject();
-    QJsonObject findCard(QString) const;
+    QJsonObject findCard(QString key) const {return catalog.findCard(key);}
     void openFile(QString,QString selected={});
     void attach(Project,QJsonObject,QString selected={},int initialView=-1);
     void setReference(QString);

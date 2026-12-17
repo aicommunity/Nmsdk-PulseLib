@@ -38,6 +38,8 @@ inline QString stageName(const std::string& id)
     if(id=="before") return trText("Первый до обучения второму","First before continuation");
     if(id=="prior") return trText("Первый после","First after continuation");
     if(id=="additional") return trText("Второй после","Second after continuation");
+    if(id=="neutral")return trText("Без разряда","High threshold");
+    if(id=="panel")return trText("Контрольная выборка","Reference panel");
     if(id=="control") return trText("Контроль","Control");
     if(id=="test") return trText("Тест","Test");
     if(id=="check") return trText("Проверка","Check");
@@ -98,7 +100,7 @@ inline QTableWidget* grid(const char* id, const QStringList& headers = {})
         t->setColumnWidth(i,qMax(80,t->horizontalHeader()->fontMetrics().horizontalAdvance(headers[i])+30));
         t->horizontalHeaderItem(i)->setToolTip(headers[i]);
     }
-    t->setAlternatingRowColors(true);
+    t->setAlternatingRowColors(false);
     t->setShowGrid(false);
     t->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     t->verticalHeader()->setDefaultSectionSize(26);

@@ -1,0 +1,374 @@
+#include "StructuralTrainingMainWindow.h"
+#include "TrainingComparison.h"
+#include <QProcess>
+#include <QFileInfo>
+#include <QCryptographicHash>
+#include <QDesktopServices>
+
+namespace NMSDK::structural::ui {
+namespace {
+template<class T> QJsonArray ints(const T& v){QJsonArray r;for(auto i:v)r.append(i);return r;}
+QString digestFile(const QString& path){
+    return QString::fromLatin1(QCryptographicHash::hash(readFile(path).replace("\r\n","\n"),QCryptographicHash::Sha256).toHex());
+}
+QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,int& partial){
+    QJsonArray stages;invalid=false;partial=0;
+    for(int stage=1;stage<=count;++stage){
+        auto path=folder+QString("/output_data%1.txt").arg(stage);
+        QFile file(path);
+        if(!file.open(QFile::ReadOnly))break;
+        auto rows=file.readAll().replace("\r","").split('\n');
+        if(rows.size()<4)break;
+        auto dims=rows[1].simplified().split(' ');
+        if(dims.size()!=10){invalid=true;break;}
+        QJsonArray d,s,bits;
+        for(int i=0;i<10;++i){
+            bool ok;int v=dims[i].toInt(&ok);
+            if(!ok||v<=0){invalid=true;return stages;}
+            (i<5?d:s).append(v);
+        }
+        for(int i=3;i<rows.size();++i){
+            auto bit=rows[i].trimmed();if(bit.isEmpty())continue;
+            if(bit!="0"&&bit!="1"){invalid=true;return stages;}
+            bits.append(bit.toInt());
+        }
+        partial=bits.size();
+        if(bits.size()!=150){if(partial>150)invalid=true;break;}
+        stages.append(epochResult(stage,bits,d,s));partial=0;
+    }
+    return stages;
+}
+}
+void StructuralTrainingWorkspace::setupComparison(){
+    if(comparisonPage)return;
+    comparisonPage=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
+    comparisonPage->setObjectName("studyComparison");
+    monitor->tabs->addTab(comparisonPage,trText("Сравнение","Comparison"));
+    auto tools=comparisonPage->controls;
+    trialTools=new QWidget;
+    auto row=new QHBoxLayout(trialTools);row->setContentsMargins(0,0,0,0);
+    auto command=[&](QString label,QString id,auto fn){
+        auto b=new QPushButton(label);b->setObjectName(id);row->addWidget(b);
+        connect(b,&QPushButton::clicked,this,[this,fn]{guard(fn);});
+        return b;
+    };
+    nextStage=command(trText("Этап","Stage"),"stepStage",[this]{startHistorical(2);});
+    nextStage->setToolTip(trText("До завершения проверки 150 объектов","Finish one evaluation of 150 items"));
+    nextAnswer=command(trText("Один ответ","One response"),"stepAnswer",[this]{startHistorical(3);});
+    consoleButton=command(trText("Контроль в консоли","Run console"),"consoleStudy",[this]{startConsole();});
+    reopen=command(trText("Сначала","Reopen"),"freshStudy",[this]{emit relatedExperiment(study["name"].toString());});
+    auto panel=command(trText("Контрольная выборка","Reference panel"),"referencePanel",[this]{
+        ensureIdleChannel();
+        require(!busy() && !view.training && liveRun>=0,"Train the network first");
+        const auto& saved=runs.at(liveRun);
+        auto conditionsNow=conditions(params->request(),patterns->data(),protocol->currentIndex(),view);
+        auto changes=deviations(saved.conditions,conditionsNow);
+        require(changes.isEmpty(),trText("После обучения изменены условия. ","Conditions changed after training. ")+changes.join(", "));
+        PatternDataset dataset;
+        for(auto item:saved.study["panel"].toArray()){
+            auto row=item.toObject();
+            SpikePattern pattern;
+            pattern.id=row["id"].toString().toStdString();
+            pattern.label=row["label"].toString().toStdString();
+            pattern.split=Split::Test;
+            for(auto delay:row["pattern"].toArray())pattern.seconds.push_back(delay.toDouble());
+            dataset.rows.push_back(pattern);
+        }
+        require(!dataset.rows.empty(),"Missing reference panel");
+        validatePanel(dataset,saved);
+        snapshot();
+        activateLiveRun();
+        for(auto& pattern:dataset.rows)queue.push_back({{},pattern,"panel",params->threshold()});
+        queue.back().finish=true;schedule();
+    });
+    panel->setToolTip(trText("После обучения проверить все объекты архивной панели без изменения структуры.",
+                              "After training, present the archived panel to the frozen network."));
+    row->addStretch();
+    tools->addWidget(trialTools);
+    sampleTools=new QWidget;auto browse=new QHBoxLayout(sampleTools);browse->setContentsMargins(0,0,0,0);
+    sampleStage=new QSpinBox;sampleStage->setRange(1,14);
+    sampleStage->setPrefix(trText("Этап ","Stage "));browse->addWidget(sampleStage);
+    sampleNumber=new QSpinBox;sampleNumber->setRange(1,150);sampleNumber->setPrefix("Iris № ");browse->addWidget(sampleNumber);
+    auto show=new QPushButton(trText("Сигналы ответа","Response trace"));browse->addWidget(show);
+    show->setObjectName("epochTrace");
+    auto label=new QLabel;label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);browse->addWidget(label,1);
+    auto describe=[this,label]{
+        const int i=sampleStage->value()-1, j=sampleNumber->value()-1;
+        const auto prior=study["recorded"].toArray().at(i).toObject()["bits"].toString();
+        QStringList values;
+        if(prior.size()==150)values<<trText("Контроль ","Control ")+prior.mid(j,1);
+        if(currentRun>=0 && currentRun<int(runs.size())){
+            const auto& run=runs.at(currentRun);
+            auto add=[&](QString tag,const QJsonArray& rows){
+                auto bit=rows.at(i).toObject()["bits"].toArray().at(j);
+                if(bit.isDouble())values<<tag+QString::number(bit.toInt());
+            };
+            add(trText("Виджет ","Interactive "),run.stages);
+            add(trText("Консоль ","Console "),run.console);
+            if(i==run.stages.size()){
+                const auto bits=nativeRunning?epochBits:run.study["partial"].toArray();
+                if(bits.at(j).isDouble())values<<trText("Виджет ","Interactive ")+QString::number(bits[j].toInt());
+            }
+        }
+        label->setText(values.join("   ·   "));label->setToolTip(label->text());
+    };
+    updateAnswer=describe;
+    connect(sampleStage,qOverload<int>(&QSpinBox::valueChanged),this,[describe]{describe();});
+    connect(sampleNumber,qOverload<int>(&QSpinBox::valueChanged),this,[describe]{describe();});
+    connect(comparisonPage->table,&QTableWidget::cellClicked,this,[this,describe](int row,int){
+        sampleStage->setValue(row+1);describe();
+    });
+    connect(show,&QPushButton::clicked,this,[this]{guard([this]{
+        require(currentRun>=0,trText("Выбери запуск","Select a run"));
+        const auto& saved=runs.at(currentRun);
+        int i=(sampleStage->value()-1)*150+sampleNumber->value()-1;
+        require(i<saved.checks.size(),trText("Для этого ответа нет записи сигналов. Доступны записи интерактивного расчёта.",
+            "No trace for this response. Traces are recorded during interactive runs."));
+        monitor->showTrace(expandTrace(saved.checks[i]),saved.result.config.threshold);
+        monitor->tabs->setCurrentIndex(0);
+    });});
+    tools->addWidget(sampleTools);
+    monitor->updateNavigation();
+}
+void StructuralTrainingWorkspace::updateComparison(){
+    if(!comparisonPage)return;
+    SavedExperiment empty;
+    empty.study=study;empty.conditions=study["baseline"].toObject();empty.console=consoleStages;
+    const auto& run=currentRun<0?empty:runs.at(currentRun);
+    comparisonPage->display(compareStudy(run));
+    bool native=study["action"]=="epochs";
+    bool pca=study["action"]=="pca";
+    bool panel=study.contains("panel");
+    trialTools->setVisible(native||pca||panel);
+    trialTools->findChild<QPushButton*>("referencePanel")->setVisible(panel);
+    consoleButton->setVisible(native||pca);
+    sampleTools->setVisible(run.study["action"]=="epochs");
+    sampleStage->setMaximum(qMax(1,run.study["stages"].toInt()));
+    nextStage->setVisible(native);nextAnswer->setVisible(native);
+    updateAnswer();
+    historicalControls();
+}
+void StructuralTrainingWorkspace::historicalControls(){
+    if(!comparisonPage)return;
+    bool available=loaded && !busy();
+    bool canStep=!consoleProcess && ((available && session->modelTick()==0) || (nativeRunning && paused));
+    nextStage->setEnabled(canStep);nextAnswer->setEnabled(canStep);
+    consoleButton->setEnabled(available);reopen->setEnabled(available);
+    trialTools->findChild<QPushButton*>("referencePanel")->setEnabled(
+        available && !view.training && liveRun>=0 && liveRun==currentRun);
+    if(consoleProcess){
+        for(auto b:commands)b->setEnabled(b==stopButton);
+        protocol->setEnabled(false);params->setEnabled(false);patterns->setEnabled(false);
+    }
+    if(protocol->currentData()=="frozen"){train->setEnabled(false);step->setEnabled(false);}
+    if(protocol->currentData()=="native"){
+        train->setEnabled(available && session->modelTick()==0);step->setEnabled(canStep);
+        checkButton->setEnabled(false);
+    }
+}
+void StructuralTrainingWorkspace::startHistorical(int until){
+    ensureIdleChannel();
+    require(!consoleProcess && queue.empty(),"Busy");
+    if(!nativeRunning){
+        require(study["action"]=="epochs","Missing native study");
+        auto key=study["name"].toString();
+        TrainingCatalog installed;installed.root=configs;
+        auto original=installed.catalogue();
+        experiments::ExperimentCatalogModel model;model.assign(original);
+        auto entry=model.findCard(key);
+        require(entry["protocol"].toInt()>0 && entry["protocol"]==study["protocol"],"Missing native study");
+        auto idx=protocol->findData("native");
+        require(idx>=0,"Open the historical configuration from the catalogue");
+        protocol->setCurrentIndex(idx);
+        auto actual=conditions(params->request(),patterns->data(),idx,view);
+        auto diff=deviations(study["baseline"].toObject(),actual);
+        require(diff.empty(),trText("Исходный протокол использует сохранённые условия. Для изменений выбери интерактивный протокол. ",
+            "Native replay uses the original conditions. Select a managed protocol for edits. ")+diff.join(", "));
+        for(QString file:{"input_data.txt","Model_00.xml","Parameters_00.xml"})
+            require(digestFile(project+"/"+file)==entry["files"].toObject()[file].toString(),
+                    trText("Для повтора нужна свежая копия. Нажми «Сначала». ","Use Reopen for a fresh copy. ")+file);
+        require(!QFileInfo::exists(project+"/output_data1.txt"),trText("Серия уже запускалась. Нажми «Сначала».","Reopen the original to repeat."));
+        snapshot();
+        session->beginHistorical(entry["protocol"].toInt(),entry["limit"].toDouble());
+        nativeRunning=true;
+        addRun();auto& run=runs.at(currentRun);
+        run.result.pattern=key.toStdString();run.result.complete=false;
+        run.conditions=actual;
+        epochBits={};iteration={};nativeTrainingTime=0;
+        monitor->tabs->setCurrentIndex(0);
+        schedule();
+    }
+    nativeUntil=until;
+    paused=false;
+    setStatus("running",trText("Выполняется исторический протокол","Running historical protocol"));
+    timer->start();controls();
+}
+void StructuralTrainingWorkspace::tickHistorical(){
+    if(paused)return;
+    ensureIdleChannel();
+    auto& run=runs.at(currentRun);
+    QElapsedTimer batch;batch.start();
+    do{
+        auto event=session->tickHistorical();
+        auto& r=run.result;
+        if(iteration.trace.empty())iteration.time=event.sample.time;
+        auto& f=event.sample;
+        f.time-=iteration.time;
+        if(iteration.peaks.empty()){iteration.peaks.resize(5);iteration.times.resize(5);}
+        for(int i=0;i<5;++i)if(f.somas[i]>iteration.peaks[i]){
+            iteration.peaks[i]=f.somas[i];iteration.times[i]=f.time;
+        }
+        iteration.trace.push_back(std::move(f));
+        bool stageDone=false;
+        if(event.trained||event.answer>=0){
+            require(event.epoch==run.stages.size()+1,"Unexpected epoch boundary");
+            if(event.trained){
+                nativeTrainingTime+=session->elapsed()-iteration.time;
+                iteration.time=session->elapsed();
+                iteration.structure=session->inspect().structures.at(0);
+                r.history.push_back(std::move(iteration));
+                monitor->showResult(r);
+            }else{
+                epochBits.append(event.answer);
+                run.checks.append(compressTrace(iteration.trace));
+                if(epochBits.size()==150){
+                    run.stages.append(epochResult(event.epoch,epochBits,ints(event.structure.lengths),ints(event.structure.synapses)));
+                    epochBits=QJsonArray();stageDone=true;
+                    sampleStage->setValue(event.epoch);
+                    updateComparison();
+                }
+            }
+            iteration={};
+            if(run.stages.size()==study["stages"].toInt()){
+                finishHistorical(true);return;
+            }
+            if(nativeUntil==1 || (nativeUntil==2&&stageDone) || (nativeUntil==3&&event.answer>=0)){
+                if(event.answer>=0){
+                    monitor->showTrace(expandTrace(run.checks.last()),r.config.threshold);
+                    sampleStage->setValue(event.epoch);
+                    sampleNumber->setValue((run.checks.size()-1)%150+1);
+                    updateAnswer();
+                }
+                paused=true;timer->stop();controls();
+                setStatus("paused",trText("Пауза · этап %1 · ответов %2 · %3 с","Paused · stage %1 · responses %2 · %3 s")
+                    .arg(event.epoch).arg(stageDone?150:epochBits.size()).arg(num(session->elapsed())));
+                return;
+            }
+        }
+        if(session->phase()==Phase::Complete || session->phase()==Phase::Limit){finishHistorical(false);return;}
+    }while(batch.elapsed()<12);
+    if(uiTime.elapsed()<150)return;
+    uiTime.restart();
+    if(monitor->tabs->currentIndex()==0 && !iteration.trace.empty())
+        monitor->showTrace(iteration.trace,session->phase()==Phase::Checking?run.result.config.threshold:run.result.config.trainingThreshold);
+    progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
+    setStatus("running",trText("Этап %1 · итераций %2 · ответов %3/150 · %4 с","Stage %1 · iterations %2 · responses %3/150 · %4 s")
+        .arg(run.stages.size()+1).arg(run.result.history.size()).arg(epochBits.size()).arg(num(session->elapsed())));
+}
+void StructuralTrainingWorkspace::finishHistorical(bool complete){
+    timer->stop();nativeRunning=false;paused=false;started=false;
+    releaseChannel();
+    session->stop();
+    auto& run=runs.at(currentRun);
+    run.result.complete=complete;run.result.seconds=nativeTrainingTime;
+    run.study["modelSeconds"]=session->elapsed();
+    run.study["partial"]=epochBits;
+    run.result.classifySteps();
+    view=session->inspect();run.trained=view;
+    run.result.finalStructure=view.structures.at(0);
+    run.after=QByteArray::fromStdString(session->save());
+    run.finalModel=QByteArray::fromStdString(session->save(true));
+    monitor->showResult(run.result);
+    refreshRuns();updateComparison();
+    monitor->tabs->setCurrentWidget(comparisonPage);
+    progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
+    setStatus(complete?"complete":"stopped",trText("Полных этапов %1 · ответов %2 · %3 с","Complete stages %1 · responses %2 · %3 s")
+        .arg(run.stages.size()).arg(run.checks.size()).arg(num(session->elapsed())));
+}
+void StructuralTrainingWorkspace::startConsole(){
+    ensureIdleChannel();
+    require(!busy(),"Busy");
+    TrainingCatalog installed;installed.root=configs;
+    experiments::ExperimentCatalogModel model;model.assign(installed.catalogue());
+    auto card=model.findCard(study["name"].toString());
+    const bool pca=card["action"]=="pca";
+    require(pca || card["protocol"].toInt()>0,"Unknown console study");
+    auto exe=QCoreApplication::applicationDirPath()+"/NeuroModelerConsole";
+#ifdef Q_OS_WIN
+    exe+=".exe";
+#endif
+    if(!QFileInfo::exists(exe))exe=QFileInfo(configs+"/../Platform/Win/NeuroModelerConsole.exe").absoluteFilePath();
+    require(QFileInfo::exists(exe),exe);
+    auto file=installed.prepare(model.data,card,{}, {},project+"/Controls");
+    auto folder=QFileInfo(file).absolutePath();
+    auto process=consoleProcess=new QProcess(this);
+    auto poll=new QTimer(process);poll->setInterval(500);
+    process->setWorkingDirectory(folder);
+    process->setStandardOutputFile(folder+"/console.log");
+    process->setProcessChannelMode(QProcess::MergedChannels);
+    auto collect=[this,folder,pca,card](bool final){
+        if(pca){
+            if(!final){setStatus("running",trText("Контроль PCA в консоли","PCA console replay"));return;}
+            auto expected=QJsonDocument::fromJson(readFile(folder+"/autoPreset.json")).object();
+            auto bits=readFile(folder+"/output_data.txt").simplified().split(' ');
+            QJsonArray actual,edges;for(auto bit:bits)actual.append(bit.toInt());
+            auto samples=readFile(folder+"/signals.csv").trimmed().split('\n');
+            bool last=false;
+            for(int i=1;i<samples.size();++i){
+                auto row=samples[i].split(',');require(row.size()>=2,"Invalid PCA samples");
+                bool high=row[1].trimmed().toDouble()>1e-5;
+                if(high&&!last)edges.append(i-1);last=high;
+            }
+            require(actual==expected["bits"].toArray() && edges==expected["rising_steps"].toArray() &&
+                    samples.size()-1==expected["samples"].toInt(),"PCA replay differs from saved control");
+            study["pcaSpikes"]=edges.size();
+        }else{
+            int partial;bool invalid;
+            auto count=card["stages"].toInt();
+            auto result=parseEpochs(folder,count,invalid,partial);
+            require(!invalid,"Invalid native output");
+            if(result.size()!=consoleStages.size()){
+                consoleStages=result;
+                if(currentRun>=0)runs.at(currentRun).console=result;
+                updateComparison();
+            }
+            progress->setValue(1000*(result.size()*150+partial)/(count*150));
+            setStatus("running",trText("Консоль · полных этапов %1/%2 · ответов %3/150",
+                      "Console · complete stages %1/%2 · responses %3/150").arg(result.size()).arg(count).arg(partial));
+            if(final)require(result.size()==count,trText("Не все этапы завершены.","Incomplete stages."));
+        }
+        if(!final)return;
+        if(currentRun<0 || runs.at(currentRun).study["name"]!=study["name"]){
+            addRun();auto& r=runs.at(currentRun);
+            r.after=r.before;r.finalModel=r.initialModel;r.result.pattern=study["name"].toString().toStdString();
+            r.result.complete=true;r.conditions=study["baseline"].toObject();r.console=consoleStages;
+            liveRun=-1;
+        }
+        auto& run=runs.at(currentRun);
+        run.console=consoleStages;run.path.clear();
+        if(pca)run.study["pcaSpikes"]=study["pcaSpikes"];
+        refreshRuns();updateComparison();monitor->tabs->setCurrentWidget(comparisonPage);
+        progress->setValue(1000);
+        setStatus("complete",trText("Контроль завершён. ","Console completed. ")+folder);
+        emit experimentFinished(study["name"].toString());
+    };
+    connect(poll,&QTimer::timeout,this,[this,collect]{guard([&]{collect(false);});});
+    connect(process,&QProcess::errorOccurred,this,[this,process](QProcess::ProcessError e){
+        if(process!=consoleProcess || e!=QProcess::FailedToStart)return;
+        consoleProcess=nullptr;process->deleteLater();controls();setStatus("error",process->errorString());
+    });
+    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
+        [this,process,poll,collect](int code,QProcess::ExitStatus status){
+        poll->stop();process->deleteLater();
+        if(process!=consoleProcess)return;
+        consoleProcess=nullptr;
+        guard([&]{require(status==QProcess::NormalExit && !code,"Console calculation failed");collect(true);});
+        controls();
+    });
+    QStringList args{"--config",file,"--start-calc","--calc-time",QString::number(pca?60:card["limit"].toInt()),"--exit-after-calc"};
+    if(pca)args<<"--save-project";
+    consoleStages={};progress->setValue(0);
+    setStatus("running",trText("Запуск консоли","Starting console"));
+    process->start(exe,args);poll->start();controls();
+}
+}
