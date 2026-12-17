@@ -95,6 +95,20 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
             trText("Консоль","Console"),trText("Виджет","Interactive"),"Δ","FP","FN","№ 51","№ 61","D","S",
             trText("D контроля","Control D"),trText("S контроля","Control S"),trText("Δ ответов","Different bits"),
             trText("№ 51 контр.","#51 ref."),trText("№ 61 контр.","#61 ref.")};
+        const auto authorStages=study["authorStages"].toArray();
+        if(!authorStages.isEmpty())
+            out.columns<<trText("D авторов","Author D")<<trText("S авторов","Author S")
+                       <<trText("Δ ответов со статьёй","Different vs. authors");
+        if(study["reconstruction"]=="activity")
+            out.note+=trText(" Контроль старой загрузки. На первом дендрите должны работать только синапсы 1–4.",
+                             " Legacy load control. Only synapses 1–4 on branch 1 should be active.");
+        if(study["reconstruction"]=="timing")
+            out.note+=trText(" Реконструкция времени передачи. Входы сдвинуты на время прохождения ветви.",
+                             " Reconstructed timing. Input pulses include branch propagation delays.");
+        if(study["reconstruction"]=="shape")
+            out.note+=trText(" Архивный этап %1. Контроль — авторские ответы. Выполняется только распознавание.",
+                             " Archive stage %1. Reference is the authors' response vector. Recognition only.")
+                             .arg(study["sourceStage"].toInt());
         auto series=published["series"].toArray(),baseline=control["series"].toArray();
         if(series.isEmpty()){series.append(published["errors"]);baseline.append(control["errors"]);}
         auto table=run.stages,other=run.console;
@@ -106,12 +120,13 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
             for(auto epoch:pair.first)values.push_back(epoch.toObject()["errors"].toDouble());
             graph.series.append(values);graph.names.append(out.columns[pair.second]);
         }
-        out.plots.append(graph);
+        if(series.size()>1 || study["recorded"].toArray().isEmpty())out.plots.append(graph);
         bool match=true;
         for(int i=0;i<series.size();++i){
             auto a=table.at(i).toObject(),b=other.at(i).toObject(),m=a.isEmpty()?b:a;
             if(!a.isEmpty()&&!b.isEmpty())match&=a==b;
-            const auto prior=study["recorded"].toArray().at(i).toObject();
+            const auto records=study["recorded"].toArray();
+            const auto prior=i<records.size()?records.at(i).toObject():QJsonObject{};
             const auto bits=prior["bits"].toString();
             QString n;
             if(comparable && bits.size()==150 && m["bits"].toArray().size()==150){
@@ -119,10 +134,44 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
                 for(int j=0;j<150;++j)different+=bits[j].digitValue()!=m["bits"].toArray().at(j).toInt();
                 n=QString::number(different);
             }
-            out.rows.append({QString::number(i+1),display(series[i]),display(baseline[i]),display(b["errors"]),
+            const auto responses=m["bits"].toArray();
+            if(series.size()==1 && bits.size()==150){
+                ComparisonPlot errors{trText("Накопленные ошибки по номеру Iris · 51–100 целевые",
+                    "Cumulative errors by Iris ID · 51–100 positive"),{},{}};
+                auto curve=[&](QString label,const QString& decisions){
+                    if(decisions.size()!=150)return;
+                    QVector<double> counts;
+                    int count=0;
+                    for(int j=0;j<150;++j){
+                        count+=decisions.at(j).digitValue()!=int(j>=50 && j<100);
+                        counts<<count;
+                    }
+                    errors.names<<label;
+                    errors.series<<counts;
+                };
+                curve(out.columns[2],bits);
+                for(auto pair:{qMakePair(b,3),qMakePair(a,4)}){
+                    QString decisions;
+                    for(auto value:pair.first["bits"].toArray())decisions+=QString::number(value.toInt());
+                    curve(out.columns[pair.second],decisions);
+                }
+                out.plots.append(errors);
+            }
+            out.rows.append({QString::number(study["sourceStage"].toInt(i+1)),display(series[i]),display(baseline[i]),display(b["errors"]),
                 display(a["errors"]),comparable?delta(m["errors"],baseline[i]):QString{},display(m["fp"]),display(m["fn"]),
                 display(m["51"]),display(m["61"]),display(m["D"]),display(m["S"]),display(prior["D"]),
                 display(prior["S"]),n,bits.mid(50,1),bits.mid(60,1)});
+            if(!authorStages.isEmpty()){
+                const auto source=authorStages.at(i).toObject();
+                auto sourceBits=source["bits"].toString();
+                QString diff;
+                if(comparable && sourceBits.size()==150 && responses.size()==150){
+                    int changed=0;
+                    for(int j=0;j<150;++j)changed+=sourceBits.at(j).digitValue()!=responses.at(j).toInt();
+                    diff=QString::number(changed);
+                }
+                out.rows.last()<<display(source["D"])<<display(source["S"])<<diff;
+            }
         }
         if(!table.isEmpty() && !other.isEmpty())out.note+=
             (match?trText(" Совпали структура и ответы общих этапов, всего "," Matching graphs and responses across shared stages "):
