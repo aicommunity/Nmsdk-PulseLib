@@ -37,6 +37,8 @@ See file license.txt for more information
 #include <sstream>
 #include <cstring>
 
+#include "TimeLearner/AutonomousShortPacket.h"
+
 namespace NMSDK {
 namespace TimeLearner { class NativeRecognitionProofResolver; }
 namespace TimeLearner { class NativeMeasuredTrainingBoundary; }
@@ -55,6 +57,11 @@ class RDK_LIB_TYPE NNeuronTimeLearnerBranch: public UNet
  friend struct TimeLearner::NativeLearnerLifecycle;
  friend struct TimeLearner::NativeRecognitionControl;
 public:
+    // Explicit 20 kHz profile. Existing controllers keep their original defaults.
+    static TimeLearner::ShortPacket::Branch TrainShortPacket(TimeLearner::ShortPacket::Packet target) {
+        return TimeLearner::ShortPacket::trainBranch(target);
+    }
+
  /// Missing property in existing configs means legacy version 1.
  UProperty<int, NNeuronTimeLearnerBranch, ptPubParameter> ControllerVersion;
  UProperty<std::string, NNeuronTimeLearnerBranch, ptPubParameter> ControllerConfiguration;
