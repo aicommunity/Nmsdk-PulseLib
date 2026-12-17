@@ -544,9 +544,50 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
         }
     });
 }
-void StructuralTrainingWorkspace::configureStudy(const QJsonObject& card)
+// First-generation study archives embedded personal attribution and internal
+// file names. Update their presentation only, retaining the actual references,
+// values, input hashes and study conditions captured at the time.
+static QJsonObject displayStudy(QJsonObject card,const QString& configs)
 {
-    if(card.isEmpty())return;
+    if(card.isEmpty() || card.contains("presentationVersion"))return card;
+    auto paper=card["publication"].toObject();
+    paper.remove("authors");
+    paper["citation"]=paper["title"].toString()+" · "+paper["issue"].toString();
+    if(!paper["doi"].toString().isEmpty())paper["citation"]=paper["citation"].toString()+" · DOI "+paper["doi"].toString();
+    if(!paper["title"].toString().isEmpty())card["publication"]=paper;
+    auto topic=card["topic"].toObject();
+    topic.remove("text");
+    card["topic"]=topic;
+    card.remove("variant");
+    TrainingCatalog installed;installed.root=configs;
+    const auto catalog=installed.catalogue();
+    for(auto item:catalog["articles"].toArray()){
+        const auto current=item.toObject();
+        if(current["id"]==topic["id"]){card["topic"]=current;break;}
+    }
+    for(auto item:catalog["projects"].toArray()){
+        const auto current=item.toObject();
+        if(current["name"]==card["name"] && current["protocol"]==card["protocol"]){
+            card["variant"]=current["variant"];
+            break;
+        }
+    }
+    QJsonArray sources;
+    for(const auto& item:card["references"].toArray()){
+        auto ref=item.toObject();
+        ref["source"]=ref["kind"]=="paper"?trText("Публикация","Publication"):
+            ref["kind"]=="archive"?trText("Архивные данные","Archived data"):trText("Контрольный расчёт","Control run");
+        ref.remove("note");
+        sources.append(ref);
+    }
+    card["references"]=sources;
+    return card;
+}
+
+void StructuralTrainingWorkspace::configureStudy(const QJsonObject& saved)
+{
+    if(saved.isEmpty())return;
+    const auto card=displayStudy(saved,configs);
     study=card;
     const auto paper=card["publication"].toObject(),topic=card["topic"].toObject();
     auto label=paper.isEmpty()?trText("Описание","Description"):trText("Статья","Article");
@@ -581,9 +622,13 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& card)
     html+="<p><a href='"+e(card["bibliography"])+"'>NeuroModeler.ru</a></p>";
     if(card["protocol"].toInt()>0)html+="<p><a href='study:epoch-51-61'>Iris 51 → 61</a> · <a href='study:iris-mean'>"+
         trText("Средний паттерн","Mean pattern")+"</a></p>";
+    if(card["protocol"].toInt()>0)
+        html+="<p>"+trText("Обучение с нуля","Cold start")+
+            " · <a href='study:Iris2022'>51 → 61</a> · <a href='study:IrisMean2022'>"+
+            trText("Средний паттерн","Mean pattern")+"</a></p>";
     const auto readme=project+"/README.md";
     article->document()->setBaseUrl(QUrl::fromLocalFile(project+"/"));
-    if(QFileInfo::exists(readme)){
+    if(card.contains("presentationVersion") && QFileInfo::exists(readme)){
         QTextDocument doc;
         QString md=QString::fromUtf8(readFile(readme));
         md.remove(QRegularExpression("<!--.*?-->",QRegularExpression::DotMatchesEverythingOption));
@@ -624,6 +669,8 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& card)
     }
     updateComparison();controls();
     if(action=="epochs"||action=="pca")monitor->tabs->setCurrentWidget(comparisonPage);
+    if(card["fromUnit"].toBool())setStatus("ready",trText("С единичной структуры · ","Unit graph · ")+
+        params->compatibility->currentText()+trText(" · «Обучить» выполняет весь протокол"," · Train runs the full protocol"));
     title->setToolTip(card["title"].toString());
     arrange();monitor->updateNavigation();
 }
@@ -898,6 +945,9 @@ void StructuralTrainingWorkspace::validatePanel(const PatternDataset& dataset,co
 void StructuralTrainingWorkspace::verify(bool testSet)
 {
     ensureIdleChannel();
+    require(view.kind!=ModelKind::Learner || view.config.compatibility==params->compatibility->currentIndex(),
+            trText("После смены режима сначала выполни обучение или верни прежний режим.",
+                   "Train in the new mode first or restore the original mode."));
     require(!view.training && queue.empty(),trText("Сначала закончи обучение","Finish training first"));
     validateEvaluation(patterns->data(),view,liveRun>=0?&runs.at(liveRun):nullptr);
     const auto selected=patterns->selection();
@@ -923,6 +973,9 @@ void StructuralTrainingWorkspace::verify(bool testSet)
 void StructuralTrainingWorkspace::calibrate()
 {
     ensureIdleChannel();
+    require(view.kind!=ModelKind::Learner || view.config.compatibility==params->compatibility->currentIndex(),
+            trText("После смены режима сначала выполни обучение или верни прежний режим.",
+                   "Train in the new mode first or restore the original mode."));
     require(!view.training && queue.empty(),trText("Сначала закончи обучение","Finish training first"));
     const auto& data=patterns->data();
     validateEvaluation(data,view,liveRun>=0?&runs.at(liveRun):nullptr);
@@ -1243,6 +1296,7 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
     runs.push_back(loadExperiment(path));
     currentRun=int(runs.size())-1;
     auto& run=runs.at(currentRun);
+    run.study=displayStudy(run.study,configs);
     if(!run.study.isEmpty() && study.isEmpty())configureStudy(run.study);
     refreshRuns();displayRun(currentRun);
     monitor->tabs->setCurrentIndex(6);

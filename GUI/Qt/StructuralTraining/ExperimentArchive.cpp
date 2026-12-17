@@ -161,7 +161,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         {"trainingThreshold",cfg.trainingThreshold},{"outputThreshold",cfg.outputThreshold},{"limit",cfg.limit},
         {"pulseLength",cfg.pulseLength},{"amplitude",cfg.amplitude},{"firstR",cfg.resistance},{"addedR",cfg.addedResistance},
         {"weight",cfg.weight},{"Rm",cfg.membraneResistance},{"C",cfg.capacitance},{"maxLength",cfg.maxLength},
-        {"preset",cfg.preset},{"learner",cfg.learner},{"lateral",cfg.lateral},{"normalization",cfg.normalization},
+        {"compatibility",cfg.compatibility},{"preset",cfg.preset},{"learner",cfg.learner},{"lateral",cfg.lateral},{"normalization",cfg.normalization},
         {"tolerance",cfg.tolerance},{"maxSynapses",cfg.maxSynapses}};
     QJsonObject experiment{{"schema","pulse.experiment/1"},{"id",qs(r.id)},{"subject",run.subject},
         {"pattern",qs(r.pattern)},{"backend",qs(r.backend)},{"settings",params},{"labels",array(r.labels)},
@@ -252,7 +252,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
     experiment.insert("fullTraces",traces);
     save("metrics.json",QJsonDocument(QJsonObject{{"complete",r.complete},{"iterations",int(r.history.size())},
         {"effective",r.effective},{"training_s",r.seconds},{"presentations",int(r.responses.size())}}).toJson());
-    const QString html=QString("<!doctype html><meta charset='utf-8'><title>%1</title>"
+    QString html=QString("<!doctype html><meta charset='utf-8'><title>%1</title>"
         "<style>body{margin:4% auto;max-width:980px;font:15px Segoe UI,sans-serif;color:#17364a}h1{font-size:30px}"
         "h2{font-size:19px;color:#007a75}section{display:flex;flex-wrap:wrap}figure{width:46%;margin:1% 3% 1% 0}"
         "table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:7px;text-align:left;border-bottom:1px solid #d5e0e5}"
@@ -274,6 +274,11 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             trText("Активные классы","Active classes"),htmlRows,
             trText("Для сети графики обучения и D, S относятся к первому прототипу. Время измерено на общем канале.",
                    "For networks, training plots and D, S refer to the first prototype. Time is measured on the shared channel."));
+    if(cfg.compatibility)
+        html+="<p>"+trText("Режим Learner","Learner mode")+" · "+
+            (cfg.compatibility==2?trText("Реконструкция 2022 · задержки до 0,1 мс, целое число тактов",
+                "2022 reconstruction · delays rounded to 0.1 ms, whole ticks"):
+                trText("Сомы первыми","Somas first"))+"</p>";
     QString tableHtml;
     QString topology="prototype,class,D,S\n";
     for(int k=0;k<int(run.trained.structures.size());++k)
@@ -345,6 +350,8 @@ SavedExperiment loadExperiment(const QString& path)
     c.learner=settings["learner"].toBool();c.lateral=settings["lateral"].toBool();
     c.normalization=settings["normalization"].toInt();c.tolerance=settings["tolerance"].toDouble();
     c.maxSynapses=settings["maxSynapses"].toInt();
+    c.compatibility=settings["compatibility"].toInt();
+    require(c.compatibility>=0 && c.compatibility<=2,"Invalid HistoricalCompatibility");
     const bool traces=root["fullTraces"].toBool();
     const bool expanded=root["traceVersion"].toInt()==2;
     auto& view=record.trained;

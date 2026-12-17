@@ -46,7 +46,7 @@ QJsonObject conditions(const TrainingRequest& r,const PatternDataset& dataset,in
         {"threshold",c.threshold},{"outputThreshold",c.outputThreshold},{"trainingThreshold",c.trainingThreshold},
         {"R",c.resistance},{"R+",c.addedResistance},{"weight",c.weight},{"Rm",c.membraneResistance},{"C",c.capacitance},
         {"normalization",c.normalization},{"tolerance",c.tolerance},{"maxSynapses",c.maxSynapses},{"maxLength",c.maxLength},
-        {"lateral",c.lateral},{"learner",c.learner},{"protocol",protocol},{"initial",int(r.initial)},
+        {"HistoricalCompatibility",c.compatibility},{"lateral",c.lateral},{"learner",c.learner},{"protocol",protocol},{"initial",int(r.initial)},
         {"dataset",QString::fromLatin1(hash.toHex())}};
     if(r.initial==Initial::Manual){
         o["D"]=array(r.lengths);o["S"]=array(r.synapses);
@@ -57,6 +57,8 @@ QJsonObject conditions(const TrainingRequest& r,const PatternDataset& dataset,in
 }
 QStringList deviations(const QJsonObject& base,const QJsonObject& actual){
     QStringList errors;
+    if(!base.contains("HistoricalCompatibility") && actual["HistoricalCompatibility"].toInt()!=0)
+        errors.append("HistoricalCompatibility");
     for(auto it=base.constBegin();it!=base.constEnd();++it){
         auto v=actual.value(it.key());
         if(v==it.value())continue;
@@ -96,7 +98,18 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
             trText("D контроля","Control D"),trText("S контроля","Control S"),trText("Δ ответов","Different bits"),
             trText("№ 51 контр.","#51 ref."),trText("№ 61 контр.","#61 ref.")};
         const auto authorStages=study["authorStages"].toArray();
-        if(!authorStages.isEmpty())
+        const bool fromUnit=study["fromUnit"].toBool();
+        if(fromUnit){
+            out.columns[2]=trText("Архив","Archive");
+            out.columns[12]=trText("D архива","Archive D");
+            out.columns[13]=trText("S архива","Archive S");
+            if(changes.isEmpty())out.note=study["protocol"].toInt()==5?
+                trText("Средний паттерн. У авторов доступны только итоговые ошибки.",
+                       "Mean pattern. Only aggregate errors were published."):
+                trText("Обучение с нуля. Δ относительно архивных данных.",
+                       "Cold start. Differences relative to archived data.");
+        }
+        if(!authorStages.isEmpty() && !fromUnit)
             out.columns<<trText("D авторов","Author D")<<trText("S авторов","Author S")
                        <<trText("Δ ответов со статьёй","Different vs. authors");
         if(study["reconstruction"]=="activity")
@@ -133,6 +146,7 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
             out.plots.append(totals.names.isEmpty()?graph:totals);
         }
         bool match=true;
+        int compared=0, identical=0, matchedAnswers=0;
         for(int i=0;i<series.size();++i){
             auto a=table.at(i).toObject(),b=other.at(i).toObject(),m=a.isEmpty()?b:a;
             if(!a.isEmpty()&&!b.isEmpty())match&=a==b;
@@ -144,6 +158,9 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
                 int different=0;
                 for(int j=0;j<150;++j)different+=bits[j].digitValue()!=m["bits"].toArray().at(j).toInt();
                 n=QString::number(different);
+                ++compared;
+                if(m["D"]==prior["D"] && m["S"]==prior["S"])++identical;
+                matchedAnswers+=150-different;
             }
             const auto responses=m["bits"].toArray();
             if(series.size()==1 && bits.size()==150){
@@ -172,7 +189,7 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
                 display(a["errors"]),comparable?delta(m["errors"],baseline[i]):QString{},display(m["fp"]),display(m["fn"]),
                 display(m["51"]),display(m["61"]),display(m["D"]),display(m["S"]),display(prior["D"]),
                 display(prior["S"]),n,bits.mid(50,1),bits.mid(60,1)});
-            if(!authorStages.isEmpty()){
+            if(!authorStages.isEmpty() && !fromUnit){
                 const auto source=authorStages.at(i).toObject();
                 auto sourceBits=source["bits"].toString();
                 QString diff;
@@ -184,6 +201,9 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
                 out.rows.last()<<display(source["D"])<<display(source["S"])<<diff;
             }
         }
+        if(fromUnit && compared)
+            out.note+=trText(" Совпало структур %1/%2, ответов %3/%4."," Matching structures %1/%2, responses %3/%4.")
+                .arg(identical).arg(compared).arg(matchedAnswers).arg(150*compared);
         if(!table.isEmpty() && !other.isEmpty())out.note+=
             (match?trText(" Совпали структура и ответы общих этапов, всего "," Matching graphs and responses across shared stages "):
                    trText(" Расхождение ответов или структуры. Общих этапов "," Response or structure mismatch. Shared stages "))+QString::number(qMin(table.size(),other.size()));
@@ -218,6 +238,16 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
                 }
             }
             out.plots<<recall<<shapes<<counts;
+        }
+        if(fromUnit && study["protocol"].toInt()==5){
+            // Only totals are known for the mean input. Do not offer columns
+            // for a graph or individual decisions absent from the source.
+            while(out.columns.size()>12)out.columns.removeLast();
+            out.columns<<trText("FP архива","Archive FP")<<trText("FN архива","Archive FN");
+            for(auto& row:out.rows){
+                while(row.size()>12)row.removeLast();
+                row<<display(control["fp"])<<display(control["fn"]);
+            }
         }
         return out;
     }
