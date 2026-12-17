@@ -10,6 +10,7 @@
 #include "TimeLearner/AxonePrivateMutation.h"
 
 #include "TimeLearner/AutonomousShortPacket.h"
+#include "TimeLearner/PacketController.h"
 
 namespace NMSDK {
 
@@ -28,6 +29,9 @@ struct AxoneLearnerSample {
 class RDK_LIB_TYPE NNeuronAxoneTimeLearner:public RDK::UNet {
 public:
     // Explicit 20 kHz profile. Existing controllers keep their original defaults.
+    TimeLearner::PacketProperties<NNeuronAxoneTimeLearner> packet{this};
+    RDK::UProperty<bool,NNeuronAxoneTimeLearner,::ptPubParameter> IsNeedToTrain{"IsNeedToTrain",this};
+    RDK::UProperty<RDK::MDMatrix<double>,NNeuronAxoneTimeLearner,::ptOutput | ::ptPubState> Output{"Output",this};
     static TimeLearner::ShortPacket::Axon TrainShortPacket(TimeLearner::ShortPacket::Packet target) {
         return TimeLearner::ShortPacket::trainAxon(target);
     }

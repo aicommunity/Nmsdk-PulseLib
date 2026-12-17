@@ -3560,6 +3560,7 @@ bool NNeuronTimeLearnerBranch::SetLTZThreshold(const double &value)
 /// Raise/clear training flag; applies Training/Fixed LTZ threshold
 bool NNeuronTimeLearnerBranch::SetIsNeedToTrain(const bool &value)
 {
+ if(packet.enabled.GetData())return true;
  if(NativeRecognition)return !value;
  if(ControllerVersion.GetData()==2)
  {
@@ -4152,6 +4153,7 @@ void NNeuronTimeLearnerBranch::BindLegacyGraphRoles()
 /// Hook before Build
 bool NNeuronTimeLearnerBranch::ABeforeBuild(void)
 {
+ if(packet.enabled.GetData())return true;
  if(!TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this) && !NativeTrainingEditDepth && NativeTrainingControl.Plan().protocol.schemaVersion==4)
  {const bool detached=NativeTrainingControl.HasDetachedCompositeBoundary();
   TimeLearner::NativeLearnerLifecycle::InterruptComposite(*this,"learner_build");
@@ -4553,6 +4555,7 @@ bool NNeuronTimeLearnerBranch::BuildStructure()
 /// Restore defaults and clear training state
 bool NNeuronTimeLearnerBranch::ADefault(void)
 {
+ packet.defaults();
  ControllerVersion.SetDataDirect(1);ControllerConfiguration.SetDataDirect("");ConfiguredModelInitialized.SetDataDirect(false);
  Dataset = NULL;
  StructureBuildMode = 1;
@@ -4736,6 +4739,7 @@ bool NNeuronTimeLearnerBranch::ADefault(void)
 /// Build after parameters; may call BuildStructure
 bool NNeuronTimeLearnerBranch::ABuild(void)
 {
+ if(packet.enabled.GetData())return true;
  if(NativeRecognition)
  {
   try{TimeLearner::CheckNativeRecognitionHold(*this,*NativeRecognition,true);CapApplyPending=false;}
@@ -4816,6 +4820,7 @@ bool NNeuronTimeLearnerBranch::ABuild(void)
 /// Sources (generators) before Neuron — Dataset calc contract
 bool NNeuronTimeLearnerBranch::ABeforeCalculate(void)
 {
+ if(packet.enabled.GetData())return true;
  return TimeLearner::NativeLearnerLifecycle::BeforeCalculate(*this, IsIntegrationPreflightFailure);
 }
 
@@ -4825,10 +4830,12 @@ bool NNeuronTimeLearnerBranch::ABeforeDefault(void)
 }
 bool NNeuronTimeLearnerBranch::ABeforeReset(void)
 {
+ if(packet.enabled.GetData())return true;
  return TimeLearner::NativeLearnerLifecycle::BeforeReset(*this, [this]{UNet::ABeforeReset();});
 }
 bool NNeuronTimeLearnerBranch::AAfterReset(void)
 {
+ if(packet.enabled.GetData())return true;
  UNet::AAfterReset();
  if(TimeLearner::NativeLearnerLifecycle::HasLegacyLifecycleFailure(*this))return true;
  if(NativeTrainingOwned || NativeRecognition || ControllerVersion.GetData()==2 ||
@@ -5495,6 +5502,8 @@ void NNeuronTimeLearnerBranch::UpdateComputationOrder(void)
 /// Reset runtime counters / iteration state
 bool NNeuronTimeLearnerBranch::AReset(void)
 {
+ packet.reset();
+ if(packet.enabled.GetData()){Output.Assign(1,1,0.);return true;}
  if(NativeRecognition)
  {
   NativeRecognition->trials.Cancel("learner_reset");
@@ -8775,6 +8784,7 @@ bool NNeuronTimeLearnerBranch::Training(void)
 /// Main calculate tick for the learner
 bool NNeuronTimeLearnerBranch::ACalculate(void)
 {
+ if(packet.enabled.GetData())return packet.calculate(*this,false,CalculateMode.GetData()==0);
  if(NativeLiveFinalization && NativeLiveFinalization->CancelledBeforeEntry())
  {
   if(auto current=GetComponentL<NPulseNeuron>("Neuron",true))Output=current->Output;

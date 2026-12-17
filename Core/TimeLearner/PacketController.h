@@ -1,0 +1,69 @@
+#pragma once
+#include "../../../../Rdk/Deploy/Include/rdk.h"
+#include <memory>
+#include <string>
+
+namespace NMSDK::TimeLearner {
+// One call per outer model tick. Private clocks restart at each presentation.
+class PacketController {
+    struct Session;
+    std::unique_ptr<Session> session;
+    bool latched=false;
+public:
+    PacketController();
+    ~PacketController();
+    void reset();
+    struct Result {
+        std::string phase="Idle",error,model,responses;
+        int completed=0,spikes=0;
+        double threshold=0,output=0,potential=0,stimulus=0;
+        bool calibrated=false;
+    } result;
+    void step(RDK::UNet& owner,bool axon,bool request,const std::string& target,
+              const std::string& calibration,const std::string& patterns,const std::string& model);
+};
+
+template<class Owner> struct PacketProperties {
+    template<class T> using Parameter=RDK::UProperty<T,Owner,::ptPubParameter>;
+    template<class T> using State=RDK::UProperty<T,Owner,::ptPubState>;
+    Parameter<bool> enabled;
+    Parameter<std::string> target,calibration,patterns,model;
+    Parameter<std::string> phase,error,responses;
+    Parameter<int> completed,spikes;
+    State<double> threshold,potential,stimulus;
+    State<bool> calibrated;
+    PacketController control;
+    explicit PacketProperties(Owner* o):
+        enabled("PacketMode",o),target("PacketTarget",o),calibration("PacketCalibration",o),
+        patterns("PacketInputs",o),model("PacketModel",o),phase("PacketPhase",o),
+        error("PacketError",o),responses("PacketResponses",o),completed("PacketWindows",o),
+        spikes("PacketSpikes",o),threshold("PacketThreshold",o),potential("PacketPotential",o),
+        stimulus("PacketStimulus",o),calibrated("PacketCalibrated",o){}
+    void defaults(){
+        enabled=false;target="";calibration="";patterns="";model="";
+        reset();
+    }
+    void reset(){
+        control.reset();
+        phase="Idle";error="";responses="";completed=0;spikes=0;threshold=0.;
+        potential=0.;stimulus=0.;calibrated=false;
+    }
+    bool calculate(Owner& owner,bool axon,bool autoClear=true){
+        auto& flag=owner.IsNeedToTrain;
+        control.step(owner,axon,flag.GetData(),target.GetData(),calibration.GetData(),
+                     patterns.GetData(),model.GetData());
+        const auto& r=control.result;
+        if(phase.GetData()!=r.phase)phase=r.phase;
+        if(error.GetData()!=r.error)error=r.error;
+        if(responses.GetData()!=r.responses)responses=r.responses;
+        if(model.GetData()!=r.model)model.SetDataDirect(r.model);
+        if(autoClear && flag.GetData() && !flag.IsConnected() && (r.calibrated || !r.error.empty()))
+            flag.SetDataDirect(false);
+        completed=r.completed;spikes=r.spikes;threshold=r.threshold;calibrated=r.calibrated;
+        potential=r.potential;stimulus=r.stimulus;
+        if(owner.Output.GetData().GetSize()!=1)owner.Output.Assign(1,1,0.);
+        owner.Output(0,0)=r.output;
+        return true;
+    }
+};
+}
