@@ -32,8 +32,8 @@ public:
     TimeLearner::PacketProperties<NNeuronAxoneTimeLearner> packet{this};
     RDK::UProperty<bool,NNeuronAxoneTimeLearner,::ptPubParameter> IsNeedToTrain{"IsNeedToTrain",this};
     RDK::UProperty<RDK::MDMatrix<double>,NNeuronAxoneTimeLearner,::ptOutput | ::ptPubState> Output{"Output",this};
-    static TimeLearner::ShortPacket::Axon TrainShortPacket(TimeLearner::ShortPacket::Packet target) {
-        return TimeLearner::ShortPacket::trainAxon(target);
+    static TimeLearner::ShortPacket::Axon TrainShortPacket(TimeLearner::ShortPacket::Packet target,bool recover=false) {
+        return TimeLearner::ShortPacket::trainAxon(target,recover);
     }
 
     RDK::UProperty<int,NNeuronAxoneTimeLearner,::ptPubParameter> ControllerVersion;

@@ -61,8 +61,8 @@ public:
     // Explicit 20 kHz profile. Existing controllers keep their original defaults.
     TimeLearner::PacketProperties<NNeuronTimeLearnerBranch> packet{this};
     static TimeLearner::ShortPacket::Branch TrainShortPacket(TimeLearner::ShortPacket::Packet target,
-            std::vector<TimeLearner::ShortPacket::Projection>* history=nullptr) {
-        return TimeLearner::ShortPacket::trainBranch(target,history);
+            std::vector<TimeLearner::ShortPacket::Projection>* history=nullptr,bool recover=false) {
+        return TimeLearner::ShortPacket::trainBranch(target,history,recover);
     }
 
  /// Missing property in existing configs means legacy version 1.

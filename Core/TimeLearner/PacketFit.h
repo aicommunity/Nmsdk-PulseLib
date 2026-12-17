@@ -28,7 +28,7 @@ inline QJsonObject train(const QString& method, Packet t, std::vector<Projection
         previous=tick;
     }
     if(method=="stem") {
-        auto fit=NMSDK::NNeuronAxoneTimeLearner::TrainShortPacket(t);
+        auto fit=NMSDK::NNeuronAxoneTimeLearner::TrainShortPacket(t,robust);
         if(robust)result["stability"]=stabilityRecord(refineAxon(t,fit));
         QJsonArray delays;
         for(int tick:fit.delays) delays.append(tick);
@@ -40,7 +40,7 @@ inline QJsonObject train(const QString& method, Packet t, std::vector<Projection
         return result;
     }
     check(method=="branch","expected branch or stem");
-    auto fit=NMSDK::NNeuronTimeLearnerBranch::TrainShortPacket(t,history);
+    auto fit=NMSDK::NNeuronTimeLearnerBranch::TrainShortPacket(t,history,robust);
     if(robust)result["stability"]=stabilityRecord(refineBranch(t,fit));
     QJsonObject request{{"ticks",ticks},{"site",fit.site},{"length",fit.length},
                         {"resistance",fit.resistance},{"middle_scale",fit.middle},
@@ -49,6 +49,7 @@ inline QJsonObject train(const QString& method, Packet t, std::vector<Projection
     if(fit.extension) request["tip"]=fit.extension;
     else request["shared_resistance"]=fit.sharedResistance;
     result["request"]=request;
+    if(fit.paired)result["paired_contacts"]=true;
     result["isolated_offset_ticks"]=fit.isolatedOffset;
     result["isolated_amplitude_error"]=fit.amplitudeError;
     result["isolated_timing_ok"]=std::abs(fit.isolatedOffset)<=2;
