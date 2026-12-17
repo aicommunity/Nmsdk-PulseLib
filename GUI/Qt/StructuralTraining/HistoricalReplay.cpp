@@ -144,6 +144,9 @@ void StructuralTrainingWorkspace::updateComparison(){
     consoleButton->setVisible(native||pca);
     sampleTools->setVisible(run.study["action"]=="epochs");
     sampleStage->setMaximum(qMax(1,run.study["stages"].toInt()));
+    // A frozen graph represents an author stage but has just one local response vector.
+    const int sourceStage=run.study["sourceStage"].toInt();
+    sampleStage->setSpecialValueText(sourceStage>0 ? trText("Этап %1","Stage %1").arg(sourceStage) : QString{});
     nextStage->setVisible(native);nextAnswer->setVisible(native);
     updateAnswer();
     historicalControls();
