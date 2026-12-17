@@ -348,11 +348,11 @@ inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr) {
         // When the later third impulse limits separation at the anchor,
         // project onto the next sample. Final checks use the actual peak.
         const int natural=s.tick;
-        // If the limiting neighbour peaks at the anchor while the target
-        // peaks one tick earlier, follow that competing maximum as well.
-        if (!moved && s.worst==2 && pass>=2 && s.high<=s.low &&
-            s.tick+1==base.anchor && peak(values[2])==base.anchor) {
-            s.tick=base.anchor;
+        // Relocation precludes another move, but does not remove a competing
+        // peak. Follow the actual next tick even if the contact has moved.
+        if (s.worst==2 && pass>=2 && s.high<=s.low &&
+            (moved || s.tick+1==base.anchor) && peak(values[2])==s.tick+1) {
+            ++s.tick;
             s.high=values[0][s.tick];
         } else if ((b.extension || (!moved && s.worst==2)) && pass>=2 && s.high<=s.low && s.tick==base.anchor) {
             ++s.tick;
