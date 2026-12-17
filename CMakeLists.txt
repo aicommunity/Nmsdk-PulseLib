@@ -34,7 +34,8 @@ if(NOT RDK_USE_ODESOLVER)
   list(FILTER PULSE_SOURCES EXCLUDE REGEX "/Libraries/Nmsdk-PulseLib/Core/NOdeSolver\\.cpp$")
 endif()
 
-target_sources(${TARGET_CORE_NAME} PRIVATE ${PULSE_SOURCES})
+set_property(TARGET ${TARGET_CORE_NAME} PROPERTY AUTORCC ON)
+target_sources(${TARGET_CORE_NAME} PRIVATE ${PULSE_SOURCES} Core/TimeLearner/ShortPacketProfiles.qrc)
 
 if(NMSDK_PULSELIB_BUILD_CORE_ONLY)
   target_compile_definitions(${TARGET_CORE_NAME} PUBLIC NMSDK_PULSELIB_CORE_ONLY)

@@ -38,6 +38,7 @@ See file license.txt for more information
 #include <cstring>
 
 #include "TimeLearner/AutonomousShortPacket.h"
+#include "TimeLearner/PacketController.h"
 
 namespace NMSDK {
 namespace TimeLearner { class NativeRecognitionProofResolver; }
@@ -58,6 +59,7 @@ class RDK_LIB_TYPE NNeuronTimeLearnerBranch: public UNet
  friend struct TimeLearner::NativeRecognitionControl;
 public:
     // Explicit 20 kHz profile. Existing controllers keep their original defaults.
+    TimeLearner::PacketProperties<NNeuronTimeLearnerBranch> packet{this};
     static TimeLearner::ShortPacket::Branch TrainShortPacket(TimeLearner::ShortPacket::Packet target,
             std::vector<TimeLearner::ShortPacket::Projection>* history=nullptr) {
         return TimeLearner::ShortPacket::trainBranch(target,history);

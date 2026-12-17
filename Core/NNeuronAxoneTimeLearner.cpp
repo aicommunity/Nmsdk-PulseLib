@@ -330,6 +330,7 @@ void NNeuronAxoneTimeLearner::PublishState(){
     CompletedObservations=int(implementation->completed);TerminalAlignmentVerified=implementation->verified;
 }
 void NNeuronAxoneTimeLearner::Free(void){
+    packet.reset();
     Need(!implementation->privateMutationInProgress,"cannot_free_open_private_mutation");
     AdvanceIdentityObservation();
     // A storage-pooled controller must not retain a client's callback,
@@ -338,6 +339,7 @@ void NNeuronAxoneTimeLearner::Free(void){
     implementation=std::make_unique<Impl>(this);PublishState();UNet::Free();
 }
 bool NNeuronAxoneTimeLearner::ADefault(void){
+ packet.defaults();IsNeedToTrain=false;
     Need(!implementation->privateMutationInProgress,"cannot_default_open_private_mutation");
     implementation=std::make_unique<Impl>(this);
     ControllerVersion=1;SourcePath="DatasetMatrix.Generator1";TreePath="Axon";ReceiverPath="Neuron";
@@ -346,6 +348,8 @@ bool NNeuronAxoneTimeLearner::ADefault(void){
 }
 bool NNeuronAxoneTimeLearner::ABuild(void){return true;}
 bool NNeuronAxoneTimeLearner::AReset(void){
+ packet.reset();
+ if(packet.enabled.GetData()){Output.Assign(1,1,0.);return true;}
     if(!GetEnvironment()){
         implementation->Release();implementation->active=false;implementation->verified=false;
         implementation->awaitingVerification=false;implementation->network=0;implementation->phase="Idle";
@@ -441,6 +445,11 @@ void NNeuronAxoneTimeLearner::BeginPresentation(const std::vector<unsigned>& exp
     state.sourceSeen=false;state.verified=false;state.proposedTicks.clear();++state.requested;state.phase="Observing";PublishState();
 }
 bool NNeuronAxoneTimeLearner::ACalculate(void){
+ if(packet.enabled.GetData()){
+     packet.calculate(*this,true);
+     State=packet.phase.GetData();FailureReason=packet.error.GetData();
+     return true;
+ }
     auto& state=*implementation;
     if(state.local){
         if(state.local->Running()){const bool valid=state.local->Observe();PublishState();return valid;}
@@ -704,6 +713,7 @@ AxoneNativeProbeResult NNeuronAxoneTimeLearner::FinishLocalPresentation(){
 }
 QJsonObject NNeuronAxoneTimeLearner::LocalTrainingReport()const{Need(bool(implementation->local),"local_training_not_started");return implementation->local->Report();}
 bool NNeuronAxoneTimeLearner::IsTrained()const{
+    if(packet.enabled.GetData())return packet.control.result.calibrated;
     if(implementation->local)return implementation->local->IsTrained();return implementation->managed && implementation->managed->IsTrained();
 }
 bool NNeuronAxoneTimeLearner::IsPresentationOpen()const{

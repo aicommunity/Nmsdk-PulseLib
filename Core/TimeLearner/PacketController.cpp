@@ -1,0 +1,571 @@
+#include "PacketController.h"
+#include "PacketGraphs.h"
+#include <QFile>
+#include <QCryptographicHash>
+#include "TimeLearner/AxoneNativeModelBuilder.h"
+#include "TimeLearner/AxoneArborArchive.h"
+#include "TimeLearner/AxoneNodeStorageProfile.h"
+#include "TimeLearner/NativeOperationChecks.h"
+#include "TimeLearner/StorageProfiles.h"
+#include "TimeLearner/StrictNativeJson.h"
+#include "TimeLearner/ModelIdentity.h"
+#include "NPulseChannel.h"
+#include "NPulseSynapseCommon.h"
+#include "NPulseLTZone.h"
+#include <QJsonArray>
+#include "TimeLearner/NativePhysicalModelData.h"
+#include "TimeLearner/NativeThresholdCandidate.h"
+#include <limits>
+#include "TimeLearner/NativeRecognitionState.h"
+#include "TimeLearner/NativeRecognitionTrial.h"
+#include "TimeLearner/NativeRecognitionObservationValidation.h"
+#include "TimeLearner/CapacitanceRegion.h"
+#include <iomanip>
+
+static void LoadPacketResources() {
+    Q_INIT_RESOURCE(ShortPacketProfiles);
+}
+
+namespace NMSDK::TimeLearner {
+namespace {
+using namespace RDK;
+inline void Require(bool value,const char* why){if(!value)throw std::invalid_argument(why);}
+inline QJsonObject Object(const QJsonValue& value)
+{Require(value.isObject(),"job_object_required");return value.toObject();}
+inline QJsonArray Array(const QJsonValue& value)
+{Require(value.isArray(),"job_array_required");return value.toArray();}
+inline double Number(const QJsonValue& value)
+{Require(value.isDouble() && std::isfinite(value.toDouble()),"job_finite_number_required");return value.toDouble();}
+inline std::size_t Count(const QJsonValue& value,std::size_t minimum,std::size_t maximum)
+{
+    const double n=Number(value);
+    Require(n>=double(minimum) && n<=double(maximum) && std::floor(n)==n,"job_count_out_of_range");return std::size_t(n);
+}
+inline QJsonObject Signed(QJsonObject value)
+{value.remove("sha256");value["sha256"]=NmsdkTools::CanonicalModelDataSha256(value);return value;}
+inline double Scalar(const MDMatrix<double>& value){Require(value.GetSize()==1&&std::isfinite(value(0,0)),"packet_scalar");return value(0,0);}
+ShortPacket::Packet ReadTicks(const QJsonArray& values) {
+    Require(values.size()==4,"packet_size");
+    ShortPacket::Packet t;
+    for(int i=0;i<4;++i)t[i]=int(Count(values[i],20,520));
+    Require(ShortPacket::valid(t),"packet_grid");
+    return t;
+}
+using Ticks=ShortPacket::Packet;
+std::vector<Ticks> PanelRows(const std::string& data) {
+    auto json=QJsonDocument::fromJson(QByteArray::fromStdString(data));
+    Require(json.isArray() && json.array().size()<=1024,"packet_panel");
+    std::vector<Ticks> rows;
+    for(const auto& row:json.array())rows.push_back(ReadTicks(Array(row)));
+    return rows;
+}
+}
+
+namespace PacketGraphs {
+QByteArray Profile(const QString& name) {
+    static const bool resources=(LoadPacketResources(),true);
+    (void)resources;
+    QFile f(":/short-packet/"+name+"-25pf.qz");
+    Require(f.open(QIODevice::ReadOnly),"packet_profile_open");
+    auto data=qUncompress(f.readAll());
+    Require(!data.isEmpty(),"packet_profile_invalid");
+    return data;
+}
+
+QJsonObject InitialBranch(const QJsonArray& numbers) {
+    auto recipe=ParseStrictNativeJsonBytes(Profile("branch"),1024*1024);
+    auto cfg=Object(recipe["configuration"]);
+    auto model=Object(cfg["model"]);
+    QJsonArray isi,windows;
+    int previous=0;
+    for(int tick:ReadTicks(numbers)) {
+        isi.append((tick-previous)/20000.);
+        windows.append(QJsonObject{{"begin",tick/20000.-.001},{"end",tick/20000.+.06}});
+        previous=tick;
+    }
+    model["initial_isi"]=isi;
+    cfg["model"]=model;
+    cfg["windows"]=windows;
+    cfg["run_id"]="short-packet/branch";
+    recipe["configuration"]=cfg;
+    return Signed(recipe);
+}
+void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request,
+              double threshold,const Visitor& visit) {
+    const auto delays=Array(request["delays"]);
+    const double gain=Number(request["gain"]),turnOn=Number(request["turn_on"]);
+    Require(delays.size()==4 && delays[3].toInt()==40 && gain>=1.6 && gain<=2.4 &&
+            turnOn>=.016 && turnOn<=.024,"packet_settings");
+    for(int i=0;i<3;++i)Require(int(Count(delays[i],41,12000))>delays[i+1].toInt(),"packet_order");
+    AxoneArborBindings arbor;
+    Require(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex()==
+        "7f130453f402fe782ab06ab3a32e45366ec3dbcf92faf3911ef8e555355fb161","initial_arbor");
+    const auto archive=ParseStrictNativeJsonBytes(raw,32*1024*1024);
+    const auto marker=model->OperationFailureSequence();
+    arbor=NmsdkTools::ImportAxoneArborArchive(archive,*model);
+    NmsdkTools::VerifyModelIdentity(archive["graph"].toObject()["identity"].toObject(),model.Get());
+    Require(arbor.receivers.size()==1 && arbor.receivers.front().paths.size()==4,
+            "short_development_receiver");
+    auto& receiver=arbor.receivers.front();
+    auto zone=receiver.receiver->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
+    auto stem=arbor.tree->GetComponentL<NAxoneSegment>("Stem.Segment1",true);
+    auto source=arbor.dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+    Require(bool(zone) && bool(source) && bool(stem) && bool(stem->LTZone) && bool(stem->Soma) &&
+            zone->Threshold.GetData()==1. && stem->Soma->FeedbackGain.GetData()==2. &&
+            stem->LTZone->Threshold.GetData()==.02,"short_development_rest");
+    stem->Soma->FeedbackGain=gain;
+    stem->LTZone->Threshold=turnOn;
+    zone->Threshold=threshold;
+    std::vector<Line> lines;
+    auto requireInput=[](auto target,auto sender){
+        std::vector<UCItem> registered;
+        target->GetCItem("Input",registered);
+        Require(registered.size()==1 && registered.front().Item==sender.Get() &&
+                registered.front().Name=="Output" && target->GetNumActiveInputs("Input")==1 &&
+                target->Input.GetDataSources().size()==1,"short_development_single_source");
+    };
+    auto connect=[&](auto target,auto old,auto sender){
+        requireInput(target,old);
+        const auto dest=target->GetLongName(model.Get());
+        Require(model->BreakLink(old->GetLongName(model.Get()),"Output",dest,"Input") &&
+                !target->Input.IsConnected() && target->Input.GetDataSources().empty(),
+                "short_development_disconnect");
+        Require(model->CreateLink(sender->GetLongName(model.Get()),"Output",dest,"Input"),
+                "short_development_connect");
+        requireInput(target,sender);
+    };
+    for(const auto& path:receiver.paths){
+        auto leaf=dynamic_pointer_cast<NAxoneChainAndDelay>(arbor.tree->GetPortComponent(path.port));
+        Require(bool(leaf) && leaf->NumNodes.GetData()==3,"short_development_leaf");
+        Line line{leaf->GetComponentL<NAxoneSegment>("Segment1",true),
+                  leaf->GetComponentL<NAxoneDelay>("Delay1",true),
+                  leaf->GetComponentL<NAxoneDelay>("Delay2",true),
+                  receiver.receiver->GetComponentL<NPulseSynapseCommon>(path.membranePath+".ExcSynapse1",true),
+                  receiver.receiver->GetComponentL<NPulseMembrane>(path.somaPath,true)};
+        auto second=leaf->GetComponentL<NAxoneSegment>("Segment2",true);
+        Require(line.first && second && line.delay1 && line.delay2 && line.contact && line.soma,
+                "short_development_components");
+        const auto count=delays[int(lines.size())].toInt();
+        line.delay1->DelayTime=std::nextafter(count/20000.,std::numeric_limits<double>::infinity());
+        Require(line.delay1->Build(),"short_development_delay_build");
+        connect(line.delay1,line.first,stem);
+        connect(line.delay2,second,line.delay1);
+        connect(line.contact,leaf,line.delay2);
+        lines.push_back(line);
+    }
+
+    model->GetEnvironment()->GetTime().SetTime(0);
+    model->Reset();
+    auto check=[&](){
+        Require(zone->Threshold.GetData()==threshold && stem->Soma->FeedbackGain.GetData()==gain &&
+                stem->LTZone->Threshold.GetData()==turnOn,"short_development_settings");
+        int index=0;
+        for(const auto& line:lines){
+            requireInput(line.delay1,stem);
+            requireInput(line.delay2,line.delay1);
+            requireInput(line.contact,line.delay2);
+            Require(line.delay1->GetTimeStep()==20000 && line.delay2->GetTimeStep()==20000 &&
+                    std::floor(line.delay1->DelayTime.GetData()*20000.)==delays[index++].toInt() &&
+                    std::floor(line.delay2->DelayTime.GetData()*20000.)==40.,
+                    "short_development_delays");
+        }
+        NmsdkTools::RequireNativeOperationsUnchanged(*model,marker);
+    };
+    check();
+    visit(arbor,stem,lines,check);
+}
+
+QJsonObject BuildBranch(const QJsonObject& document,ConfiguredNativeTraining config,
+    const QJsonObject& proposal,UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,
+    UEPtr<UNet> model,const Recorder& record) {
+    auto save=[&](const QString& name,const QJsonObject& value){
+        if(record)record(name,value);
+        return value;
+    };
+    const auto implementation=document["implementation_id"].toString().toStdString();
+    config.runId="development/branch-region";
+    const bool shared=proposal.contains("shared_resistance"),single=proposal.contains("middle_contacts");
+    const int distal=proposal["length"].toInt(),middleSite=proposal["site"].toInt();
+    const int firstSite=shared?distal:proposal["tip"].toInt();
+    const double tipResistance=shared?proposal["shared_resistance"].toDouble():86e6;
+    const double resistance=proposal["resistance"].toDouble(),middle=proposal["middle_scale"].toDouble();
+    const double threshold=proposal["threshold"].toDouble(),scale=proposal["distal_scale"].toDouble(),limit=.04;
+    Require(middleSite>1 && middleSite<distal && distal<=firstSite && firstSite<=512 &&
+            resistance>0 && tipResistance>0 && std::abs(middle-1)<=limit &&
+            std::abs(scale-1)<=limit+1e-9,"packet_branch_parameters");
+    config.model.inputs[2].attachment=middleSite;
+    if(shared) {
+        for(int i=0;i<2;++i) {
+            auto& bounds=config.search.bounds.at(i);
+            config.model.inputs.at(i).resistance=tipResistance;
+            bounds.minimumResistance=bounds.maximumResistance=tipResistance;
+        }
+    }
+    config.model.inputs[0].attachment=firstSite;
+    config.model.inputs[1].attachment=distal;
+    config.model.allocatedCableLengths={firstSite};
+    auto& bounds=config.search.bounds.at(2);
+    if(!single)config.model.inputs[2].synapses=2;
+    config.model.inputs[2].resistance=resistance;
+    bounds.minimumResistance=bounds.maximumResistance=resistance;
+    const std::vector<InputParameters> expected={{firstSite,1,tipResistance},{distal,1,shared ? tipResistance : 86e6},{middleSite,single ? 1 : 2,resistance},{1,1,86e6}};
+    const auto region=SelectCapacitanceRegion(ProbeRouting::BranchSoloBurst,expected,1);
+    Require(region.first==middleSite+1 && region.last==distal,"branch_region");
+    std::map<std::string,double> scales;
+    for(int k=2;k<=distal;++k)scales.emplace("Dendrite1_"+std::to_string(k),k<region.first?middle:scale);
+    struct Graph {
+        UEPtr<UStorage> storage;
+        UEPtr<UEnvironment> environment;
+        UEPtr<NPulseNeuron> sourceNeuron;
+        UEPtr<NDatasetMatrix> sourceDataset;
+        QJsonObject CurrentIdentity() const
+        {
+            auto generator=sourceDataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+            return NmsdkTools::IdentifyModel(UEPtr<UContainer>(sourceNeuron.Get()),{{&generator->Output,"burst"}});
+        }
+    };
+    Graph f{storage,environment};
+    for(const auto& item:document["profile_archives"].toArray()) {
+        auto profile=item.toObject();
+        NmsdkTools::PrepareModelArchive(profile,f.storage,f.environment,
+            profile["metadata"].toObject()["implementation_id"].toString());
+    }
+    auto owner=dynamic_pointer_cast<NNeuronTimeLearnerBranch>(f.storage->TakeObject("NNeuronTimeLearnerBranch"));
+    Require(bool(owner),"branch_owner");owner->Name="TrainingOwner";
+    UEPtr<UContainer> part=owner;
+    Require(model->AddComponent(part)!=ForbiddenId,"branch_model");owner->SetGlobalTimeStep(20000);
+    owner->ControllerVersion=2;owner->CalculateMode=0;owner->StructureBuildMode=1;
+    owner->SyncCapacitanceTrim=0;owner->EnablePostTrainTuning=false;owner->AutoCalibrateFixedLTZThreshold=false;
+    owner->ControllerConfiguration=QJsonDocument(EncodeConfiguredNativeTraining(config)).toJson(QJsonDocument::Compact).toStdString();
+    owner->IsNeedToTrain=false;owner->Build();owner->Init();model->Init();model->Reset();
+    Require(bool(owner->ConfiguredModelInitialized.GetData()),"branch_owner");
+    f.sourceNeuron=owner->GetComponentL<NPulseNeuron>("Neuron",true);
+    f.sourceDataset=owner->GetComponentL<NDatasetMatrix>("DatasetMatrix",true);
+    Require(bool(f.sourceNeuron),"branch_f");Require(bool(f.sourceDataset),"branch_f");
+    const auto before=save("initial.json",f.CurrentIdentity());
+    Require(bool(before["valid"].toBool()),"branch_before");
+    Require(owner->ReadNativeParameters()==expected,"branch_owner");
+    owner->BeginNativeTraining(MakeConfiguredNativeTrainingPlan(config));owner->IsNeedToTrain=false;
+    const auto& controller=owner->NativeTrainingController();
+    Require(controller.State()==NativeTrainingState::Finished,"branch_controller");
+    Require(bool(controller.ObservedPackets().empty()),"branch_controller");
+    const auto baseline=owner->CaptureBoundNativeCapacitanceBaseline();
+    Require(baseline["schema_version"]==QJsonValue(2),"branch_baseline");
+    Require(f.CurrentIdentity()==before,"branch_f");
+    save("ready.json",{{"revision",before["sha256"]},{"scale",scale},{"threshold",threshold},{"middle",middle},{"limit",limit},
+                       {"controller_observations",0},{"baseline",baseline["sha256"]}});
+    auto probe=[&](const QJsonObject& identity,bool middlePath,QJsonArray& samples) {
+        const int active=middlePath ? 2 : 0;
+        NativeProbeRequest req;
+        req.routing=ProbeRouting::BranchSoloBurst;req.activeInput=active;req.inputId=middlePath ? "input2" : "input0";
+        req.protocolRevision=middlePath ? "branch-middle-correction-v1" : "branch-distal-capacitance-boundary-v1";
+        req.baseModelRevision=identity["sha256"].toString().toStdString();
+        req.expectedInputIsi=config.model.initialIsi;
+        auto generator=f.sourceDataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+        Require(bool(generator),"branch_generator");
+        NmsdkTools::ModelRevisionObserver observer;
+        auto revision=[&](bool full) {
+            return observer.Read(f.sourceNeuron,{{&generator->Output,"burst"}},full).toStdString();
+        };
+        req.readModelRevision=[&]{return revision(false);};
+        req.readFullModelRevision=[&]{return revision(true);};
+        QJsonArray isi;
+        for(double interval:req.expectedInputIsi)isi.append(interval);
+        auto& spec=req.specification;
+        spec.runId=middlePath ? "middle-correction" : "distal-region-boundary";spec.trialId=spec.runId+"/first";spec.sampleId=config.sampleId;
+        spec.patternHash=NmsdkTools::CanonicalModelDataSha256(isi).toStdString();
+        spec.end=.1;spec.maximumSampleGap=.00005;spec.maximumSamples=2001;
+        spec.stimulusProfile=config.stimulusProfile;
+        spec.expectedStimulusIds={"pulse0","pulse1","pulse2","pulse3"};
+        if(middlePath)spec.windows={{"input2",0,0.,.061,"pulse2"}};
+        else spec.windows={{"input0",0,0.,.061,"pulse0"}};
+        req.onSample=[&](const NativeProbeSample& x) {
+            if(x.potentials.size()!=1)throw std::runtime_error("region_unexpected_soma_count");
+            samples.append(QJsonArray{x.time,x.stimulus,x.potentials.front()});
+        };
+        save(middlePath ? "middle-issued.json" : "issued.json",{{"base",identity["sha256"]},{"active_input",active},{"max_samples",2001}});
+        owner->QueueNativeProbe(std::move(req));
+        std::optional<NativeProbeResult> consumed;
+        for(int tick=0;tick<2001 && !consumed;++tick) {
+            model->Calculate();f.environment->IncreaseModelTimeByStep();
+            consumed=owner->TakeNativeProbeResult();
+        }
+        QJsonArray reasons;
+        if(consumed)for(const auto& reason:consumed->reasons)reasons.append(QString::fromStdString(reason));
+        save(middlePath ? "middle.json" : "boundary.json",{{"samples",samples},{"reasons",reasons},{"consumed",bool(consumed)}});
+        Require(bool(consumed),"branch_consumed");
+        Require(consumed->status==NativeProbeStatus::Completed,"branch_consumed");
+        Require(bool(consumed->observation && consumed->observation->complete),"branch_consumed");
+        Require(samples.size()==2001,"branch_samples");
+        Require(f.CurrentIdentity()==identity,"branch_f");
+    };
+    QJsonArray samples;
+    probe(before,false,samples);
+    const auto edit=owner->ApplyNativeCapacitanceScale(baseline,scales,limit);
+    Require(edit.status==NativeEditStatus::Applied,edit.reason.c_str());
+    const auto after=save("changed.json",f.CurrentIdentity());
+    Require(after["sha256"]!=before["sha256"],"branch_after");
+    std::string id;
+    const auto correction=ParseNativeCapacitanceState(
+        QJsonDocument(owner->OwnedNativeCapacitanceState()).toJson(QJsonDocument::Compact).toStdString(),id);
+    Require(id==after["sha256"].toString().toStdString(),"branch_id");
+    Require(owner->ReadNativeParameters()==expected,"branch_owner");
+    const auto solo=save("solo.json",CaptureNativePhysicalModelDataAtBoundary(*owner,
+        config,controller,expected,2,0,1,implementation,&correction));
+    Require(bool(solo["data_only"].toBool() && solo["certificate"].isNull()),"branch_solo");
+    if(!record)return ConvertNativeSoloPhysicalModelDataToRecognition(solo,{}, {},storage,environment,implementation);
+    const auto restored=PrepareNativePhysicalModelData(solo,f.storage,f.environment,implementation);
+    Require(restored->capacitanceState==owner->OwnedNativeCapacitanceState(),"branch_restored");
+    Require(restored->modelRevision==id,"branch_restored");Require(restored->parameters==expected,"branch_restored");
+    const auto recognition=save("recognition.json",ConvertNativeSoloPhysicalModelDataToRecognition(
+        solo,{}, {},f.storage,f.environment,implementation));
+    {
+        // The proposed development threshold must never enter calibration DATA.
+        const auto frozen=PrepareNativeFrozenPhysicalModelData(recognition,f.storage,f.environment,implementation);
+        Require(frozen->parameters==expected,"branch_frozen");
+        Require(frozen->modelRevision==recognition["model_revision"].toString().toStdString(),"branch_frozen");
+        Require(!(recognition.contains("threshold")),"branch_recognition");
+        const auto metadata=recognition["neuron"].toObject()["metadata"].toObject();
+        Require(metadata["calibration"].toObject()["threshold"]==QJsonValue(1.),"branch_metadata");
+        Require(!(frozen->calibrationConfirmed),"branch_frozen");
+        Require(f.CurrentIdentity()==after,"branch_f");
+        {
+            Require(samples.size()==2001,"branch_samples");
+            Require(bool(controller.ObservedPackets().empty()),"branch_controller");
+            const auto candidate=save("candidate.json",CreateNativePhysicalThresholdCandidate(
+                recognition,threshold,f.storage,f.environment,implementation));
+            const auto checked=PrepareNativeFrozenPhysicalModelData(candidate,f.storage,f.environment,implementation);
+            Require(checked->parameters==expected,"branch_checked");
+            Require(checked->modelRevision==candidate["model_revision"].toString().toStdString(),"branch_checked");
+            Require(candidate["threshold"].toDouble()==threshold,"branch_candidate");
+            Require(!(checked->calibrationConfirmed),"branch_checked");
+            Require(f.CurrentIdentity()==after,"branch_f");
+        }
+        save("complete.json",{{"samples",samples.size()},{"presentations_before_edit",1},
+            {"presentations_after_edit",0},{"threshold",1.},{"certificate",false},
+            {"calibration_confirmed",false},{"solo_revision",solo["model_revision"]},
+            {"recognition_revision",recognition["model_revision"]}});
+    }
+    return recognition;
+}
+} // namespace PacketGraphs
+
+struct PacketController::Session {
+    UEPtr<UStorage> storage;
+    UEPtr<UEnvironment> environment;
+    UEPtr<UNet> model;
+    UEPtr<NPulseNeuron> neuron;
+    UEPtr<NDatasetMatrix> dataset;
+    UEPtr<NPulseGeneratorTransit> source;
+    UEPtr<NPulseLTZoneCommon> zone;
+    std::unique_ptr<PreparedNativePhysicalModelData> branch;
+    std::string target,calibration,inputs;
+    QJsonObject fitted;
+    QJsonArray responses,events;
+    std::vector<Ticks> panel;
+    std::array<double,16> foils{};
+    double early=0,late=0,maximum=0;
+    int tick=0,index=0,pass=0,onsets=0,confirmed=-1;
+    bool high=false,pulse=false;
+    std::uint64_t marker=0;
+
+    ~Session(){
+        source=0;zone=0;dataset=0;neuron=0;
+        branch.reset();
+        if(environment && environment->GetModel()){
+            if(model)model->BreakLinks();
+            environment->DestroyModel();
+        }
+    }
+    void prepare(UNet& outer) {
+        storage=outer.GetStorage();
+        environment=new UEnvironment;
+        Require(storage && environment->SetLogger(outer.GetEnvironment()->GetLogger()) &&
+                environment->SetStorage(storage.Get()),"packet_storage");
+        environment->SetUseIndTimeStepFlag(false);
+        environment->Init();
+        Require(environment->CreateModel("NModel"),"packet_network");
+        model=dynamic_pointer_cast<UNet>(environment->GetModel());
+        Require(bool(model),"packet_net");
+        model->SetGlobalTimeStep(20000);
+        environment->GetTime().SetTime(0);
+    }
+    void stemGraph(const QJsonObject& request) {
+        PacketGraphs::WithStem(model,PacketGraphs::Profile("stem"),request,.99,
+            [&](AxoneArborBindings& arbor,auto,const auto&,const auto&){
+                dataset=arbor.dataset;
+                neuron=arbor.receivers.front().receiver;
+                zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
+            });
+    }
+    void branchGraph(const QJsonObject& proposal) {
+        const auto document=PacketGraphs::InitialBranch(Array(proposal["ticks"]));
+        auto configuration=Object(document["configuration"]);
+        // End the controller before its first search group, as for a cold snapshot.
+        auto measurement=configuration["composite_measurement"].toObject();
+        measurement["maximum_total_primary_bytes"]=1;
+        configuration["composite_measurement"]=measurement;
+        const auto implementation=document["implementation_id"].toString().toStdString();
+        const auto recognition=PacketGraphs::BuildBranch(document,DecodeConfiguredNativeTraining(configuration),
+                                                         proposal,storage,environment,model);
+        branch=PrepareNativeFrozenPhysicalModelData(recognition,storage,environment,implementation);
+        neuron=branch->neuron;
+        dataset=branch->dataset;
+        zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
+        source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+        Require(zone && source,"packet_branch_graph");
+    }
+    void begin(const Ticks& ticks,double threshold){
+        MDMatrix<double> matrix;
+        matrix.Assign(4,1,0.);
+        for(int i=0;i<4;++i)matrix(i,0)=(ticks[i]-(i?ticks[i-1]:0))/20000.;
+        environment->GetTime().SetTime(0);
+        zone->Threshold=threshold;
+        dataset->MatrixData=matrix;
+        Require(dataset->Build(),"packet_dataset_build");
+        if(branch){
+            dataset->Init();neuron->Init();dataset->Reset();neuron->Reset();
+            dataset->Delay=1.5001;dataset->AdvanceSampleAfterBurst=false;dataset->StateGeneration=2;
+        }else{
+            model->Init();model->Reset();
+        }
+        source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+        Require(source && zone->Threshold.GetData()==threshold && zone->GetTimeStep()==20000,
+                "packet_physics");
+        maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
+    }
+
+    void evaluate(Result& r){
+        const auto& pattern=panel.at(index);
+        if(!tick)begin(pattern,pass?r.threshold:.99);
+        if(branch){dataset->Calculate();neuron->Calculate();}
+        else model->Calculate();
+        NmsdkTools::RequireNativeOperationsUnchanged(*model,marker);
+        r.stimulus=Scalar(source->Output.GetData());
+        if(r.stimulus>0 && !pulse){
+            Require(onsets<4 && pattern[onsets]==tick,"packet_stimulus_tick");
+            ++onsets;
+        }
+        pulse=r.stimulus>0;
+        r.potential=zone->Potential.GetData();
+        Require(std::isfinite(r.potential),"packet_voltage");
+        const auto out=Scalar(neuron->Output.GetData());
+        if(out>0 && !high)events.append(tick);
+        high=out>0;
+        r.output=pass==3?out:0.;
+        if(!pass){
+            if(index)maximum=std::max(maximum,r.potential);
+            else if(tick<520)early=std::max(early,r.potential);
+            else late=std::max(late,r.potential);
+        }
+        environment->IncreaseModelTimeByStep();
+        if(++tick!=ShortPacket::Samples)return;
+        Require(onsets==4,"packet_stimulus_count");
+        tick=0;
+        ++r.completed;
+        if(pass==3){
+            responses.append(events);
+            r.spikes+=events.size();
+            r.responses=QJsonDocument(responses).toJson(QJsonDocument::Compact).toStdString();
+            if(++index==int(panel.size()))r.phase="Done";
+            return;
+        }
+        if(!pass || index){
+            Require(events.isEmpty(),"packet_unexpected_response");
+            if(!pass && index)foils[index-1]=maximum;
+        }else{
+            Require(events.size()==1 && events[0].toInt()>=520,"packet_target_response");
+            if(pass==1)confirmed=events[0].toInt();
+            else Require(confirmed==events[0].toInt(),"packet_unstable_response");
+        }
+        if(++index!=17)return;
+        index=0;
+        if(++pass==1){
+            r.threshold=ShortPacket::calibratedThreshold(early,late,foils);
+            r.phase="Confirm";
+        }else if(pass==2)r.phase="Repeat";
+        else{
+            fitted["early_max"]=early;
+            fitted["late_max"]=late;
+            fitted["foil_max"]=*std::max_element(foils.begin(),foils.end());
+            fitted["threshold"]=r.threshold;
+            fitted["confirmed_tick"]=confirmed;
+            r.model=QJsonDocument(Signed(fitted)).toJson(QJsonDocument::Compact).toStdString();
+            r.calibrated=true;
+            recognize(r);
+        }
+    }
+
+    void recognize(Result& r){
+        pass=3;index=tick=0;
+        panel=inputs.empty()?std::vector<Ticks>{}:PanelRows(inputs);
+        responses=QJsonArray{};r.responses="[]";r.spikes=0;
+        r.phase=panel.empty()?"Done":"Recognize";
+    }
+};
+
+PacketController::PacketController()=default;
+PacketController::~PacketController()=default;
+void PacketController::reset(){session.reset();result=Result{};latched=false;}
+
+void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
+                           const std::string& calibration,const std::string& patterns,
+                           const std::string& model){
+    auto& r=result;
+    r.output=r.stimulus=r.potential=0.;
+    const bool start=request && !latched;
+    latched=request;
+    try{
+        if(start || (!session && !request && !model.empty() && r.phase=="Idle")){
+            session.reset();r=Result{};
+            if(!start)r.model=model;
+            Require(owner.GetTimeStep()==20000,"packet_requires_20000_Hz");
+            session=std::make_unique<Session>();
+            auto& s=*session;
+            s.target=target;s.calibration=calibration;s.inputs=patterns;
+            const auto ticks=ReadTicks(QJsonDocument::fromJson(QByteArray::fromStdString(target)).array());
+            const QString method=axon?"stem":"branch";
+            const QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
+                {"calibration",QString::fromStdString(calibration)}};
+            auto key=NmsdkTools::CanonicalModelDataSha256(binding);
+            if(start){
+                s.panel={ticks};
+                auto rows=PanelRows(calibration);
+                Require(rows.size()==16,"packet_requires_16_foils");
+                for(const auto& row:rows){
+                    Require(std::find(s.panel.begin(),s.panel.end(),row)==s.panel.end(),"packet_duplicate");
+                    s.panel.push_back(row);
+                }
+                s.fitted=PacketFit::train(method,ticks);
+                s.fitted["binding"]=key;
+                r.phase="Measure";
+            }else{
+                s.fitted=QJsonDocument::fromJson(QByteArray::fromStdString(model)).object();
+                Require(Signed(s.fitted)==s.fitted && s.fitted["binding"]==key,"packet_model_mismatch");
+                r.threshold=Number(s.fitted["threshold"]);
+                Require(r.threshold>0 && r.threshold<1,"packet_threshold");
+                r.calibrated=true;
+                s.recognize(r);
+            }
+            s.prepare(owner);
+            auto proposal=Object(s.fitted["request"]);
+            Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
+            if(axon)s.stemGraph(proposal);else s.branchGraph(proposal);
+            s.marker=s.model->OperationFailureSequence();
+        }
+        if(!session)return;
+        auto& s=*session;
+        if(!request && !r.calibrated){reset();return;}
+        Require(s.target==target && s.calibration==calibration && owner.GetTimeStep()==20000,
+                "packet_settings_changed");
+        if(s.inputs!=patterns){
+            Require(r.phase=="Done","packet_inputs_changed");
+            s.inputs=patterns;s.recognize(r);
+        }
+        if(r.phase!="Done")s.evaluate(r);
+    }catch(const std::exception& e){
+        session.reset();r.phase="Failed";r.error=e.what();r.output=0.;
+        r.calibrated=false;
+    }
+}
+}
