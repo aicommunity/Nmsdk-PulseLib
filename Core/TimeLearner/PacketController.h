@@ -21,13 +21,13 @@ public:
     } result;
     void step(RDK::UNet& owner,bool axon,bool request,const std::string& target,
               const std::string& calibration,const std::string& patterns,const std::string& model,
-              const std::string& traceDirectory);
+              const std::string& traceDirectory,bool robust=false);
 };
 
 template<class Owner> struct PacketProperties {
     template<class T> using Parameter=RDK::UProperty<T,Owner,::ptPubParameter>;
     template<class T> using State=RDK::UProperty<T,Owner,::ptPubState>;
-    Parameter<bool> enabled;
+    Parameter<bool> enabled,robust;
     Parameter<std::string> target,calibration,patterns,model,traceDirectory;
     Parameter<std::string> phase,error,responses;
     Parameter<int> completed,spikes;
@@ -35,14 +35,14 @@ template<class Owner> struct PacketProperties {
     State<bool> calibrated;
     PacketController control;
     explicit PacketProperties(Owner* o):
-        enabled("PacketMode",o),target("PacketTarget",o),calibration("PacketCalibration",o),
+        enabled("PacketMode",o),robust("PacketRobustness",o),target("PacketTarget",o),calibration("PacketCalibration",o),
         patterns("PacketInputs",o),model("PacketModel",o),
         traceDirectory("PacketTraceDirectory",o),phase("PacketPhase",o),
         error("PacketError",o),responses("PacketResponses",o),completed("PacketWindows",o),
         spikes("PacketSpikes",o),threshold("PacketThreshold",o),potential("PacketPotential",o),
         stimulus("PacketStimulus",o),calibrated("PacketCalibrated",o){}
     void defaults(){
-        enabled=false;target="";calibration="";patterns="";model="";traceDirectory="";
+        enabled=false;robust=false;target="";calibration="";patterns="";model="";traceDirectory="";
         reset();
     }
     void reset(){
@@ -53,7 +53,7 @@ template<class Owner> struct PacketProperties {
     bool calculate(Owner& owner,bool axon,bool autoClear=true){
         auto& flag=owner.IsNeedToTrain;
         control.step(owner,axon,flag.GetData(),target.GetData(),calibration.GetData(),
-                     patterns.GetData(),model.GetData(),traceDirectory.GetData());
+                     patterns.GetData(),model.GetData(),traceDirectory.GetData(),robust.GetData());
         const auto& r=control.result;
         if(phase.GetData()!=r.phase)phase=r.phase;
         if(error.GetData()!=r.error)error=r.error;
