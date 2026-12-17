@@ -1,6 +1,9 @@
 #include "PacketController.h"
 #include "PacketGraphs.h"
 #include <QFile>
+#include <QDataStream>
+#include <QDir>
+#include <QTemporaryFile>
 #include <QCryptographicHash>
 #include "TimeLearner/AxoneNativeModelBuilder.h"
 #include "TimeLearner/AxoneArborArchive.h"
@@ -369,6 +372,31 @@ struct PacketController::Session {
     bool high=false,pulse=false;
     std::uint64_t marker=0;
 
+    // Optional raw observation. One exclusive file per session, including
+    // incomplete runs. Only a flushed, full window may be used for scoring.
+    std::unique_ptr<QTemporaryFile> trace;
+    std::unique_ptr<QDataStream> samples;
+    void startTrace(const std::string& directory,const QJsonObject& request){
+        if(directory.empty())return;
+        const QDir folder(QString::fromStdString(directory));
+        Require(folder.exists(),"packet_trace_directory");
+        trace=std::make_unique<QTemporaryFile>(folder.filePath("packet-XXXXXX.raw"));
+        Require(trace->open(),"packet_trace_open");
+        // Qt can keep a Linux temporary file anonymous until its name is requested.
+        Require(!trace->fileName().isEmpty(),"packet_trace_name");
+        trace->setAutoRemove(false);
+        const auto revision=branch ? QString::fromStdString(branch->modelRevision) :
+            NmsdkTools::IdentifyModel(model.Get())["sha256"].toString();
+        Require(revision.size()==64,"packet_trace_identity");
+        const QJsonObject header{{"version",1},{"request",request},{"revision",revision},
+                                 {"frequency",20000},{"samples",ShortPacket::Samples}};
+        const auto bytes=QJsonDocument(header).toJson(QJsonDocument::Compact)+'\n';
+        Require(trace->write(bytes)==bytes.size() && trace->flush(),"packet_trace_header");
+        samples=std::make_unique<QDataStream>(trace.get());
+        samples->setByteOrder(QDataStream::BigEndian);
+        samples->setFloatingPointPrecision(QDataStream::DoublePrecision);
+    }
+
     ~Session(){
         source=0;zone=0;dataset=0;neuron=0;
         branch.reset();
@@ -432,6 +460,12 @@ struct PacketController::Session {
         source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
         Require(source && zone->Threshold.GetData()==threshold && zone->GetTimeStep()==20000,
                 "packet_physics");
+        if(samples){
+            *samples << qint32(pass) << qint32(index) << zone->Threshold.GetData();
+            const auto& data=dataset->MatrixData.GetData();
+            Require(data.GetRows()==4 && data.GetCols()==1,"packet_trace_shape");
+            for(int i=0;i<4;++i)*samples << data(i,0);
+        }
         maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
     }
 
@@ -450,6 +484,12 @@ struct PacketController::Session {
         r.potential=zone->Potential.GetData();
         Require(std::isfinite(r.potential),"packet_voltage");
         const auto out=Scalar(neuron->Output.GetData());
+        if(samples){
+            *samples << environment->GetTime().GetDoubleTime() << r.stimulus << out
+                     << r.potential << zone->Threshold.GetData();
+            if(tick+1==ShortPacket::Samples)
+                Require(samples->status()==QDataStream::Ok && trace->flush(),"packet_trace_write");
+        }
         if(out>0 && !high)events.append(tick);
         high=out>0;
         r.output=pass==3?out:0.;
@@ -510,7 +550,7 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
-                           const std::string& model){
+                           const std::string& model,const std::string& traceDirectory){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     const bool start=request && !latched;
@@ -551,6 +591,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
             if(axon)s.stemGraph(proposal);else s.branchGraph(proposal);
+            s.startTrace(traceDirectory,proposal);
             s.marker=s.model->OperationFailureSequence();
         }
         if(!session)return;
