@@ -41,6 +41,30 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
         trText("Начальное приближение","Analytical preset"),trText("Текущая структура","Existing graph")});
     start->setToolTip("UseAutoPreset · DendriteLength · NumSynapse");
     form->addRow(trText("Начать с","Start from"),start);
+    compatibilityBox=new QWidget;
+    auto* profileLayout=new QVBoxLayout(compatibilityBox);
+    profileLayout->setContentsMargins(0,0,0,0);
+    compatibility=choice("HistoricalCompatibility",{trText("Современный","Current"),
+        trText("Сомы первыми","Somas first"),trText("Реконструкция 2022","2022 reconstruction")});
+    compatibility->setAccessibleName(trText("Режим расчёта Learner","Learner computation mode"));
+    auto* explanation=new QLabel;
+    explanation->setWordWrap(true);
+    auto describe=[=](int mode){
+        const auto text=mode==0?trText("От входов к соме. Исходная точность задержек.",
+            "Inputs to soma. Original delay precision."):
+            mode==1?trText("Сначала сомы, затем ветви от сомы к входу. Без округления.",
+            "Somas first, then branches towards the inputs. No rounding."):
+            trText("Сомы первыми. Задержки округляются до 0,1 мс. Число тактов в периоде округляется вниз.",
+                   "Somas first. Delays rounded to 0.1 ms. Whole steps per presentation, rounded down.");
+        explanation->setText(text);
+        compatibility->setToolTip(text);
+    };
+    connect(compatibility,qOverload<int>(&QComboBox::currentIndexChanged),this,describe);
+    describe(0);
+    profileLayout->addWidget(new QLabel(trText("Порядок расчёта и точность","Computation order and precision")));
+    profileLayout->addWidget(compatibility);
+    profileLayout->addWidget(explanation);
+    form->addRow(compatibilityBox);
     field(form,"MaxDendriteLength",trText("Максимум сегментов","Segment limit"));
 
     manualBox=new QWidget;
@@ -94,6 +118,7 @@ void NeuronParametersWidget::visibility()
     const bool classifier=kind==ModelKind::Multiclass || kind==ModelKind::Spike || kind==ModelKind::PCA;
     const bool trainer=kind==ModelKind::Trainer || (classifier && backend->currentIndex()==1);
     classifierBox->setVisible(classifier);
+    compatibilityBox->setVisible(kind==ModelKind::Learner);
     fields["OrThreshold"]->setEnabled(kind==ModelKind::Multiclass);
     trainerBox->setVisible(trainer);
     auto* model=qobject_cast<QStandardItemModel*>(start->model());
@@ -122,6 +147,7 @@ void NeuronParametersWidget::load(const SessionView& v)
 {
     kind=v.kind;
     const auto& c=v.config;
+    compatibility->setCurrentIndex(c.compatibility);
     auto set=[&](QString key,double value){ fields[key]->setText(num(value,15)); };
     set("TimeStep",c.step*1000); set("Delay",c.delay*1000); set("SpikesFrequency",c.frequency);
     set("TrainingLTZThreshold",c.trainingThreshold); set("FixedLTZThreshold",c.threshold);
@@ -166,6 +192,7 @@ TrainingRequest NeuronParametersWidget::request() const
     };
     r.initial=Initial(start->currentIndex());
     c.preset=r.initial==Initial::Analytical;
+    c.compatibility=kind==ModelKind::Learner ? compatibility->currentIndex() : 0;
     c.learner=kind==ModelKind::Learner || (kind!=ModelKind::Trainer && backend->currentIndex()==0);
     c.lateral=lateral->isChecked(); c.normalization=normalization->currentIndex();
     c.step=.001*read("TimeStep"); c.frequency=read("SpikesFrequency"); c.delay=.001*read("Delay");

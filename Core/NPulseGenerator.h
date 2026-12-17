@@ -189,6 +189,12 @@ public: //
 // --------------------------
 NPulseGeneratorTransit(void);
 virtual ~NPulseGeneratorTransit(void);
+// Optional local time base for the second half of a two-session replay.
+// Set before Reset(). The environment and all other sources stay untouched.
+void SetReplayOrigin(ULongTime origin) { replayOrigin_ = origin; }
+private:
+ULongTime replayOrigin_ = 0;
+double TransitTime() const;
 // --------------------------
 
 protected:
@@ -240,4 +246,3 @@ bool CalculateTransitAt(double now, double tolerance);
 
 }
 #endif
-

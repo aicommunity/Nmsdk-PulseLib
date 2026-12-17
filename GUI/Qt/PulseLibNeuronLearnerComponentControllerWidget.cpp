@@ -55,6 +55,13 @@ PulseLibNeuronLearnerComponentControllerWidget::PulseLibNeuronLearnerComponentCo
     m_experimentModeCheck = new QCheckBox("Experiment mode", this);
     m_experimentNumSpin = new QSpinBox(this);
     m_experimentNumSpin->setRange(0, 1000000);
+    m_experimentNumSpin->setToolTip(tr("1: test file, 2: second pattern, 3: incremental, 4: train both, 5: train then test"));
+    m_compatibility = new QComboBox(this);
+    m_compatibility->setObjectName("HistoricalCompatibility");
+    m_compatibility->addItem(tr("Current"), 0);
+    m_compatibility->addItem(tr("Somas first"), 1);
+    m_compatibility->addItem(tr("2022 reconstruction"), 2);
+    m_compatibility->setToolTip(tr("Use Reset after applying. 2022 reconstruction uses somas first, delays rounded to 0.1 ms and whole ticks."));
 
     m_useAutoPresetCheck = new QCheckBox("Use auto preset (initial structure optimization)", this);
 
@@ -72,6 +79,7 @@ PulseLibNeuronLearnerComponentControllerWidget::PulseLibNeuronLearnerComponentCo
     formLayout->addRow("Synapse resistance step:", m_synapseResistanceStepSpin);
     formLayout->addRow("Experiment mode:", m_experimentModeCheck);
     formLayout->addRow("Experiment number:", m_experimentNumSpin);
+    formLayout->addRow(tr("Learner compatibility"), m_compatibility);
     formLayout->addRow("Use auto preset:", m_useAutoPresetCheck);
     formLayout->addRow("Enable debug:", m_enableDebugCheck);
 
@@ -129,6 +137,9 @@ void PulseLibNeuronLearnerComponentControllerWidget::refreshFromModel(bool force
         return;
     m_applyButton->setEnabled(true);
 
+    QSignalBlocker profile(m_compatibility);
+    m_compatibility->setCurrentIndex(m_compatibility->findData(learner->HistoricalCompatibility.GetData()));
+    m_edits.remember(m_compatibility, m_compatibility->currentData().toInt());
     QSignalBlocker b1(m_calculateModeCombo);
     QSignalBlocker b2(m_needToTrainCheck);
     QSignalBlocker b3(m_delaySpin);
@@ -210,6 +221,7 @@ bool PulseLibNeuronLearnerComponentControllerWidget::applyForm()
     m_edits.apply(m_synapseResistanceStepSpin, learner->SynapseResistanceStep, m_synapseResistanceStepSpin->value());
     m_edits.apply(m_experimentModeCheck, learner->ExperimentMode, m_experimentModeCheck->isChecked());
     m_edits.apply(m_experimentNumSpin, learner->ExperimentNum, m_experimentNumSpin->value());
+    m_edits.apply(m_compatibility, learner->HistoricalCompatibility, m_compatibility->currentData().toInt());
     m_edits.apply(m_useAutoPresetCheck, learner->UseAutoPreset, m_useAutoPresetCheck->isChecked());
     m_edits.apply(m_enableDebugCheck, learner->EnableDebug, m_enableDebugCheck->isChecked());
     const QString failed = m_edits.failedField();

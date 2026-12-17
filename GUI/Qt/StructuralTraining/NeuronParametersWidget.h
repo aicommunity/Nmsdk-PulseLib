@@ -20,13 +20,14 @@ public:
     std::function<void(double)> stepChanged;
     QComboBox* start;
     QComboBox* backend;
+    QComboBox* compatibility;
 private:
     ModelKind kind=ModelKind::Learner;
     QCheckBox *lateral,*equal;
     QComboBox *normalization;
     QMap<QString,QLineEdit*> fields;
     QTableWidget* manual;
-    QWidget *trainerBox,*manualBox,*classifierBox;
+    QWidget *trainerBox,*manualBox,*classifierBox,*compatibilityBox;
     void visibility();
     double read(const QString& key) const;
 };

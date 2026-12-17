@@ -34,6 +34,7 @@ private:
     UParameterFormEdits m_edits;
 
     QComboBox* m_calculateModeCombo = nullptr;
+    QComboBox* m_compatibility = nullptr;
     QCheckBox* m_needToTrainCheck = nullptr;
     QDoubleSpinBox* m_delaySpin = nullptr;
     QDoubleSpinBox* m_spikesFrequencySpin = nullptr;

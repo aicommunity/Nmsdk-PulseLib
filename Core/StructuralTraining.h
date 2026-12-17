@@ -50,6 +50,7 @@ struct TrainingConfiguration
     double tolerance = 1e-6;
     int maxLength = 100, normalization = 0, maxSynapses = 0;
     bool preset = false, lateral = true, learner = true;
+    int compatibility = 0; // NNeuronLearner::Compatibility, scoped to a single neuron.
 };
 
 struct NeuronStructureSnapshot

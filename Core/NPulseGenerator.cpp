@@ -404,13 +404,25 @@ bool NPulseGeneratorTransit::AReset(void)
  if (UsePatternOutput)
   Frequency = 0;
 
- return NPulseGenerator::AReset();
+ if(!NPulseGenerator::AReset()) return false;
+ if(replayOrigin_) ResetTime = TransitTime();
+ return true;
+}
+
+double NPulseGeneratorTransit::TransitTime() const
+{
+ if(!Environment) return 0.;
+ const auto& clock = Environment->GetTime();
+ if(!replayOrigin_ || clock.GetTime()<replayOrigin_) return clock.GetDoubleTime();
+ // Subtract integer microseconds *before* converting to double. Fronts on
+ // an exact grid boundary depend on the clock used at the two comparisons.
+ return (clock.GetTime()-replayOrigin_)/1000000.0;
 }
 
 // Выполняет расчет этого объекта
 bool NPulseGeneratorTransit::ACalculate(void)
 {
- return CalculateTransitAt(Environment ? Environment->GetTime().GetDoubleTime() : 0.,0.);
+ return CalculateTransitAt(TransitTime(),0.);
 }
 
 bool NPulseGeneratorTransit::CalculateTransitAt(double now, double tolerance)

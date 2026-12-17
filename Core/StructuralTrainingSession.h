@@ -25,7 +25,7 @@ struct HistoricalFrame
 {
     Sample sample;
     int epoch = 0, answer = -1;
-    bool trained = false, training = false, active = false;
+    bool trained = false, training = false, active = false, primary = false;
     NeuronStructureSnapshot structure; // populated only at event boundaries
 };
 

@@ -85,6 +85,29 @@ void StructuralTrainingWorkspace::setupComparison(){
                               "After training, present the archived panel to the frozen network."));
     row->addStretch();
     tools->addWidget(trialTools);
+    // Keep this outside the command row so the step buttons cannot move.
+    auto profiles=new QWidget;
+    profiles->setObjectName("irisProfiles");
+    auto selection=new QHBoxLayout(profiles);
+    selection->setContentsMargins(0,0,0,0);
+    selection->addWidget(new QLabel(trText("С нуля","Cold start")));
+    auto profilesList=new TrainingChoice;
+    profilesList->setObjectName("irisStudy");
+    profilesList->setAccessibleName(trText("Обучение Iris с нуля","Iris cold start"));
+    profilesList->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    profilesList->setMinimumContentsLength(10);
+    profilesList->addItem(trText("51 → 61 · Реконструкция 2022","51 → 61 · 2022 reconstruction"),"Iris2022");
+    profilesList->addItem(trText("51 → 61 · Сомы первыми","51 → 61 · Somas first"),"IrisOrder");
+    profilesList->addItem(trText("51 → 61 · Современный","51 → 61 · Current"),"IrisCurrent");
+    profilesList->addItem(trText("Средний паттерн · Реконструкция 2022","Mean pattern · 2022 reconstruction"),"IrisMean2022");
+    selection->addWidget(profilesList,1);
+    auto openProfile=new QPushButton(trText("Открыть вариант","Open variant"));
+    openProfile->setObjectName("openIrisProfile");
+    selection->addWidget(openProfile);
+    connect(openProfile,&QPushButton::clicked,this,[this,profilesList]{
+        if(!busy())emit relatedExperiment(profilesList->currentData().toString());
+    });
+    tools->addWidget(profiles);
     sampleTools=new QWidget;auto browse=new QHBoxLayout(sampleTools);browse->setContentsMargins(0,0,0,0);
     sampleStage=new QSpinBox;sampleStage->setRange(1,14);
     sampleStage->setPrefix(trText("Этап ","Stage "));browse->addWidget(sampleStage);
@@ -96,7 +119,7 @@ void StructuralTrainingWorkspace::setupComparison(){
         const int i=sampleStage->value()-1, j=sampleNumber->value()-1;
         const auto prior=study["recorded"].toArray().at(i).toObject()["bits"].toString();
         QStringList values;
-        if(prior.size()==150)values<<trText("Контроль ","Control ")+prior.mid(j,1);
+        if(prior.size()==150)values<<(study["fromUnit"].toBool()?trText("Архив ","Archive "):trText("Контроль ","Control "))+prior.mid(j,1);
         if(currentRun>=0 && currentRun<int(runs.size())){
             const auto& run=runs.at(currentRun);
             auto add=[&](QString tag,const QJsonArray& rows){
@@ -140,6 +163,15 @@ void StructuralTrainingWorkspace::updateComparison(){
     bool pca=study["action"]=="pca";
     bool panel=study.contains("panel");
     trialTools->setVisible(native||pca||panel);
+    auto variants=comparisonPage->findChild<QWidget*>("irisProfiles");
+    variants->setVisible(native);
+    auto selector=variants->findChild<QComboBox*>("irisStudy");
+    const auto name=study["name"].toString();
+    if(selector->property("studyName").toString()!=name){
+        selector->setProperty("studyName",name);
+        const int match=selector->findData(name);
+        selector->setCurrentIndex(match>=0?match:study["target"]=="mean"?3:0);
+    }
     trialTools->findChild<QPushButton*>("referencePanel")->setVisible(panel);
     consoleButton->setVisible(native||pca);
     sampleTools->setVisible(run.study["action"]=="epochs");
@@ -154,6 +186,11 @@ void StructuralTrainingWorkspace::updateComparison(){
 void StructuralTrainingWorkspace::historicalControls(){
     if(!comparisonPage)return;
     bool available=loaded && !busy();
+    comparisonPage->findChild<QWidget*>("irisProfiles")->setEnabled(available);
+    params->compatibility->setEnabled(protocol->currentData()!="native");
+    if(protocol->currentData()=="native")
+        params->compatibility->setToolTip(trText("Для смены режима выбери вариант во вкладке «Сравнение».",
+                                                "Choose another variant on the Comparison tab."));
     bool canStep=!consoleProcess && ((available && session->modelTick()==0) || (nativeRunning && paused));
     nextStage->setEnabled(canStep);nextAnswer->setEnabled(canStep);
     consoleButton->setEnabled(available);reopen->setEnabled(available);
@@ -180,6 +217,9 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         experiments::ExperimentCatalogModel model;model.assign(original);
         auto entry=model.findCard(key);
         require(entry["protocol"].toInt()>0 && entry["protocol"]==study["protocol"],"Missing native study");
+        require(entry["compatibility"].toInt()==view.config.compatibility,
+            trText("Режим расчёта не совпадает с конфигурацией. Открой вариант заново.",
+                   "Compatibility mode does not match the configuration. Reopen the variant."));
         auto idx=protocol->findData("native");
         require(idx>=0,"Open the historical configuration from the catalogue");
         protocol->setCurrentIndex(idx);
@@ -210,9 +250,11 @@ void StructuralTrainingWorkspace::tickHistorical(){
     if(paused)return;
     ensureIdleChannel();
     auto& run=runs.at(currentRun);
+    bool primary=false;
     QElapsedTimer batch;batch.start();
     do{
         auto event=session->tickHistorical();
+        primary=event.primary;
         auto& r=run.result;
         if(iteration.trace.empty())iteration.time=event.sample.time;
         auto& f=event.sample;
@@ -230,6 +272,7 @@ void StructuralTrainingWorkspace::tickHistorical(){
                 iteration.time=session->elapsed();
                 iteration.structure=session->inspect().structures.at(0);
                 r.history.push_back(std::move(iteration));
+                if(event.primary)run.study["primaryIterations"]=int(r.history.size());
                 monitor->showResult(r);
             }else{
                 epochBits.append(event.answer);
@@ -253,7 +296,10 @@ void StructuralTrainingWorkspace::tickHistorical(){
                     updateAnswer();
                 }
                 paused=true;timer->stop();controls();
-                setStatus("paused",trText("Пауза · этап %1 · ответов %2 · %3 с","Paused · stage %1 · responses %2 · %3 s")
+                if(event.primary)
+                    setStatus("paused",trText("Пауза · первичное обучение · итерация %1 · %2 с",
+                        "Paused · primary training · iteration %1 · %2 s").arg(r.history.size()).arg(num(session->elapsed())));
+                else setStatus("paused",trText("Пауза · этап %1 · ответов %2 · %3 с","Paused · stage %1 · responses %2 · %3 s")
                     .arg(event.epoch).arg(stageDone?150:epochBits.size()).arg(num(session->elapsed())));
                 return;
             }
@@ -265,8 +311,12 @@ void StructuralTrainingWorkspace::tickHistorical(){
     if(monitor->tabs->currentIndex()==0 && !iteration.trace.empty())
         monitor->showTrace(iteration.trace,session->phase()==Phase::Checking?run.result.config.threshold:run.result.config.trainingThreshold);
     progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
-    setStatus("running",trText("Этап %1 · итераций %2 · ответов %3/150 · %4 с","Stage %1 · iterations %2 · responses %3/150 · %4 s")
-        .arg(run.stages.size()+1).arg(run.result.history.size()).arg(epochBits.size()).arg(num(session->elapsed())));
+    if(primary)
+        setStatus("running",trText("Первичное обучение · итераций %1 · %2 с","Primary training · iterations %1 · %2 s")
+            .arg(run.result.history.size()).arg(num(session->elapsed())));
+    else setStatus("running",trText("Этап %1 · итераций %2 · ответов %3/150 · %4 с","Stage %1 · iterations %2 · responses %3/150 · %4 s")
+        .arg(run.stages.size()+1).arg(int(run.result.history.size())-run.study["primaryIterations"].toInt())
+        .arg(epochBits.size()).arg(num(session->elapsed())));
 }
 void StructuralTrainingWorkspace::finishHistorical(bool complete){
     timer->stop();nativeRunning=false;paused=false;started=false;

@@ -22,6 +22,7 @@ See file license.txt for more information
 
 #include <algorithm>
 #include "NPulseNeuron.h"
+#include "NNeuronLearner.h"
 #include "NPulseMembrane.h"
 #include "NPulseLTZone.h"
 #include "NPulseSynapse.h"
@@ -1027,14 +1028,25 @@ void NPulseNeuron::UpdateComputationOrder(void)
   return;
  }
  int position = 0;
+ // The order is derived from the owning learner, including after loading
+ // XML, copying and growing a dendrite. Never rearrange a manual graph.
+ const auto learner = dynamic_pointer_cast<NNeuronLearner>(GetOwner());
+ const bool somaFirst = StructureBuildMode==2 && learner && learner->HistoricalCompatibility.GetData()!=0;
+ auto placeSomas = [&](){
+  for(int i=0;i<num_soma;++i)
+   SetComponentPosition(std::string("Soma")+sntoa(i+1),position++);
+ };
+ if(somaFirst) placeSomas();
  for(int i=0;i<num_soma;i++)
  {
   if(StructureBuildMode == 2)
   {
    if(static_cast<size_t>(i)>=NumDendriteMembranePartsVec.size())
     continue;
-   for(int j=NumDendriteMembranePartsVec[i];j>0;--j)
+   const int count=NumDendriteMembranePartsVec[i];
+   for(int k=0;k<count;++k)
    {
+    const int j=somaFirst ? k+1 : count-k;
     std::string dendrite_name=std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j);
     SetComponentPosition(dendrite_name, position++);
    }
@@ -1050,11 +1062,7 @@ void NPulseNeuron::UpdateComputationOrder(void)
   }
  }
 
- for(int i=0;i<num_soma;i++)
- {
-  std::string soma_name=std::string("Soma")+sntoa(i+1);
-  SetComponentPosition(soma_name, position++);
- }
+ if(!somaFirst) placeSomas();
 
  if(!LTMembraneClassName->empty())
   SetComponentPosition("LTMembrane", position++);
