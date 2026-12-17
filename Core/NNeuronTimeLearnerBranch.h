@@ -58,8 +58,9 @@ class RDK_LIB_TYPE NNeuronTimeLearnerBranch: public UNet
  friend struct TimeLearner::NativeRecognitionControl;
 public:
     // Explicit 20 kHz profile. Existing controllers keep their original defaults.
-    static TimeLearner::ShortPacket::Branch TrainShortPacket(TimeLearner::ShortPacket::Packet target) {
-        return TimeLearner::ShortPacket::trainBranch(target);
+    static TimeLearner::ShortPacket::Branch TrainShortPacket(TimeLearner::ShortPacket::Packet target,
+            std::vector<TimeLearner::ShortPacket::Projection>* history=nullptr) {
+        return TimeLearner::ShortPacket::trainBranch(target,history);
     }
 
  /// Missing property in existing configs means legacy version 1.
