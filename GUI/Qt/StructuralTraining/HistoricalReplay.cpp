@@ -170,7 +170,7 @@ void StructuralTrainingWorkspace::updateComparison(){
     if(selector->property("studyName").toString()!=name){
         selector->setProperty("studyName",name);
         const int match=selector->findData(name);
-        selector->setCurrentIndex(match>=0?match:study["target"]=="mean"?3:0);
+        selector->setCurrentIndex(match>=0?match:study.value("target")=="mean"?3:0);
     }
     trialTools->findChild<QPushButton*>("referencePanel")->setVisible(panel);
     consoleButton->setVisible(native||pca);

@@ -1079,7 +1079,9 @@ void StructuralTrainingWorkspace::addRun()
         if(!queue.empty() && queue.front().training){
             auto& job=*queue.front().training;
             record.conditions["initial"]=int(job.initial);
-            if(!job.examples.empty() && study.contains("target") && qs(job.examples.front().id)!=study["target"].toString())
+            // Only a study with a designated target can train on the wrong first example.
+            const auto target=study.value("target").toString();
+            if(!target.isEmpty() && !job.examples.empty() && qs(job.examples.front().id)!=target)
                 record.conditions["dataset"]="other";
         }
     }
