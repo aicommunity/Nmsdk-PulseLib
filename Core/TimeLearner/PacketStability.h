@@ -134,17 +134,45 @@ inline bool reduceIsolatedOffset(Packet target, Branch& b, Stability& r, Packet 
     };
     // If the original trust region is exhausted, estimate the nonlinear
     // residual once along the predicted direction. Keep the same slopes.
+    // On a long paired branch the two limiting foils may require
+    // opposite distal changes. At the conductance limit first set the
+    // proximal delay from the isolated slope, then equalise the two
+    // tightest bounds on the distal delay. Do not iterate over sites.
+    auto balanceDelays=[&]() {
+        if(target[2]-target[1]<=60 || slope[9][0]<=1.e-14)return false;
+        x[2]=30.;
+        x[0]=(1.5e-7-origin[9]-x[2]*slope[9][2])/slope[9][0];
+        if(!std::isfinite(x[0]) || std::abs(b.middle+.001*x[0]-1)>.02)return false;
+        double lower=1000*(.96-b.distal), upper=1000*(1.04-b.distal);
+        for(int i=0;i<9;++i) {
+            double remaining=origin[i]+slope[i][0]*x[0]+slope[i][2]*x[2];
+            if(slope[i][1]>1.e-14)lower=std::max(lower,-remaining/slope[i][1]);
+            else if(slope[i][1]<-1.e-14)upper=std::min(upper,-remaining/slope[i][1]);
+            else if(remaining<=0)return false;
+        }
+        if(!(lower<upper))return false;
+        x[1]=(lower+upper)/2;
+        return true;
+    };
+    bool balanced=false;
     if(!project(origin,150,20.)) {
-        if(x[2]<20. || !project(origin,1200,30.))return false;
-        auto measured=gaps(model(x));
-        for(int i=0;i<10;++i)measured[i]-=dot(slope[i],x);
-        if(!project(measured,1200,30.))return false;
+        bool solved=x[2]>=20. && project(origin,1200,30.);
+        if(solved) {
+            auto measured=gaps(model(x));
+            for(int i=0;i<10;++i)measured[i]-=dot(slope[i],x);
+            solved=project(measured,1200,30.);
+        }
+        if(!solved) {
+            if(!balanceDelays())return false;
+            balanced=true;
+        }
     }
     auto q=model(x);
     auto y=response(q,src,true);
     const int next=peak(y,base.anchor-60,base.anchor+61);
     q.isolatedOffset=next-base.anchor;
     q.amplitudeError=y[next]-base.reference;
+    if(balanced && std::abs(q.amplitudeError)>=std::abs(b.amplitudeError))return false;
     ++r.proposals;
     if(std::abs(q.isolatedOffset)>=std::abs(b.isolatedOffset))return false;
     Separation s;

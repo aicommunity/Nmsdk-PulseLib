@@ -153,7 +153,6 @@ inline void constrainStem(StemRegion& region, double c,double x,double y) {
         a=b;
         da=db;
     }
-    check(!kept.empty(),"incompatible stem edge constraints");
     region.swap(kept);
 }
 inline void preservePrefix(StemRegion& region,Packet t,const Spikes& ref,int third) {
@@ -173,14 +172,35 @@ inline void preservePrefix(StemRegion& region,Packet t,const Spikes& ref,int thi
                         (k>=ref.rise[1] && k<ref.fall[1]) || k==third;
         const double sign=high?1.:-1.;
         constrainStem(region,sign*c,sign*x,sign*(y-double(!previous)));
+        if(region.empty())return;
         older=previous;
         previous=high;
     }
 }
-inline StemSetting fitStemEdges(const Panel& p,const std::array<Spikes,7>& lines) {
+inline StemRegion stemRegion(const Panel& p,const std::array<Spikes,7>& lines) {
     StemRegion region={{1.6,.016},{2.4,.016},{2.4,.024},{1.6,.024}};
-    for(int i:{0,2,4})
+    for(int i:{0,2,4}) {
         preservePrefix(region,p[i],lines[i],lines[0].rise[2]+p[i][2]-p[0][2]);
+        if(region.empty())break;
+    }
+    return region;
+}
+inline StemSetting fitStemEdges(const Panel& p,std::array<Spikes,7>& lines,int direction=0) {
+    auto region=stemRegion(p,lines);
+    if(region.empty() && direction) {
+        // More feedback is needed to delay a late neighbour, less to
+        // advance an early one. Move only the second falling edge by
+        // one tick. Rebuild the recovery history for all three packets.
+        check(std::abs(direction)==1,"invalid stem correction");
+        auto shifted=lines;
+        for(int i:{0,2,4}) {
+            shifted[i].fall[1]+=direction;
+            check(shifted[i].fall[1]>shifted[i].rise[1],"empty second pulse");
+        }
+        region=stemRegion(p,shifted);
+        if(!region.empty())lines=shifted;
+    }
+    check(!region.empty(),"incompatible stem edge constraints");
     StemSetting center{};
     for(auto q:region){center.gain+=q.gain;center.threshold+=q.threshold;}
     return {center.gain/region.size(),center.threshold/region.size()};
@@ -218,7 +238,8 @@ inline Axon trainAxon(Packet target,bool recover=false) {
             double mid=(lower+upper)/2;
             a.gain=mid>low && mid<high ? mid : (low+high)/2;
         } else {
-            auto setting=fitStemEdges(p,lines);
+            const int direction=lower>goal.gainMax ? 1 : upper<goal.gainMin ? -1 : 0;
+            auto setting=fitStemEdges(p,lines,direction);
             a.gain=setting.gain;
             a.turnOn=setting.threshold;
         }
