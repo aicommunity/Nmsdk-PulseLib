@@ -189,7 +189,35 @@ inline bool reduceIsolatedOffset(Packet target, Branch& b, Stability& r, Packet 
     return true;
 }
 
-inline Stability refineBranch(Packet target,Branch& b) {
+// Before the last input, an identical three-pulse prefix cannot tell
+// whether a fourth pulse will arrive. Learn a provisional match only.
+// The physical output and its threshold are never triggered by this cue.
+struct PrefixFit {
+    static constexpr int first=490, second=510;
+    double v1=0, v2=0, radius=0, omitted=0;
+    int omittedTick=0;
+    bool matches(double a,double b) const {
+        return radius>0 && std::hypot(a-v1,b-v2)<radius;
+    }
+};
+inline PrefixFit prefixFit(Packet target,const Branch& b) {
+    auto p=stabilityPanel(target);
+    auto absent=target;
+    absent[3]=Samples+1;
+    auto u=response(b,transmitter(absent,Samples));
+    PrefixFit f;
+    f.v1=u[PrefixFit::first];f.v2=u[PrefixFit::second];
+    f.omittedTick=peak(u);f.omitted=u[f.omittedTick];
+    double nearest=1.;
+    for(size_t i=1;i<p.size();++i) {
+        const auto v=response(b,transmitter(p[i],PrefixFit::second+1));
+        nearest=std::min(nearest,std::hypot(v[PrefixFit::first]-f.v1,
+                                           v[PrefixFit::second]-f.v2));
+    }
+    if(nearest>2.e-10)f.radius=nearest/2;
+    return f;
+}
+inline Stability refineBranch(Packet target,Branch& b,PrefixFit* cue=nullptr) {
     auto p=stabilityPanel(target);
     // Keep an extra early maximum from the original learner as a constraint.
     const auto guard=earlyMaximum(p[6],b);
@@ -248,6 +276,18 @@ inline Stability refineBranch(Packet target,Branch& b) {
     }
     r.final=full;
     reduceIsolatedOffset(target,b,r,guard);
+    // A trained receptor must remain silent also after an omitted fourth
+    // input. Include the peak over the complete omission window in the
+    // floor inherited by automatic calibration, not just the first 520 ticks.
+    const auto fit=prefixFit(target,b);
+    if(fit.omitted>r.final.low) {
+        r.final.low=fit.omitted;
+        r.final.worst=11;
+        check(r.final.high-r.final.low>2*Reserve &&
+              Stability::margin(r.final)>=Stability::margin(r.initial),
+              "omission defeats branch separation");
+    }
+    if(cue)*cue=fit;
     r.finish();
     b.threshold=r.final.threshold();
     return r;
