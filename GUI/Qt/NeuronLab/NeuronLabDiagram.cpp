@@ -180,7 +180,7 @@ void NeuronLabDiagram::rebuild(){
     for(const auto& item:document.components){
         find->addItem(item.path);
         containers.insert(parentOf(item.path));
-        if(item.type=="NArticleNeuron" && hasSections(item.path))containers.insert(item.path);
+        if(isArticleProfile(item.type) && hasSections(item.path))containers.insert(item.path);
     }
     // A saved level may have disappeared after a structural edit or a
     // switch between the requested and the physically assembled model.
@@ -188,7 +188,7 @@ void NeuronLabDiagram::rebuild(){
     visit(level,false);
 }
 bool NeuronLabDiagram::hasSections(const QString& key)const{
-    return node(w.model.model,key).attribute("Class")=="NArticleNeuron" && w.model.get(key+".Mode")!="2"
+    return isArticleProfile(node(w.model.model,key).attribute("Class")) && w.model.get(key+".Mode")!="2"
         && (w.model.get(key+".Ns").toInt()>0 || w.model.get(key+".Nd").toInt()>0);
 }
 void NeuronLabDiagram::open(QString key){
