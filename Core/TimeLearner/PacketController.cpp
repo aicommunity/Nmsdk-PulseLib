@@ -55,11 +55,32 @@ ShortPacket::Packet ReadTicks(const QJsonArray& values) {
     return t;
 }
 using Ticks=ShortPacket::Packet;
-std::vector<Ticks> PanelRows(const std::string& data) {
+// Diagnostics only, on a fitted dendritic model. The learning and
+// calibration grids and ordinary four-number rows remain strict.
+Ticks BranchProbe(const QJsonObject& row,const Ticks& target) {
+    Require(row.size()==1 && row.contains("branch_probe"),"packet_probe_key");
+    const auto values=Array(row["branch_probe"]);
+    Require(values.size()==3 || values.size()==4,"packet_probe_size");
+    Ticks t{};
+    const int shift=int(Count(values[0],19,21))-target[0];
+    for(int i=0;i<3;++i) {
+        t[i]=int(Count(values[i],19,481));
+        Require(t[i]==target[i]+shift,"packet_probe_prefix");
+    }
+    // NDatasetBase skips a negative entry in the matrix of intervals.
+    t[3]=values.size()==3 ? -1 : int(Count(values[3],519,541));
+    Require(t[3]==-1 || t[3]==target[3]+shift || t[3]==target[3]+shift+20,
+            "packet_probe_end");
+    return t;
+}
+std::vector<Ticks> PanelRows(const std::string& data,const Ticks* probeTarget=nullptr) {
     auto json=QJsonDocument::fromJson(QByteArray::fromStdString(data));
     Require(json.isArray() && json.array().size()<=1024,"packet_panel");
     std::vector<Ticks> rows;
-    for(const auto& row:json.array())rows.push_back(ReadTicks(Array(row)));
+    for(const auto& row:json.array()) {
+        if(probeTarget && row.isObject())rows.push_back(BranchProbe(row.toObject(),*probeTarget));
+        else rows.push_back(ReadTicks(Array(row)));
+    }
     return rows;
 }
 }
@@ -364,7 +385,10 @@ struct PacketController::Session {
     std::unique_ptr<PreparedNativePhysicalModelData> branch;
     std::string target,calibration,inputs;
     QJsonObject fitted;
-    QJsonArray responses,events;
+    QJsonArray responses,events,prefixTicks;
+    ShortPacket::PrefixFit cue;
+    int origin=-1,matchTick=-1;
+    double firstPotential=0;
     std::vector<Ticks> panel;
     std::array<double,16> foils{};
     double early=0,late=0,maximum=0;
@@ -446,7 +470,8 @@ struct PacketController::Session {
     void begin(const Ticks& ticks,double threshold){
         MDMatrix<double> matrix;
         matrix.Assign(4,1,0.);
-        for(int i=0;i<4;++i)matrix(i,0)=(ticks[i]-(i?ticks[i-1]:0))/20000.;
+        for(int i=0;i<4;++i)
+            matrix(i,0)=ticks[i]<0 ? -1. : (ticks[i]-(i?ticks[i-1]:0))/20000.;
         environment->GetTime().SetTime(0);
         zone->Threshold=threshold;
         dataset->MatrixData=matrix;
@@ -467,6 +492,7 @@ struct PacketController::Session {
             for(int i=0;i<4;++i)*samples << data(i,0);
         }
         maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
+        origin=matchTick=-1;firstPotential=0;
     }
 
     void evaluate(Result& r){
@@ -478,11 +504,23 @@ struct PacketController::Session {
         r.stimulus=Scalar(source->Output.GetData());
         if(r.stimulus>0 && !pulse){
             Require(onsets<4 && pattern[onsets]==tick,"packet_stimulus_tick");
+            if(!onsets)origin=tick;
             ++onsets;
         }
         pulse=r.stimulus>0;
         r.potential=zone->Potential.GetData();
         Require(std::isfinite(r.potential),"packet_voltage");
+        // Tap the observed source, never the scheduled time or the future
+        // fourth input. This one-tick flag does not drive the receiver.
+        if(pass==3 && cue.radius>0 && origin>=0) {
+            const int relative=tick-origin;
+            if(relative==ShortPacket::PrefixFit::first-20)firstPotential=r.potential;
+            if(relative==ShortPacket::PrefixFit::second-20 &&
+               cue.matches(firstPotential,r.potential)) {
+                matchTick=tick;
+                r.prefixMatch=true;
+            }
+        }
         const auto out=Scalar(neuron->Output.GetData());
         if(samples){
             *samples << environment->GetTime().GetDoubleTime() << r.stimulus << out
@@ -500,10 +538,14 @@ struct PacketController::Session {
         }
         environment->IncreaseModelTimeByStep();
         if(++tick!=ShortPacket::Samples)return;
-        Require(onsets==4,"packet_stimulus_count");
+        Require(onsets==(pattern[3]<0 ? 3 : 4),"packet_stimulus_count");
         tick=0;
         ++r.completed;
         if(pass==3){
+            if(cue.radius>0) {
+                prefixTicks.append(matchTick);
+                r.prefixTicks=QJsonDocument(prefixTicks).toJson(QJsonDocument::Compact).toStdString();
+            }
             responses.append(events);
             r.spikes+=events.size();
             r.responses=QJsonDocument(responses).toJson(QJsonDocument::Compact).toStdString();
@@ -544,7 +586,21 @@ struct PacketController::Session {
 
     void recognize(Result& r){
         pass=3;index=tick=0;
-        panel=inputs.empty()?std::vector<Ticks>{}:PanelRows(inputs);
+        const auto request=Object(fitted["request"]);
+        Ticks center{};
+        const bool diagnostic=request.contains("ticks") && fitted.contains("prefix");
+        if(diagnostic) {
+            center=ReadTicks(Array(request["ticks"]));
+            const auto data=Object(fitted["prefix"]);
+            Require(Array(data["ticks"])==QJsonArray{ShortPacket::PrefixFit::first,
+                                                    ShortPacket::PrefixFit::second},"packet_prefix_ticks");
+            cue.v1=Number(data["v1"]);
+            cue.v2=Number(data["v2"]);
+            cue.radius=Number(data["radius"]);
+            Require(cue.radius>=0 && cue.radius<1,"packet_prefix_radius");
+        }
+        panel=inputs.empty()?std::vector<Ticks>{}:PanelRows(inputs,diagnostic ? &center : nullptr);
+        prefixTicks=QJsonArray{};r.prefixTicks="[]";
         responses=QJsonArray{};r.responses="[]";r.spikes=0;
         r.phase=panel.empty()?"Done":"Recognize";
     }
@@ -559,6 +615,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                            const std::string& model,const std::string& traceDirectory,bool robust){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
+    r.prefixMatch=false;
     const bool start=request && !latched;
     latched=request;
     try{
@@ -613,7 +670,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
         }
         if(r.phase!="Done")s.evaluate(r);
     }catch(const std::exception& e){
-        session.reset();r.phase="Failed";r.error=e.what();r.output=0.;
+        session.reset();r.phase="Failed";r.error=e.what();r.output=0.;r.prefixMatch=false;
         r.calibrated=false;
     }
 }

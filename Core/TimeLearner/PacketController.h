@@ -14,10 +14,10 @@ public:
     ~PacketController();
     void reset();
     struct Result {
-        std::string phase="Idle",error,model,responses;
+        std::string phase="Idle",error,model,responses,prefixTicks;
         int completed=0,spikes=0;
         double threshold=0,output=0,potential=0,stimulus=0;
-        bool calibrated=false;
+        bool calibrated=false,prefixMatch=false;
     } result;
     void step(RDK::UNet& owner,bool axon,bool request,const std::string& target,
               const std::string& calibration,const std::string& patterns,const std::string& model,
@@ -29,25 +29,27 @@ template<class Owner> struct PacketProperties {
     template<class T> using State=RDK::UProperty<T,Owner,::ptPubState>;
     Parameter<bool> enabled,robust;
     Parameter<std::string> target,calibration,patterns,model,traceDirectory;
-    Parameter<std::string> phase,error,responses;
+    Parameter<std::string> phase,error,responses,prefixTicks;
     Parameter<int> completed,spikes;
     State<double> threshold,potential,stimulus;
-    State<bool> calibrated;
+    State<bool> calibrated,prefixMatch;
     PacketController control;
     explicit PacketProperties(Owner* o):
         enabled("PacketMode",o),robust("PacketRobustness",o),target("PacketTarget",o),calibration("PacketCalibration",o),
         patterns("PacketInputs",o),model("PacketModel",o),
         traceDirectory("PacketTraceDirectory",o),phase("PacketPhase",o),
-        error("PacketError",o),responses("PacketResponses",o),completed("PacketWindows",o),
+        error("PacketError",o),responses("PacketResponses",o),prefixTicks("PacketPrefixTicks",o),
+        completed("PacketWindows",o),
         spikes("PacketSpikes",o),threshold("PacketThreshold",o),potential("PacketPotential",o),
-        stimulus("PacketStimulus",o),calibrated("PacketCalibrated",o){}
+        stimulus("PacketStimulus",o),calibrated("PacketCalibrated",o),prefixMatch("PacketPrefixMatch",o){}
     void defaults(){
         enabled=false;robust=false;target="";calibration="";patterns="";model="";traceDirectory="";
         reset();
     }
     void reset(){
         control.reset();
-        phase="Idle";error="";responses="";completed=0;spikes=0;threshold=0.;
+        phase="Idle";error="";responses="";prefixTicks="";prefixMatch=false;
+        completed=0;spikes=0;threshold=0.;
         potential=0.;stimulus=0.;calibrated=false;
     }
     bool calculate(Owner& owner,bool axon,bool autoClear=true){
@@ -58,6 +60,8 @@ template<class Owner> struct PacketProperties {
         if(phase.GetData()!=r.phase)phase=r.phase;
         if(error.GetData()!=r.error)error=r.error;
         if(responses.GetData()!=r.responses)responses=r.responses;
+        if(prefixTicks.GetData()!=r.prefixTicks)prefixTicks=r.prefixTicks;
+        prefixMatch=r.prefixMatch;
         if(model.GetData()!=r.model)model.SetDataDirect(r.model);
         if(autoClear && flag.GetData() && !flag.IsConnected() && (r.calibrated || !r.error.empty()))
             flag.SetDataDirect(false);
