@@ -1,0 +1,50 @@
+#pragma once
+#include "TrainingPlot.h"
+#include <QJsonObject>
+#include <QSplitter>
+
+namespace NMSDK::structural::ui
+{
+QJsonObject encodeDataset(const PatternDataset& data);
+PatternDataset decodeDataset(const QByteArray& buffer, double secondsPerUnit=1., bool features=false);
+QByteArray tabular(const PatternDataset& data, double secondsPerUnit=1., QChar separator='\t');
+QByteArray readFile(const QString& path);
+void writeFile(const QString& path,const QByteArray& data);
+
+class PatternDatasetWidget : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit PatternDatasetWidget(QWidget* parent=nullptr);
+    void replace(const PatternDataset& data, bool undoable=true);
+    const PatternDataset& data() const { return dataset; }
+    void setStep(double seconds);
+    void setDirectory(const QString& path) { directory=path; }
+    std::vector<int> selection() const;
+    void selectRows(const std::vector<int>& rows);
+    void openFile(const QString& path, bool raw=false);
+    void editRow(int index);
+signals:
+    void changed();
+    void picked();
+private:
+    PatternDataset dataset;
+    std::vector<PatternDataset> undo;
+    QTableWidget* table;
+    TrainingPlot* raster;
+    QComboBox* units;
+    QLabel* status;
+    QString directory;
+    double step=.0005;
+    double scale() const;
+    std::string uniqueId(QString prefix) const;
+    void display(int row);
+    void preview();
+    void act(const std::function<void()>& fn);
+    void editFeatures(PatternDataset data);
+    void editSplit();
+    void clipboardPaste();
+    void copy();
+    void mutate(const std::function<void(PatternDataset&)>& fn);
+};
+}

@@ -17,10 +17,10 @@ See file license.txt for more information
 #define NSPIKECLASSIFIER_CPP
 
 #include "NSpikeClassifier.h"
+#include "StructuralNeuronController.h"
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseLTZoneCommon.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseNeuron.h"
-
 
 // Класс, создающий группу обученных нейронов для распознавания заданного паттерна импульсов
 namespace NMSDK {
@@ -48,10 +48,14 @@ NSpikeClassifier::NSpikeClassifier(void)
   TrainingLTZThreshold("TrainingLTZThreshold",this,&NSpikeClassifier::SetTrainingLTZThreshold),
   UseFixedLTZThreshold("UseFixedLTZThreshold",this,&NSpikeClassifier::SetUseFixedLTZThreshold),
   UseTransitSignal("UseTransitSignal",this,&NSpikeClassifier::SetUseTransitSignal),
-  DataFromFile("DataFromFile",this,&NSpikeClassifier::SetDataFromFile)
+  DataFromFile("DataFromFile",this,&NSpikeClassifier::SetDataFromFile),
+  UseLateralInhibition("UseLateralInhibition",this,&NSpikeClassifier::SetUseLateralInhibition),
+  UseAutoPreset("UseAutoPreset",this),
+  SynapseResistanceStep("SynapseResistanceStep",this)
 {
  OldNumNeurons=0;
  OldNumInputDendrite=0;
+ LateralInhibitionBuilt=false;
  generators.clear();
  trainers.clear();
 
@@ -93,6 +97,7 @@ bool NSpikeClassifier::SetPulseGeneratorClassName(const std::string &value)
 /// Имя класса, создающего учитель нейрона
 bool NSpikeClassifier::SetNeuronTrainerClassName(const std::string &value)
 {
+ if (!StructuralNeuronController::supported(value)) return false;
  Ready=false;
  return true;
 }
@@ -136,11 +141,11 @@ bool NSpikeClassifier::SetNeedToTrain(const bool &value)
  }
  else
  {
-  UEPtr<NNeuronTrainer> trainer;
+  UEPtr<UNet> trainer;
   UEPtr<NPulseGeneratorTransit> generator;
   for(int i = 0; i < NumNeurons; i++)
   {
-   trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(i+1)),true);
+   trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)),true);
    if(!trainer)
 	return true;
    for(int j = 0; j < NumInputDendrite; j++)
@@ -160,7 +165,7 @@ bool NSpikeClassifier::SetNeedToTrain(const bool &value)
 bool NSpikeClassifier::SetDelay(const double &value)
 {
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->Delay = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.Delay = value; });
 
  for(size_t i = 0; i < generators.size(); i++)
  {
@@ -174,7 +179,7 @@ bool NSpikeClassifier::SetDelay(const double &value)
 bool NSpikeClassifier::SetSpikesFrequency(const double &value)
 {
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->SpikesFrequency = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.SpikesFrequency = value; });
 
  for(size_t i = 0; i < generators.size(); i++)
  {
@@ -192,11 +197,7 @@ bool NSpikeClassifier::SetNumInputDendrite(const int &value)
 
  OldNumInputDendrite = NumInputDendrite;
  InputPattern.Resize(value,1);
- /*for(size_t i = 0; i < trainers.size(); i++)
- {
-	trainers[i]->NumInputDendrite = value;
-	trainers[i]->Reset();
- } */
+
  TrainingPatterns.Resize(NumNeurons,value);
 
  return true;
@@ -206,7 +207,7 @@ bool NSpikeClassifier::SetNumInputDendrite(const int &value)
 bool NSpikeClassifier::SetMaxDendriteLength(const int &value)
 {
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->MaxDendriteLength = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.MaxDendriteLength = value; });
 
  return true;
 }
@@ -214,28 +215,15 @@ bool NSpikeClassifier::SetMaxDendriteLength(const int &value)
 /// Паттерн для запоминания
 bool NSpikeClassifier::SetTrainingPatterns(const MDMatrix<double> &value)
 {
- if(IsNeedToTrain)
- {
-  Ready=false;
- }
- else
- {
-  MDMatrix<double> pattern;
-  pattern.Resize(NumInputDendrite,1);
-  for(int i = 0; i < int(trainers.size()); i++)
-  {
-   for(int j = 0; j < NumInputDendrite; j++)
-	pattern[j] = value(i,j);
-   trainers[i]->InputPattern = pattern;
-   trainers[i]->IsNeedToTrain=IsNeedToTrain;
-  }
- }
+    if (IsNeedToTrain) Ready = false;
+
  return true;
 }
 
 /// Паттерн для распознавания
 bool NSpikeClassifier::SetInputPattern(const MDMatrix<double> &value)
 {
+ if (value.GetRows() < int(generators.size()) || value.GetCols() != 1) return false;
  for(size_t i = 0; i < generators.size(); i++)
  {
   generators[i]->Delay = Delay + value[int(i)];
@@ -249,7 +237,7 @@ bool NSpikeClassifier::SetInputPattern(const MDMatrix<double> &value)
 bool NSpikeClassifier::SetLTZThreshold(const double &value)
 {
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->LTZThreshold = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.LTZThreshold = value; });
 
  return true;
 }
@@ -258,7 +246,7 @@ bool NSpikeClassifier::SetLTZThreshold(const double &value)
 bool NSpikeClassifier::SetTrainingLTZThreshold(const double &value)
 {
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->TrainingLTZThreshold = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.TrainingLTZThreshold = value; });
 
  return true;
 }
@@ -267,7 +255,7 @@ bool NSpikeClassifier::SetTrainingLTZThreshold(const double &value)
 bool NSpikeClassifier::SetFixedLTZThreshold(const double &value)
 {
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->FixedLTZThreshold = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.FixedLTZThreshold = value; });
 
  return true;
 }
@@ -282,7 +270,7 @@ bool NSpikeClassifier::SetUseFixedLTZThreshold(const bool &value)
  }
 
  for(size_t i = 0; i < trainers.size(); i++)
-  trainers[i]->UseFixedLTZThreshold = value;
+  StructuralNeuronController(trainers[i]).visit([&](auto& n) { n.UseFixedLTZThreshold = value; });
 
  return true;
 }
@@ -309,6 +297,16 @@ bool NSpikeClassifier::SetDataFromFile(const bool &value)
  }
 
  return true;
+}
+
+bool NSpikeClassifier::SetUseLateralInhibition(const bool &value)
+{
+	if(!value && LateralInhibitionBuilt)
+	{
+		ClearLateralInhibition();
+		LateralInhibitionBuilt=false;
+	}
+	return true;
 }
 // --------------------------
 
@@ -354,44 +352,40 @@ bool NSpikeClassifier::ADelComponent(UEPtr<UContainer> comp)
 // Сброс процесса счета.
 bool NSpikeClassifier::AReset(void)
 {
- for(size_t i = 0; i < trainers.size(); i++)
+ LateralInhibitionBuilt=false;
+ ClearLateralInhibition();
+ // Loading a complete component replaces its children. The calculation
+ // order, delay setters and threshold setters must use the live graph.
+ if (StructureBuildMode>0)
  {
-//  trainers[i]->IsNeedToTrain = IsNeedToTrain;
-
-/*  UEPtr<NPulseGeneratorTransit> generator;
-  for(int j = 0; j < NumInputDendrite; j++)
-  {
-   generator = trainers[i]->GetComponentL<NPulseGeneratorTransit>(std::string("Source"+sntoa(j+1)),true);
-   if(!generator)
-	return true;
-
-   generator->UseTransitSignal = (IsNeedToTrain)? false : true;
-  }       */
-
- // trainers[i]->Delay = Delay;
- // trainers[i]->SpikesFrequency = SpikesFrequency;
- // trainers[i]->NumInputDendrite = NumInputDendrite;
- // trainers[i]->MaxDendriteLength = MaxDendriteLength;
-  //trainers[i]->LTZThreshold = LTZThreshold;
-  //trainers[i]->FixedLTZThreshold = FixedLTZThreshold;
-  //trainers[i]->UseFixedLTZThreshold = UseFixedLTZThreshold;
-	 /*
-  MDMatrix<double> pattern;
-  pattern.Resize(NumInputDendrite,1);
-  for(int j = 0; j < NumInputDendrite; j++)
-   pattern[j] = TrainingPatterns(i,j);
-  trainers[i]->InputPattern = pattern;
-       */
- // trainers[i]->Reset();
+    generators.resize(NumInputDendrite);
+    trainers.resize(NumNeurons);
+    for(int i=0;i<NumInputDendrite;++i)
+    {
+        generators[i]=GetComponentL<NPulseGeneratorTransit>("Source"+sntoa(i+1),true);
+        if(!generators[i]) return false;
+        if(!UseTransitSignal && InputPattern.GetRows()==NumInputDendrite &&
+            generators[i]->Delay.GetData()!=Delay.GetData()+InputPattern[i])
+        {
+            generators[i]->Delay=Delay.GetData()+InputPattern[i];
+            generators[i]->Reset();
+        }
+    }
+    for(int i=0;i<NumNeurons;++i)
+    {
+        trainers[i]=GetComponentL<UNet>("NeuronTrainer"+sntoa(i+1),true);
+        if(!trainers[i]) return false;
+    }
  }
-	 /*
- for(size_t i = 0; i < generators.size(); i++)
+ for(auto& child:trainers)
  {
-  generators[i]->Delay = Delay + InputPattern[i];
-  generators[i]->Frequency = SpikesFrequency;
-//  generators[i]->UseTransitSignal = UseTransitSignal;
-  generators[i]->Reset();
- }   */
+    if(!IsNeedToTrain && !StructuralNeuronController(child).visit([&](auto& n) {
+        n.LTZThreshold=FixedLTZThreshold.GetData();
+        if (SynapseResistanceStep.GetData()>0 &&
+            n.SynapseResistanceStep.GetData()!=SynapseResistanceStep.GetData())
+            n.SynapseResistanceStep=SynapseResistanceStep.GetData();
+    })) return false;
+ }
 
  return true;
 }
@@ -399,6 +393,7 @@ bool NSpikeClassifier::AReset(void)
 // Восстановление настроек по умолчанию и сброс процесса счета
 bool NSpikeClassifier::ADefault(void)
 {
+ LateralInhibitionBuilt=false;
  StructureBuildMode=1;
  PulseGeneratorClassName="NPulseGeneratorTransit";
  NeuronTrainerClassName="NNeuronTrainer";
@@ -418,6 +413,9 @@ bool NSpikeClassifier::ADefault(void)
  TrainingPatterns.Assign(1,1,0.0);
  InputPattern.Assign(1,1,0.0);
  DataFromFile = false;
+ UseLateralInhibition = true;
+ UseAutoPreset = false;
+ SynapseResistanceStep = 0.;
 
  return true;
 }
@@ -428,7 +426,10 @@ bool NSpikeClassifier::BuildStructure(void)
  // 1 - создаём группу нейронов, структурно адаптирующихся для распознавания заданного паттерна
  if(StructureBuildMode == 1)
  {
-	// Удаляем старые нейроны с возможностью обучения
+    if (!StructuralNeuronController::supported(NeuronTrainerClassName.GetData()) ||
+        NumNeurons < 1 || NumInputDendrite < 1 || TrainingPatterns.GetRows() != NumNeurons ||
+        TrainingPatterns.GetCols() != NumInputDendrite || InputPattern.GetRows() != NumInputDendrite ||
+        InputPattern.GetCols() != 1) return false;
 	for(int i = NumNeurons; i < OldNumNeurons; i++)
 	{
 		DelComponent(std::string("NeuronTrainer")+sntoa(i+1));
@@ -438,24 +439,13 @@ bool NSpikeClassifier::BuildStructure(void)
 	trainers.resize(NumNeurons);
 	for(int i = 0; i < NumNeurons; i++)
 	{
-		trainers[i] = AddMissingComponent<NNeuronTrainer>(std::string("NeuronTrainer")+sntoa(i+1), NeuronTrainerClassName);
-		trainers[i]->SetCoord(MVector<double,3>(8.7+1*7,1.67+i*2,0));
-		trainers[i]->NumInputDendrite = NumInputDendrite;
-        trainers[i]->Reset();
-		trainers[i]->LTZThreshold = LTZThreshold;
-		trainers[i]->TrainingLTZThreshold = TrainingLTZThreshold;
-        trainers[i]->FixedLTZThreshold = FixedLTZThreshold;
+		trainers[i] = AddMissingComponent<UNet>(std::string("NeuronTrainer")+sntoa(i+1), NeuronTrainerClassName);
+        auto child = trainers[i];
+        if (!child) return false;
+        child->SetCoord(MVector<double,3>(15.7,1.67+i*2,0));
+        if (!StructuralNeuronController(child).configure(*this, i, 6, IsNeedToTrain.GetData()))
+            return false;
 
-		MDMatrix<double> pattern;
-		pattern.Resize(NumInputDendrite,1);
-		for(int j = 0; j < NumInputDendrite; j++)
-		 pattern[j] = TrainingPatterns(i,j);
-		trainers[i]->InputPattern = pattern;
-		trainers[i]->IsNeedToTrain = IsNeedToTrain;
-		trainers[i]->Delay = Delay;
-		trainers[i]->SpikesFrequency = SpikesFrequency;
- 		trainers[i]->MaxDendriteLength = MaxDendriteLength;
-		trainers[i]->Reset();
 	}
 
 	// Удаляем старые генераторы
@@ -482,31 +472,127 @@ bool NSpikeClassifier::BuildStructure(void)
 	}
 
 	// Добаляем связи между генераторами и нейронами с возможностью обучения
-	UEPtr<NNeuronTrainer> trainer; // нейрон с возможностью обучения
+	UEPtr<UNet> trainer; // нейрон с возможностью обучения
 	UEPtr<NPulseGeneratorTransit> gen_in; // соответствующий вход нейрона с возможностью обучения
 	for(int i = 0; i < NumInputDendrite; i++)
 	{
 	 for(int j = 0; j < NumNeurons; j++)
 	 {
-	  trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(j+1)),true);
+	  trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(j+1)),true);
 	  if(!trainer)
-	   return true;
+	   return false;
 	  gen_in = trainer->GetComponentL<NPulseGeneratorTransit>(std::string("Source"+sntoa(i+1)),true);
 	  if(!gen_in)
-	   return true;
+	   return false;
 
 	  gen_in->UseTransitSignal=(IsNeedToTrain.GetData())? false : true;
-
 
 	  bool res(true);
 	  res&=CreateLink("Source"+sntoa(i+1),"Output",gen_in->GetLongName(this),"Input");
 	  if(!res)
-	   return true;
+	   return false;
 	 }
-	}
+	 }
  }
 
  return true;
+}
+
+void NSpikeClassifier::ClearLateralInhibition(void)
+{
+	for(int target_idx = 0; target_idx < NumNeurons; target_idx++)
+	{
+		UEPtr<NPulseNeuron> neuron = GetComponentL<NPulseNeuron>(
+		    std::string("NeuronTrainer")+sntoa(target_idx+1)+".Neuron", true);
+		if(!neuron)
+			continue;
+
+		for(int dendrite_idx = 0; dendrite_idx < NumInputDendrite; dendrite_idx++)
+		{
+			UEPtr<NPulseMembrane> soma = neuron->GetComponentL<NPulseMembrane>(
+			    std::string("Soma")+sntoa(dendrite_idx+1), true);
+			if(!soma)
+				continue;
+
+			const int num_inhibitory_synapses = soma->NumInhibitorySynapses.GetData();
+			for(int synapse_idx = 1; synapse_idx <= num_inhibitory_synapses; synapse_idx++)
+			{
+				UEPtr<NPulseSynapseCommon> synapse = soma->GetComponentL<NPulseSynapseCommon>(
+				    std::string("InhSynapse")+sntoa(synapse_idx), true);
+				if(!synapse)
+					continue;
+				synapse->Input.DetachFrom();
+				synapse->DisconnectAllItems();
+			}
+		}
+	}
+}
+
+bool NSpikeClassifier::BuildLateralInhibition(void)
+{
+	// Build the required one-synapse-per-competitor fan-in on every input soma.
+	for(int target_idx = 0; target_idx < NumNeurons; target_idx++)
+	{
+		UEPtr<NPulseNeuron> neuron = GetComponentL<NPulseNeuron>(
+		    std::string("NeuronTrainer")+sntoa(target_idx+1)+".Neuron", true);
+		if(!neuron)
+			return false;
+
+		for(int dendrite_idx = 0; dendrite_idx < NumInputDendrite; dendrite_idx++)
+		{
+			UEPtr<NPulseMembrane> soma = neuron->GetComponentL<NPulseMembrane>(
+			    std::string("Soma")+sntoa(dendrite_idx+1), true);
+			if(!soma)
+				return false;
+
+			soma->NumInhibitorySynapses = NumNeurons - 1;
+			if(!soma->Reset())
+				return false;
+		}
+	}
+
+	ClearLateralInhibition();
+
+	std::vector<int> inhibitory_synapse_counter(NumNeurons, 1);
+	for(int source_idx = 0; source_idx < NumNeurons; source_idx++)
+	{
+		UEPtr<UNet> source_trainer = GetComponentL<UNet>(
+		    std::string("NeuronTrainer")+sntoa(source_idx+1), true);
+		if(!source_trainer)
+			return false;
+		UEPtr<NPulseNeuron> source_neuron = source_trainer->GetComponentL<NPulseNeuron>("Neuron", true);
+		if(!source_neuron)
+			return false;
+		UEPtr<NLTZone> source_ltz = source_neuron->GetComponentL<NLTZone>("LTZone", true);
+		if(!source_ltz)
+			return false;
+
+		for(int target_idx = 0; target_idx < NumNeurons; target_idx++)
+		{
+			if(source_idx == target_idx)
+				continue;
+
+			UEPtr<NPulseNeuron> target_neuron = GetComponentL<NPulseNeuron>(
+			    std::string("NeuronTrainer")+sntoa(target_idx+1)+".Neuron", true);
+			if(!target_neuron)
+				return false;
+
+			for(int dendrite_idx = 0; dendrite_idx < NumInputDendrite; dendrite_idx++)
+			{
+				UEPtr<NPulseMembrane> soma = target_neuron->GetComponentL<NPulseMembrane>(
+				    std::string("Soma")+sntoa(dendrite_idx+1), true);
+				if(!soma)
+					return false;
+				UEPtr<NPulseSynapseCommon> synapse = soma->GetComponentL<NPulseSynapseCommon>(
+				    std::string("InhSynapse")+sntoa(inhibitory_synapse_counter[target_idx]), true);
+				if(!synapse || !CreateLink(source_ltz->GetLongName(this), "Output", synapse->GetLongName(this), "Input"))
+					return false;
+			}
+			++inhibitory_synapse_counter[target_idx];
+		}
+	}
+
+	return true;
 }
 
 // Обеспечивает сборку внутренней структуры объекта
@@ -537,7 +623,7 @@ bool NSpikeClassifier::TreatDataFromFile(void)
 	{
         // Открываем файл для чтения данных
         fin.open(Environment->GetCurrentDataDir()+"input_data.txt");
-		// Открываем файл для записи данных
+        // Открываем файл для записи данных
         fout.open(Environment->GetCurrentDataDir()+"output_data.txt");
         // Флаг начала итерации
 		is_first_iter = true;
@@ -565,15 +651,15 @@ bool NSpikeClassifier::TreatDataFromFile(void)
 		}
 		for(int i = 0; i < NumInputDendrite; i++)
 		{
-			double in;
-			fin >> in;
-			/*if(fin.eof())
+			double in = 0.0;
+			if(!(fin >> in))
 			{
 				fin.close();
-                fout.close();
+				fout.close();
+				IsFirstFileStep = true;
 				DataFromFile = false;
 				return true;
-			} */
+			}
 			inputs(i,0) = in;
 		}
         InputPattern = inputs;
@@ -582,12 +668,12 @@ bool NSpikeClassifier::TreatDataFromFile(void)
 	}
 
 	// Фиксируем выходы нейронов
-	UEPtr<NNeuronTrainer> trainer; // нейрон с возможностью обучения
+	UEPtr<UNet> trainer; // нейрон с возможностью обучения
 	UEPtr<NPulseNeuron> neuron;
 	UEPtr<NLTZone> ltzone;
 	for(int i= 0; i < NumNeurons; i++)
 	{
-		trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(i+1)),true);
+		trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)),true);
 		if(!trainer)
 			return true;
 
@@ -624,22 +710,28 @@ bool NSpikeClassifier::TreatDataFromFile(void)
 // Выполняет расчет этого объекта
 bool NSpikeClassifier::ACalculate(void)
 {
-	UEPtr<NNeuronTrainer> trainer; // нейрон с возможностью обучения
+	UEPtr<UNet> trainer; // нейрон с возможностью обучения
 	UEPtr<NPulseGeneratorTransit> generator;  // генератор
 
 	// Процесс обучения
 	if(IsNeedToTrain)
 	{
+	 if(LateralInhibitionBuilt)
+	 {
+	  ClearLateralInhibition();
+	  LateralInhibitionBuilt=false;
+	 }
+
 	 bool is_trained(true);
 
 	 // Проверяем обученность всех нейронов
 	 for(int i = 0; i < NumNeurons; i++)
 	 {
-	  trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(i+1)),true);
+	  trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)),true);
 	  if(!trainer)
 	   return true;
 
-	  if(trainer->IsNeedToTrain)
+	  if(StructuralNeuronController(trainer).training())
 	  {
 	   is_trained = false;
 	   break;
@@ -653,11 +745,11 @@ bool NSpikeClassifier::ACalculate(void)
 	  // Переводим все генераторы в режим транзита
       for(int i = 0; i < NumNeurons; i++)
 	  {
-	   trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(i+1)),true);
+	   trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)),true);
 	   if(!trainer)
 		return true;
 
-       trainer->LTZThreshold=FixedLTZThreshold;
+       StructuralNeuronController(trainer).visit([&](auto& n) { n.LTZThreshold = FixedLTZThreshold.GetData(); });
 
 	   for(int j = 0; j < NumInputDendrite; j++)
 	   {
@@ -668,56 +760,12 @@ bool NSpikeClassifier::ACalculate(void)
 		generator->UseTransitSignal = true;
 	   }
 
-       // Обратные связи между нейронами с возможностью обучения
-       UEPtr<NPulseNeuron> neuron;
-       UEPtr<NPulseMembrane> soma;
-       UEPtr<NPulseSynapse> synapse;
-       UEPtr<NLTZone> ltzone;
-       std::vector<int> inh_synapse_counter;
-       inh_synapse_counter.assign(NumNeurons,1);
-       for(int neuron_idx = 0; neuron_idx < NumNeurons; neuron_idx++)
-       {
-        trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(neuron_idx+1)),true);
-        if(!trainer)
-         return true;
-
-        neuron  = trainer->GetComponentL<NPulseNeuron>(std::string("Neuron"),true);
-        if(!neuron)
-         return true;
-
-        ltzone = neuron->GetComponentL<NLTZone>("LTZone");
-        if(!ltzone)
-         return true;
-
-        for(int j = 0; j < NumNeurons; j++)
-        {
-         if(neuron_idx==j)
-          continue;
-
-         neuron  = GetComponentL<NPulseNeuron>(std::string("NeuronTrainer"+sntoa(j+1)+".Neuron"),true);
-         if(!neuron)
-          return true;
-
-         for(int n = 0; n < NumInputDendrite; n++)
-         {
-          soma = neuron->GetComponentL<NPulseMembrane>(std::string("Soma"+sntoa(n+1)),true);
-          if(!soma)
-           return true;
-
-         soma->NumInhibitorySynapses=NumNeurons-1;
-          soma->Reset();
-          synapse = soma->GetComponentL<NPulseSynapse>(std::string("InhSynapse")+RDK::sntoa(inh_synapse_counter[j]),true);
-          if(!synapse)
-           return true;
-
-          bool res(true);
-          res&=CreateLink(ltzone->GetLongName(this),"Output",synapse->GetLongName(this),"Input");
-          if(!res)
-           return true;
-         }
-         ++inh_synapse_counter[j];
-        }
-       }
+	  }
+	  if(UseLateralInhibition)
+	  {
+	   if(!BuildLateralInhibition())
+	    return false;
+	   LateralInhibitionBuilt=true;
 	  }
 	 }
 
@@ -731,11 +779,11 @@ bool NSpikeClassifier::ACalculate(void)
 	 // Проверяем обученность всех нейронов
 	 for(int i = 0; i < NumNeurons; i++)
 	 {
-	  trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(i+1)),true);
+	  trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)),true);
 	  if(!trainer)
 	   return true;
 
-	  if(trainer->IsNeedToTrain)
+	  if(StructuralNeuronController(trainer).training())
 	  {
 	   is_trained = false;
 	   break;
@@ -744,12 +792,14 @@ bool NSpikeClassifier::ACalculate(void)
 
 	 if(!is_trained)
 	 {
-	  IsNeedToTrain = true;
+	  IsNeedToTrain.SetDataDirect(true);
+	  ClearLateralInhibition();
+	  LateralInhibitionBuilt=false;
 
 	  // Переводим все генераторы в режим генерации
       for(int i = 0; i < NumNeurons; i++)
 	  {
-	   trainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"+sntoa(i+1)),true);
+	   trainer = GetComponentL<UNet>(std::string("NeuronTrainer"+sntoa(i+1)),true);
 	   if(!trainer)
 		return true;
 
@@ -764,6 +814,18 @@ bool NSpikeClassifier::ACalculate(void)
 	  }
 
 	  return true;
+	 }
+
+	 if(UseLateralInhibition && !LateralInhibitionBuilt)
+	 {
+	  if(!BuildLateralInhibition())
+	   return false;
+	  LateralInhibitionBuilt=true;
+	 }
+	 else if(!UseLateralInhibition && LateralInhibitionBuilt)
+	 {
+	  ClearLateralInhibition();
+	  LateralInhibitionBuilt=false;
 	 }
 
 		// Функция для работы с файлами.
@@ -786,7 +848,6 @@ void NSpikeClassifier::UpdateComputationOrder(void)
   SetComponentPosition(trainers[i]->GetName(),position++);
 }
 // --------------------------
-
 
 }
 #endif

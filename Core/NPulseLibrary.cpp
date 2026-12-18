@@ -15,6 +15,7 @@ See file license.txt for more information
 
 #include "NPulseLibrary.h"
 #include "NArticleNeuron.h"
+#include "NPulseSchedule.h"
 #include "NPulseProfile.h"
 #include "NPulseGridChannels.h"
 #include "NPulseChannelV01.h"
@@ -134,6 +135,11 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("PulseLTZone");
  cont->Default();
  UploadClass("NPulseLTZoneIaFGrid",cont);
+
+ cont=new NPulseSchedule;
+ cont->SetName("PulseSchedule");
+ cont->Default();
+ UploadClass("NPulseSchedule",cont);
 
  cont=new NArticleNeuron;
  cont->SetName("ArticleNeuron");
@@ -276,7 +282,6 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
 
 
 
-
  cont=new NPulseLTZoneThreshold;
  cont->SetName("LTZone");
  cont->Default();
@@ -321,6 +326,22 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("CLTZone");
  cont->Default();
  UploadClass("NCSimpleLTZone",cont);
+
+ // Axons base/delay after LTZone; Segment/Chain registered later after NPMembraneBio + PosCGenerator
+ cont=new NAperiodicLink;
+ cont->SetName("AperiodicLink");
+ cont->Default();
+ UploadClass("NAperiodicLink",cont);
+
+ cont=new NAxoneCommon;
+ cont->SetName("AxoneCommon");
+ cont->Default();
+ UploadClass("NAxoneCommon",cont);
+
+ cont=new NAxoneDelay;
+ cont->SetName("AxoneDelay");
+ cont->Default();
+ UploadClass("NAxoneDelay",cont);
 
  cont=new NPulseChannel;
  cont->SetName("PChannel");
@@ -617,6 +638,22 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  cont->SetName("PNeuronPosCGenerator");
  dynamic_cast<NConstGenerator*>(cont)->Amplitude=1;
  UploadClass("NPNeuronPosCGenerator",cont);
+
+ // Regenerative axon segment/chain need NPMembraneBio + PosCGenerator (UploadClass calls Build)
+ cont=new NAxoneSegment;
+ cont->SetName("AxoneSegment");
+ cont->Default();
+ UploadClass("NAxoneSegment",cont);
+
+ cont=new NAxoneChain;
+ cont->SetName("AxoneChain");
+ cont->Default();
+ UploadClass("NAxoneChain",cont);
+
+ cont=new NAxoneChainAndDelay;
+ cont->SetName("AxoneChainAndDelay");
+ cont->Default();
+ UploadClass("NAxoneChainAndDelay",cont);
 
  cont=dynamic_pointer_cast<UContainer>(dynamic_cast<UStorage*>(storage)->TakeObject("NCGenerator"));
  cont->SetName("PNeuronNegCGenerator");
@@ -1228,6 +1265,40 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
  n->LTZone->Threshold=0.0117;
  UploadClass("NSPNeuronGen",n);
 
+
+ // Fast-response grid: DissociationTC x MembraneCapacity (opt-in UseElementDefaults).
+ // Names without '_'. Does not alter NSPNeuronGen (flag stays false).
+ {
+  struct FastCell { const char *name; double dissoc; double cap; };
+  static const FastCell kFast[] = {
+   {"NSPNeuronGenD005C5e10", 0.005, 5e-10},
+   {"NSPNeuronGenD005C25e11", 0.005, 5e-10},
+   {"NSPNeuronGenD002C1e9", 0.002, 1e-9},
+   {"NSPNeuronGenD002C5e10", 0.002, 5e-10},
+   {"NSPNeuronGenD002C25e11", 0.002, 2.5e-10},
+   {"NSPNeuronGenD001C1e9", 0.001, 1e-9},
+   {"NSPNeuronGenD001C5e10", 0.001, 5e-10},
+   {"NSPNeuronGenD001C25e11", 0.001, 2.5e-10},
+  };
+  const int fast_n = int(sizeof(kFast) / sizeof(kFast[0]));
+  for(int fi = 0; fi < fast_n; ++fi)
+  {
+   n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+   n->LTMembraneClassName="";
+   n->MembraneClassName="NPMembraneBio";
+   n->LTZoneClassName="NPulseLTZoneThreshold";
+   n->Build();
+   n->LTZone->Threshold=0.0117;
+   n->UseElementDefaults=true;
+   n->SynapseDissociationTC=kFast[fi].dissoc;
+   n->MembraneCapacity=kFast[fi].cap;
+   n->Build();
+   n->LTZone->Threshold=0.0117;
+   UploadClass(kFast[fi].name, n);
+  }
+ }
+
+
  {
   const char *preinh_mem_names[] = {
    "NPMembraneBioPreinh0_5", "NPMembraneBioPreinh", "NPMembraneBioPreinh2_0",
@@ -1252,6 +1323,146 @@ void NPulseLibrary::CreateClassSamples(UStorage *storage)
    n->LTZone->Threshold=0.0117;
    UploadClass(preinh_neu_names[pi], n);
   }
+ }
+
+ // Preinh k=2.5 + FastResponse pair (DissociationTC=0.002, Capacity=2.5e-10).
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBioPreinh2_5";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.002;
+  n->MembraneCapacity=2.5e-10;
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenPreinh2_5D002C25e11", n);
+ }
+
+ // AsymRm Pack A: Dissoc/Secr=0.001, C=2.5e-11, Exc Rm=1e7 / Inh Rm=1e8,
+ // Exc Rsyn=8.6e7 / Inh Rsyn=8.6e8 (Inh τ ≈ 10× Exc at same C).
+ // Call ApplyElementDefaults directly: second Build() is a no-op while Ready.
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBio";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.001;
+  n->SynapseSecretionTC=0.001;
+  n->MembraneCapacity=2.5e-11;
+  n->ExcMembraneResistance=1e7;
+  n->InhMembraneResistance=1e8;
+  n->ExcSynapseResistance=8.6e7;
+  n->InhSynapseResistance=8.6e8;
+  n->ApplyElementDefaults();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenAsymRmD001C25e12", n);
+ }
+
+ // Preinh k=2.5 + AsymRm Pack A.
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBioPreinh2_5";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.001;
+  n->SynapseSecretionTC=0.001;
+  n->MembraneCapacity=2.5e-11;
+  n->ExcMembraneResistance=1e7;
+  n->InhMembraneResistance=1e8;
+  n->ExcSynapseResistance=8.6e7;
+  n->InhSynapseResistance=8.6e8;
+  n->ApplyElementDefaults();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenPreinh2_5AsymRmD001C25e12", n);
+ }
+
+ // AsymRm Pack B: C=1e-11, ExcRm=1e7, ExcRsyn=5e7, Inh=10×.
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBio";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.001;
+  n->SynapseSecretionTC=0.001;
+  n->MembraneCapacity=1e-11;
+  n->ExcMembraneResistance=1e7;
+  n->InhMembraneResistance=1e8;
+  n->ExcSynapseResistance=5e7;
+  n->InhSynapseResistance=5e8;
+  n->ApplyElementDefaults();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenAsymRmD001C1e11", n);
+ }
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBioPreinh2_5";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.001;
+  n->SynapseSecretionTC=0.001;
+  n->MembraneCapacity=1e-11;
+  n->ExcMembraneResistance=1e7;
+  n->InhMembraneResistance=1e8;
+  n->ExcSynapseResistance=5e7;
+  n->InhSynapseResistance=5e8;
+  n->ApplyElementDefaults();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenPreinh2_5AsymRmD001C1e11", n);
+ }
+
+ // AsymRm Pack C: C=2.5e-11, ExcRm=5e6, ExcRsyn=8.6e7, Inh=10×.
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBio";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.001;
+  n->SynapseSecretionTC=0.001;
+  n->MembraneCapacity=2.5e-11;
+  n->ExcMembraneResistance=5e6;
+  n->InhMembraneResistance=5e7;
+  n->ExcSynapseResistance=8.6e7;
+  n->InhSynapseResistance=8.6e8;
+  n->ApplyElementDefaults();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenAsymRmD001C25e12Rm5e6", n);
+ }
+ {
+  n=dynamic_pointer_cast<NPulseNeuron>(storage->TakeObject("NPNeuron"));
+  n->LTMembraneClassName="";
+  n->MembraneClassName="NPMembraneBioPreinh2_5";
+  n->LTZoneClassName="NPulseLTZoneThreshold";
+  n->Build();
+  n->LTZone->Threshold=0.0117;
+  n->UseElementDefaults=true;
+  n->SynapseDissociationTC=0.001;
+  n->SynapseSecretionTC=0.001;
+  n->MembraneCapacity=2.5e-11;
+  n->ExcMembraneResistance=5e6;
+  n->InhMembraneResistance=5e7;
+  n->ExcSynapseResistance=8.6e7;
+  n->InhSynapseResistance=8.6e8;
+  n->ApplyElementDefaults();
+  n->LTZone->Threshold=0.0117;
+  UploadClass("NSPNeuronGenPreinh2_5AsymRmD001C25e12Rm5e6", n);
  }
 
  // Создаем мелкий нейрон с биологически правдоподобными параметрами
@@ -1488,10 +1699,21 @@ UploadClass("NPredictor",cont);
  cont->Build();
  UploadClass("NNeuronTimeLearner",cont);
 
+ cont=new NNeuronTimeLearnerBranch;
+ cont->SetName("NeuronTimeLearnerBranch");
+ cont->Default();
+ cont->Build();
+ UploadClass("NNeuronTimeLearnerBranch",cont);
+
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();
  UploadClass("NPatternResponseAnalyzer",cont);
+
+ cont=new NClassifierDynamicsRecorder;
+ cont->SetName("ClassifierDynamicsRecorder");
+ cont->Default();
+ UploadClass("NClassifierDynamicsRecorder",cont);
 
 // Создаем предиктор состояния
 cont=new NStatePredictor;
