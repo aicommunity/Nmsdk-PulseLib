@@ -27,6 +27,22 @@ struct Stability {
     }
 };
 
+// Express displacement in the frame of the fourth stem onset. The
+// limiting foil need not be the last row of the training panel.
+inline Packet onsetCorrection(Packet goal, Packet other, bool unresolved) {
+    const int last=other[3]-goal[3];
+    const int second=other[1]-goal[1]-last;
+    const int third=other[2]-goal[2]-last;
+    Packet step{};
+    if(unresolved && second==third && std::abs(second)==1) {
+        step[1]=step[2]=second;
+    } else if(second || third) {
+        int path=std::abs(second)>=std::abs(third)?1:2;
+        step[path]=(path==1?second:third)>0?1:-1;
+    }
+    return step;
+}
+
 inline Stability refineAxon(Packet target,Axon& a) {
     auto p=stabilityPanel(target);
     std::array<Packet,8> rises;
@@ -41,29 +57,12 @@ inline Stability refineAxon(Packet target,Axon& a) {
     };
     Stability r;
     r.initial=r.final=score(a.delays);
-    const auto& worst=rises[r.initial.worst];
-    // Choose the inner path with the largest signed displacement relative
-    // to the final arrival. One directed tick only. Do not shift the origin.
-    int path=0, change=0;
-    for(int j:{1,2}) {
-        int relative=(worst[j]-rises[0][j])-(worst[3]-rises[0][3]);
-        if(std::abs(relative)>std::abs(change)) {path=j;change=relative;}
-    }
-    if(path) {
+    auto step=onsetCorrection(rises[0],rises[r.initial.worst],
+                              r.initial.high-r.initial.low<=2*Reserve);
+    if(step[1] || step[2]) {
         auto q=a.delays;
-        // A common displacement can shift the maximum into another tick.
-        // Shift the two inner delays together only for an unresolved joint
-        // foil and a common direction relative to the fourth stem onset.
-        const int last=worst[3]-rises[0][3];
-        const int second=worst[1]-rises[0][1]-last;
-        const int third=worst[2]-rises[0][2]-last;
-        if(r.initial.worst==7 && r.initial.high-r.initial.low<=2*Reserve &&
-           second==third && std::abs(second)==1) {
-            q[1]+=second;
-            q[2]+=third;
-        } else {
-            q[path]+=change>0?1:-1;
-        }
+        q[1]+=step[1];
+        q[2]+=step[2];
         if(q[0]>q[1] && q[1]>q[2] && q[2]>q[3]) {
             auto s=score(q);
             ++r.proposals;
@@ -117,21 +116,30 @@ inline bool reduceIsolatedOffset(Packet target, Branch& b, Stability& r, Packet 
         for(int i=0;i<10;++i)slope[i][j]=(y[i]-origin[i])/.1;
     }
     Point x{};
-    // Bounded projections of one linearization, not repeated model fits.
-    // The last inequality moves the next sample above the current maximum.
-    for(int pass=0;pass<150;++pass) {
-        for(int i=0;i<10;++i){
-            auto a=slope[i];
-            const double deficit=(i==9?3.e-7:1.5e-7)-origin[i]-dot(a,x);
-            if(deficit>0 && dot(a,a)>1.e-25)
-                for(int j=0;j<3;++j)x[j]+=deficit*a[j]/dot(a,a);
+    auto project=[&](const std::array<double,10>& intercept,int passes,double upper) {
+        for(int pass=0;pass<passes;++pass) {
+            for(int i=0;i<10;++i){
+                auto a=slope[i];
+                const double deficit=(i==9?3.e-7:1.5e-7)-intercept[i]-dot(a,x);
+                if(deficit>0 && dot(a,a)>1.e-25)
+                    for(int j=0;j<3;++j)x[j]+=deficit*a[j]/dot(a,a);
+            }
+            x[0]=std::clamp(x[0],1000*(.98-b.middle),1000*(1.02-b.middle));
+            x[1]=std::clamp(x[1],1000*(.96-b.distal),1000*(1.04-b.distal));
+            x[2]=std::clamp(x[2],std::max(-20.,1000*(b.resistance/86e6-1)),upper);
         }
-        x[0]=std::clamp(x[0],1000*(.98-b.middle),1000*(1.02-b.middle));
-        x[1]=std::clamp(x[1],1000*(.96-b.distal),1000*(1.04-b.distal));
-        x[2]=std::clamp(x[2],std::max(-20.,1000*(b.resistance/86e6-1)),20.);
+        for(int i=0;i<10;++i)
+            if(intercept[i]+dot(slope[i],x)<=0)return false;
+        return true;
+    };
+    // If the original trust region is exhausted, estimate the nonlinear
+    // residual once along the predicted direction. Keep the same slopes.
+    if(!project(origin,150,20.)) {
+        if(x[2]<20. || !project(origin,1200,30.))return false;
+        auto measured=gaps(model(x));
+        for(int i=0;i<10;++i)measured[i]-=dot(slope[i],x);
+        if(!project(measured,1200,30.))return false;
     }
-    for(int i=0;i<10;++i)
-        if(origin[i]+dot(slope[i],x)<=0)return false;
     auto q=model(x);
     auto y=response(q,src,true);
     const int next=peak(y,base.anchor-60,base.anchor+61);
