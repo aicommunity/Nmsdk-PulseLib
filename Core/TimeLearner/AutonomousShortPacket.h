@@ -65,7 +65,8 @@ struct Axon {
     double threshold=0;
 };
 struct Spikes {
-    Packet rise{};
+    Packet rise{}, fall{};
+    double gainMin=1.6,gainMax=2.4;
     double thirdGain=0, previousGain=0;
     double secondLimit=0, nextLimit=.024;
 };
@@ -91,6 +92,11 @@ inline Spikes stem(const Packet& t, const Axon& a, double edge=.024) {
             y+=(-double(previous)-y)/28.8;
             const double den=y-double(!previous);
             if (den!=0) {
+                if ((count<2 || (count==2 && previous)) && x<0) {
+                    const double crossing=-(c+den*a.turnOn)/x;
+                    if(high) result.gainMax=std::min(result.gainMax,crossing);
+                    else result.gainMin=std::max(result.gainMin,crossing);
+                }
                 const double bound=-(c+x*a.gain)/den;
                 if (count<2 && bound>edge) result.nextLimit=std::min(result.nextLimit,bound);
                 if (high && !previous && count==1) result.secondLimit=bound;
@@ -104,6 +110,7 @@ inline Spikes stem(const Packet& t, const Axon& a, double edge=.024) {
             check(count<4,"extra stem pulse");
             result.rise[count++]=k;
         }
+        if(!high && previous)result.fall[count-1]=k;
         older=previous;
         previous=high;
     }
@@ -125,6 +132,58 @@ inline Curve soma(const Packet& starts,const Packet& delays) {
         }
     }
     return v;
+}
+// For a prescribed sequence of stem states, the switching potential is
+// affine in feedback gain and firing threshold. Intersect the permitted
+// half-planes through the third onset. No sweep of parameters or timings.
+struct StemSetting { double gain, threshold; };
+using StemRegion=std::vector<StemSetting>;
+inline void constrainStem(StemRegion& region, double c,double x,double y) {
+    StemRegion kept;
+    auto distance=[&](StemSetting p){return c+x*p.gain+y*p.threshold-1.e-12;};
+    auto a=region.back();
+    double da=distance(a);
+    for(auto b:region) {
+        const double db=distance(b);
+        if((da<0)!=(db<0)) {
+            const double f=da/(da-db);
+            kept.push_back({a.gain+f*(b.gain-a.gain),a.threshold+f*(b.threshold-a.threshold)});
+        }
+        if(db>=0)kept.push_back(b);
+        a=b;
+        da=db;
+    }
+    check(!kept.empty(),"incompatible stem edge constraints");
+    region.swap(kept);
+}
+inline void preservePrefix(StemRegion& region,Packet t,const Spikes& ref,int third) {
+    double state=0,drive=0,feedback=0,c=0,x=0,y=0;
+    bool previous=false,older=false;
+    check(third>ref.fall[1] && third<Samples,"invalid third onset");
+    for(int k=0;k<=third;++k) {
+        bool pulse=false;
+        for(int j:t)pulse|=j<=k && k<j+20;
+        state+=(pulse-state)/(older && !pulse ? 5. : 20.);
+        drive+=(state-drive)/5.;
+        feedback+=(-2.*older-feedback)/5.;
+        c+=((previous ? 0. : drive)-c)/28.8;
+        x+=((previous ? 0. : feedback)-x)/28.8;
+        y+=(-double(previous)-y)/28.8;
+        const bool high=(k>=ref.rise[0] && k<ref.fall[0]) ||
+                        (k>=ref.rise[1] && k<ref.fall[1]) || k==third;
+        const double sign=high?1.:-1.;
+        constrainStem(region,sign*c,sign*x,sign*(y-double(!previous)));
+        older=previous;
+        previous=high;
+    }
+}
+inline StemSetting fitStemEdges(const Panel& p,const std::array<Spikes,7>& lines) {
+    StemRegion region={{1.6,.016},{2.4,.016},{2.4,.024},{1.6,.024}};
+    for(int i:{0,2,4})
+        preservePrefix(region,p[i],lines[i],lines[0].rise[2]+p[i][2]-p[0][2]);
+    StemSetting center{};
+    for(auto q:region){center.gain+=q.gain;center.threshold+=q.threshold;}
+    return {center.gain/region.size(),center.threshold/region.size()};
 }
 inline Axon trainAxon(Packet target,bool recover=false) {
     const auto p=panel(target);
@@ -153,14 +212,23 @@ inline Axon trainAxon(Packet target,bool recover=false) {
             late.rise[2]==tick ? late.thirdGain : late.previousGain});
         const double upper=std::min({2.4,goal.thirdGain,
             early.rise[2]==tick ? early.previousGain : early.thirdGain});
-        check(lower<upper,"no third-rise gain interval");
-        a.gain=(lower+upper)/2;
+        const double low=std::max(lower,goal.gainMin);
+        const double high=std::min(upper,goal.gainMax);
+        if(low<high) {
+            double mid=(lower+upper)/2;
+            a.gain=mid>low && mid<high ? mid : (low+high)/2;
+        } else {
+            auto setting=fitStemEdges(p,lines);
+            a.gain=setting.gain;
+            a.turnOn=setting.threshold;
+        }
         for(int i=0;i<7;++i) {
-            const auto prior=lines[i].rise;
+            const auto prior=lines[i].rise, fall=lines[i].fall;
             lines[i]=stem(p[i],a);
             check(!i || lines[i].rise!=lines[0].rise,"third-rise collision");
             if(i==0 || i==2 || i==4) {
                 check(lines[i].rise[0]==prior[0] && lines[i].rise[1]==prior[1]
+                      && lines[i].fall[0]==fall[0] && lines[i].fall[1]==fall[1]
                       && lines[i].rise[2]==tick+p[i][2]-target[2],"third-rise history changed");
             }
         }
@@ -284,6 +352,15 @@ inline int localMaximum(const Curve& y,int anchor) {
     check(std::abs(k-anchor)<40 && y[k]>std::max(y[k-1],y[k+1]),"unresolved local maximum");
     return k;
 }
+// Interpolate only inside a measured crossing. Never extrapolate again.
+inline int bracketedSite(int site1,int tick1,int site2,int tick2,int anchor) {
+    check((tick1-anchor)*(tick2-anchor)<0 && (site2-site1)*(tick2-tick1)>0,
+          "unbracketed middle maximum");
+    const int low=std::min(site1,site2)+1,high=std::max(site1,site2)-1;
+    check(low<=high,"no intermediate site");
+    int step=int(std::round(double(anchor-tick1)*(site2-site1)/(tick2-tick1)));
+    return std::clamp(site1+step,low,high);
+}
 inline Design initial(Packet t,const Curve& src,bool recover=false) {
     Branch b;
     b.site=1;
@@ -309,10 +386,16 @@ inline Design initial(Packet t,const Curve& src,bool recover=false) {
             const int second=localMaximum(next,anchor);
             const int slope=(second-first)*direction;
             check(slope>0,"invalid peak displacement");
+            const int from=b.site;
             b.site+=int(std::round(double(anchor-second)/slope));
             check(b.site>1 && b.site<512,"invalid projected site");
             next=response(b,src,true);
             k=localMaximum(next,anchor);
+            if(std::abs(k-anchor)>2 && (k-anchor)*(second-anchor)<0) {
+                b.site=bracketedSite(from,second,b.site,k,anchor);
+                next=response(b,src,true);
+                k=localMaximum(next,anchor);
+            }
             corrected=true;
         }
         single.swap(next);
@@ -401,6 +484,20 @@ inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitu
         Branch b=base;
         b.middle+=x[0]*.01;
         b.distal+=x[1]*.02;
+        if(gap>60) {
+            // Express excess group delay as whole sections, leaving only
+            // the fractional part in the membrane time constants.
+            const int m=base.site-1, n=base.length-base.site;
+            const double dm=x[0]*.01*m/.8, dn=x[1]*.02*n/.8;
+            const int jm=int(std::round(dm)), jn=int(std::round(dn));
+            b.site+=jm;
+            b.length+=jm+jn;
+            check(b.site>1 && b.length>b.site && b.length<=512,"invalid paired step");
+            b.middle=1+.8*(dm-jm)/(m+jm);
+            b.distal=1+.8*(dn-jn)/(n+jn);
+            check(std::abs(b.middle-1)<=.02 && std::abs(b.distal-1)<=.04,
+                  "paired section scales");
+        }
         b.resistance=int(std::round(86e6/(1+.08*std::max(0.,x[2]))));
         b.sharedResistance=int(std::round(86e6/(1+.08*std::max(0.,-x[2]))));
         return b;
@@ -452,7 +549,7 @@ inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitu
                     for(int j=0;j<3;++j)delta[j]+=deficit*a[j]/norm;
             }
             for(int j=0;j<3;++j){
-                double limit=j==2?6.:1.999;
+                double limit=j==2?6.:(gap>60?8.:1.999);
                 delta[j]=std::clamp(delta[j],-limit-x[j],limit-x[j]);
             }
         }
@@ -595,6 +692,13 @@ inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,boo
         check(dot(delta,delta)>1.e-16,"incompatible region constraints");
         for(int j=0;j<3;++j) x[j]+=delta[j];
     }
+    // A long branch with a double middle contact can alternate between
+    // an early competing peak and the early third neighbour at the distal
+    // scale bound. Only after exhaustion of the original fit, allow the
+    // pair to move together, with rounding compensated in both groups.
+    if(base.corrected && base.start.contacts==2 && !base.start.extension &&
+       !moved && t[2]-t[1]>60)
+        return balanceInnerContacts(t,base.anchor,base.thirdTick,base.reference);
     throw std::invalid_argument("branch projection budget");
 }
 
