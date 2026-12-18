@@ -2,6 +2,11 @@
 #include "LabModel.h"
 #include "../../../Core/NeuronLabAnalysis.h"
 namespace NMSDK::lab {
+// Shared behaviour does not make parameter profiles interchangeable.
+inline bool isArticleProfile(const QString& type){
+    return type=="NArticleNeuron" || type=="NArticleNeuronN01"
+        || type=="NArticleNeuron2015" || type=="NArticleNeuron2022Table";
+}
 struct Trace {
     QJsonObject meta;
     QStringList names;
@@ -47,7 +52,7 @@ struct Trace {
     bool counter(int c)const{return names.value(c).endsWith(".EventCount");}
     bool spikes(int c) const{
         auto key=names.value(c);
-        bool article=meta.value("components").toObject().value(key.section('.',0,-2)).toString()=="NArticleNeuron";
+        bool article=isArticleProfile(meta.value("components").toObject().value(key.section('.',0,-2)).toString());
         return meta.value("units").toObject().value(key)=="pulse"||key.endsWith(".Signal")||(article&&key.endsWith(".Output[1]"))||key.endsWith("LTZone.Output")||key.endsWith(".EventCount");
     }
     QString unit(int c) const{

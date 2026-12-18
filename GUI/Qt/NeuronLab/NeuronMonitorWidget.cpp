@@ -70,7 +70,7 @@ void NeuronMonitorWidget::drawCells(QPainter& p){
     const auto cell=this==w.diagram->sections?w.diagram->level:w.selection.section('.',0,0);
     const int fh=fontMetrics().height();
     const auto model=node(w.model.model,cell);
-    const bool article=model.attribute("Class")=="NArticleNeuron" && w.model.get(cell+".Mode")!="2";
+    const bool article=isArticleProfile(model.attribute("Class")) && w.model.get(cell+".Mode")!="2";
     const int nd=article?w.model.get(cell+".Nd").toInt():0;
     const int count=article?nd+w.model.get(cell+".Ns").toInt():0;
     int top=fh+12;

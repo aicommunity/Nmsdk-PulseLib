@@ -1,16 +1,35 @@
 #include "NeuronLabWorkspace.h"
-#include "../../../Core/Article2022.h"
+#include "../../../Core/NNeuronOde.h"
+#include "../../../../../Rdk/Deploy/Include/rdk_cpp_init.h"
+
 namespace NMSDK::lab {
 namespace {
-// Optional reference parameters are initialized from the actual core defaults.
+// Read defaults from each registered prototype. The XML may only contain
+// overrides, and different registrations of the same type have distinct defaults.
 void expandArticle(Project& p){
-    const Article2022::Parameters defaults;
-    for(auto path:paths(p.model)){
-        if(node(p.model,path).attribute("Class")!="NArticleNeuron")continue;
+    for(const auto& path:paths(p.model)){
+        const auto key=node(p.model,path).attribute("Class");
+        if(!isArticleProfile(key))continue;
+        Article2022::Parameters defaults;
+        if(key!="NArticleNeuron"){
+            auto storage=RDK::GetStorage();
+            if(!storage || !storage->CheckClass(key.toStdString()))continue;
+            auto instance=storage->TakeObject<NNeuronOde>(key.toStdString());
+            if(!instance)continue;
+            defaults=instance->parameters();
+        }
         auto fill=[&](QString key,double v,QString type){
             auto id=path+"."+key;
             if(p.get(id).isEmpty())p.set(id,num(v,17),type);
         };
+        fill("Ns",defaults.Ns,"int");
+        fill("Nd",defaults.Nd,"int");
+        fill("Nsyn",defaults.Nsyn,"int");
+        fill("Mode",defaults.Mode,"int");
+        fill("Gain",defaults.Gain,"double");
+        fill("ModelVariant",defaults.ModelVariant,"int");
+        fill("PositiveRestPotential",defaults.PositiveRestPotential,"double");
+        fill("NegativeRestPotential",defaults.NegativeRestPotential,"double");
         fill("IntegrationMethod",defaults.IntegrationMethod,"int");
         fill("Substeps",defaults.Substeps,"int");
         fill("DendriteFeedbackDepth",defaults.DendriteFeedbackDepth,"int");
@@ -63,6 +82,11 @@ QString description(QString name){
         {"Ns",trLab("Участки сомы","Soma sections")},{"Nd",trLab("Сегменты дендрита","Dendrite sections")},
         {"Nsyn",trLab("Число синапсов","Synapse count")},{"Gain",trLab("Усиление","Gain")},
         {"Mode",trLab("Режим модели","Cell mode")},{"dx",trLab("Шаг сетки","Grid spacing")},
+        {"ModelVariant",trLab("Вариант модели","Model variant")},
+        {"PositiveRestPotential",trLab("Потенциал покоя (+)","Rest potential (+)")},
+        {"NegativeRestPotential",trLab("Потенциал покоя (−)","Rest potential (−)")},
+        {"GeneratorTimeConstant",trLab("τ генератора","Generator time constant")},
+        {"ThresholdOff",trLab("Порог выключения","Off threshold")},
         {"D",trLab("Диаметр","Diameter")},{"ModelMaxLength",trLab("Длина кабеля","Cable length")},
         {"Frequency",trLab("Частота импульсов","Input frequency")},{"Delay",trLab("Задержка","Delay")},
         {"PulseLength",trLab("Длительность","Pulse width")},{"Capacity",trLab("Ёмкость","Capacitance")},
@@ -93,7 +117,7 @@ QStringList editable(const Project& p,QString path,bool full){
 }
 void synchronize(Project& p,QString path,QString key,QString v){
     QString top=path.section('.',0,0);
-    bool native=top.startsWith("N") && typeOf(p,top.mid(1))=="NArticleNeuron";
+    bool native=top.startsWith("N") && isArticleProfile(typeOf(p,top.mid(1)));
     QString target=native?top.mid(1):"N"+top;
     static const QMap<QString,QString> aliases={{"MembraneCapacity","Capacity"},{"MembraneResistance","Resistance"},
         {"SynapseResistance","Resistance"},{"FeedbackCoefficient","FeedbackGain"},{"SecretionTC","SecretionTC"},{"DissociationTC","DissociationTC"}};
@@ -189,7 +213,7 @@ void NeuronLabWorkspace::properties(){
     auto& e=editor;QSignalBlocker lock(e.props);e.props->setRowCount(0);auto path=e.nodes->currentText();
     e.hint->setText(typeOf(model,path));
     for(auto key:editable(model,path,e.more->isChecked()||!e.find->text().isEmpty())){
-        if(typeOf(model,path)=="NArticleNeuron"&&!e.more->isChecked()&&e.find->text().isEmpty()){
+        if(isArticleProfile(typeOf(model,path))&&!e.more->isChecked()&&e.find->text().isEmpty()){
             bool iaf=model.get(path+".Mode")=="2";
             if(iaf&&!key.startsWith("IaF")&&key!="Mode"&&key!="IntegrationMethod"&&key!="Gain")continue;
             if(!iaf&&key.startsWith("IaF"))continue;
@@ -223,8 +247,8 @@ void NeuronLabWorkspace::rebuild(QString path){
         }
     }
     series.x->setCurrentText(oldx);series.y->setCurrentText(oldy);
-    if(path.isEmpty())for(auto key:list)if(typeOf(model,key)=="NArticleNeuron"&&model.get(key+".Mode")!="2"){path=key;break;}
-    if(path.isEmpty())for(auto key:list)if(typeOf(model,key)=="NArticleNeuron"||key.endsWith("Soma1")){path=key;break;}
+    if(path.isEmpty())for(auto key:list)if(isArticleProfile(typeOf(model,key))&&model.get(key+".Mode")!="2"){path=key;break;}
+    if(path.isEmpty())for(auto key:list)if(isArticleProfile(typeOf(model,key))||key.endsWith("Soma1")){path=key;break;}
     editor.nodes->setCurrentText(path);selection=editor.nodes->currentText();editor.dest->setCurrentText(path);
     stim.source->setCurrentText(generator);properties();readStimulus();scheme->update();
     if(model.hz>0)rate->setValue(model.hz);
@@ -297,9 +321,9 @@ void NeuronLabWorkspace::transform(){
                 return;
             }
             QString port="Output",input="Input";
-            if(typeOf(p,a)=="NArticleNeuron")port="Signal";
+            if(isArticleProfile(typeOf(p,a)))port="Signal";
             else if(!node(doc,a+".LTZone").isNull())a+=".LTZone";
-            if(typeOf(p,b)=="NArticleNeuron"){if(op==8)input="ReturnInput";}
+            if(isArticleProfile(typeOf(p,b))){if(op==8)input="ReturnInput";}
             else {
                 if(!b.contains('.'))b+=".Soma1";
                 if(!typeOf(p,b).contains("Synapse"))b+=op==8?".InhSynapse1":".ExcSynapse1";
