@@ -41,7 +41,13 @@ inline QJsonObject train(const QString& method, Packet t, std::vector<Projection
     }
     check(method=="branch","expected branch or stem");
     auto fit=NMSDK::NNeuronTimeLearnerBranch::TrainShortPacket(t,history,robust);
-    if(robust)result["stability"]=stabilityRecord(refineBranch(t,fit));
+    if(robust) {
+        PrefixFit cue;
+        result["stability"]=stabilityRecord(refineBranch(t,fit,&cue));
+        result["prefix"]=QJsonObject{{"ticks",QJsonArray{PrefixFit::first,PrefixFit::second}},
+            {"v1",cue.v1},{"v2",cue.v2},{"radius",cue.radius},
+            {"omitted_peak",cue.omitted},{"omitted_tick",cue.omittedTick}};
+    }
     QJsonObject request{{"ticks",ticks},{"site",fit.site},{"length",fit.length},
                         {"resistance",fit.resistance},{"middle_scale",fit.middle},
                         {"distal_scale",fit.distal},{"threshold",fit.threshold}};

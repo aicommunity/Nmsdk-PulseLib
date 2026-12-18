@@ -185,9 +185,51 @@ inline StemRegion stemRegion(const Panel& p,const std::array<Spikes,7>& lines) {
     }
     return region;
 }
+// Largest simultaneous fractional changes about a candidate setting:
+// |dg|<=r*g and |dh|<=r*h. Each oriented supporting line of the convex
+// prefix polygon must also contain the worst corner of this rectangle.
+inline double stemSlack(const StemRegion& region,StemSetting p) {
+    double r=1.;
+    auto a=region.back();
+    for(auto b:region) {
+        const double x=a.threshold-b.threshold, y=b.gain-a.gain;
+        const double weight=std::abs(x)*p.gain+std::abs(y)*p.threshold;
+        if(weight>0)r=std::min(r,(x*(p.gain-a.gain)+y*(p.threshold-a.threshold))/weight);
+        a=b;
+    }
+    return r;
+}
+inline StemSetting robustStemCenter(const StemRegion& region,StemSetting fallback) {
+    auto best=fallback;
+    if(region.size()<3 || stemSlack(region,best)<=0)return best;
+    double lo=stemSlack(region,best),hi=1.;
+    for(int pass=0;pass<40;++pass) {
+        const double r=(lo+hi)/2;
+        auto inner=region;
+        auto a=region.back();
+        for(auto b:region) {
+            double x=a.threshold-b.threshold,y=b.gain-a.gain;
+            const double scale=std::abs(x)+std::abs(y)*.01;
+            if(scale>0) {
+                x/=scale;y/=scale;
+                constrainStem(inner,-x*a.gain-y*a.threshold,x-r*std::abs(x),y-r*std::abs(y));
+                if(inner.empty())break;
+            }
+            a=b;
+        }
+        if(inner.empty()){hi=r;continue;}
+        lo=r;
+        StemSetting q{};
+        for(auto p:inner){q.gain+=p.gain;q.threshold+=p.threshold;}
+        q.gain/=inner.size();q.threshold/=inner.size();
+        if(stemSlack(region,q)>stemSlack(region,best))best=q;
+    }
+    return best;
+}
 inline StemSetting fitStemEdges(const Panel& p,std::array<Spikes,7>& lines,int direction=0) {
     auto region=stemRegion(p,lines);
-    if(region.empty() && direction) {
+    const bool changedFall=region.empty() && direction;
+    if(changedFall) {
         // More feedback is needed to delay a late neighbour, less to
         // advance an early one. Move only the second falling edge by
         // one tick. Rebuild the recovery history for all three packets.
@@ -203,7 +245,26 @@ inline StemSetting fitStemEdges(const Panel& p,std::array<Spikes,7>& lines,int d
     check(!region.empty(),"incompatible stem edge constraints");
     StemSetting center{};
     for(auto q:region){center.gain+=q.gain;center.threshold+=q.threshold;}
-    return {center.gain/region.size(),center.threshold/region.size()};
+    auto centroid=StemSetting{center.gain/region.size(),center.threshold/region.size()};
+    if(!changedFall)return centroid;
+    // The slack applies to the constrained prefix only. Preserve every
+    // trained onset (including the fourth) before adopting a new point.
+    const auto candidate=robustStemCenter(region,centroid);
+    if(stemSlack(region,candidate)<=stemSlack(region,centroid))return centroid;
+    Axon before,after;
+    before.gain=centroid.gain;before.turnOn=centroid.threshold;
+    after.gain=candidate.gain;after.turnOn=candidate.threshold;
+    auto joint=p[0];++joint[1];++joint[2];
+    try {
+        for(int i=0;i<8;++i) {
+            const auto t=i<7?p[i]:joint;
+            const auto q=stem(t,after);
+            if(q.rise!=stem(t,before).rise)return centroid;
+            if((i==0 || i==2 || i==4) &&
+               (q.fall[0]!=lines[i].fall[0] || q.fall[1]!=lines[i].fall[1]))return centroid;
+        }
+    } catch(const std::invalid_argument&) { return centroid; }
+    return candidate;
 }
 inline Axon trainAxon(Packet target,bool recover=false) {
     const auto p=panel(target);
@@ -323,13 +384,17 @@ inline Curve transmitter(Packet t,int size) {
     }
     return z;
 }
-inline Curve response(const Branch& b, const Curve& signal, bool solo=false, bool distalOnly=false) {
+inline Curve response(const Branch& b, const Curve& signal, bool solo=false, bool distalOnly=false,
+                      bool disableMiddle=false, bool disableTip=false) {
     Curve v(signal.size());
     const int end=solo ? b.site : (b.extension ? b.extension : b.length);
     for(int j=end;j>=0;--j) {
         double scale=j>=2 && j<=b.site ? b.middle : j>b.site && j<=b.length ? b.distal : 1;
         double gain=j==b.site ? b.contacts*1.e7/b.resistance :
             j==end ? 1.e7/b.sharedResistance : !solo && (j==1 || j==b.length) ? 1.e7/86.e6 : 0.;
+        // Removing a contact eliminates both drive and shunt. Keep the
+        // physical cable and the proximal synapse for the ablation test.
+        if((disableMiddle && j==b.site) || (disableTip && j==end))gain=0.;
         double x=0;
         for(size_t k=0;k<v.size();++k) {
             double z=gain*signal[k], h=1+z;
