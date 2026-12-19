@@ -20,8 +20,10 @@ See file license.txt for more information
 #define NOMINMAX
 #endif
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include "NNeuronLearner.h"
+#include "AmplitudeNormalization.h"
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseLTZoneCommon.h"
 #include "../../Rdk/Deploy/Include/rdk_cpp_init.h"
@@ -30,6 +32,28 @@ See file license.txt for more information
 namespace NMSDK {
 
 namespace {
+
+// Research lifecycle factor: initialize newly built descendants only.
+// No reset, stimulus, parameter, or stopping-criterion change is made here.
+bool InitNewTrainingComponents(UContainer* node)
+{
+ if(!node)
+  return false;
+ if(node->GetActivity() && !node->IsInit())
+ {
+  node->Init();
+  if(!node->IsInit())
+   return false;
+ }
+ for(int i = 0; i < node->GetNumComponents(); ++i)
+ {
+  auto child = node->GetComponentByIndex(i);
+  if(child && !InitNewTrainingComponents(child.Get()))
+   return false;
+ }
+ return true;
+}
+
 std::string MakeLearnerSourceName(const int index1)
 {
  return std::string("Source") + sntoa(index1);
@@ -50,7 +74,7 @@ std::string MakeLearnerExcSynapsePath(const int dendrite_index1, const int segme
  return MakeLearnerDendriteName(dendrite_index1, segment_index1) + std::string(".ExcSynapse") + sntoa(synapse_index1);
 }
 
-double GetSafeIterationLength(const double spikes_frequency, const int time_step)
+double GetSafeIterationLength(const double spikes_frequency, const int time_step, bool historicalWindow)
 {
  const double kMinIterationLength = 1.0e-6;
  if(spikes_frequency <= 0.0 || time_step <= 0)
@@ -60,6 +84,14 @@ double GetSafeIterationLength(const double spikes_frequency, const int time_step
  if(raw_length < kMinIterationLength)
   return kMinIterationLength;
 
+ // Compare elapsed time halfway between the last two grid points.
+ // The left endpoint counts as the first sample. This avoids an extra
+ // sample from cancellation at large absolute model times.
+ if(historicalWindow)
+ {
+  const double ticks = std::floor(time_step / spikes_frequency);
+  if(ticks>=2) return (ticks-1.5)/time_step;
+ }
  return raw_length;
 }
 }
@@ -70,6 +102,7 @@ double GetSafeIterationLength(const double spikes_frequency, const int time_step
 // --------------------------
 
 NNeuronLearner::NNeuronLearner(void):
+ HistoricalCompatibility("HistoricalCompatibility",this,&NNeuronLearner::SetHistoricalCompatibility),
  StructureBuildMode("StructureBuildMode",this,&NNeuronLearner::SetStructureBuildMode),
  PulseGeneratorClassName("PulseGeneratorClassName",this,&NNeuronLearner::SetPulseGeneratorClassName),
  NeuronClassName("NeuronClassName",this,&NNeuronLearner::SetNeuronClassName),
@@ -95,7 +128,14 @@ NNeuronLearner::NNeuronLearner(void):
  NumSynapse("NumSynapse", this, &NNeuronLearner::SetNumSynapse),
  ExperimentNum("ExperimentNum", this, &NNeuronLearner::SetExperimentNum),
  ExperimentMode("ExperimentMode", this, &NNeuronLearner::SetExperimentMode),
- EnableDebug("EnableDebug", this, &NNeuronLearner::SetEnableDebug)
+ UseAutoPreset("UseAutoPreset",this,&NNeuronLearner::SetUseAutoPreset),
+ EnableDebug("EnableDebug", this, &NNeuronLearner::SetEnableDebug),
+ AutoPresetResistance("AutoPresetResistance",this),
+ AutoPresetCapacity("AutoPresetCapacity",this),
+ AutoPresetContacts("AutoPresetContacts",this),
+ AutoPresetBaseR("AutoPresetBaseR",this),
+ AutoPresetBaseC("AutoPresetBaseC",this),
+ AutoPresetInputs("AutoPresetInputs",this)
 {
  OldNumInputDendrite = 0;
  Generators.clear();
@@ -118,6 +158,22 @@ NNeuronLearner::~NNeuronLearner(void)
 // --------------------------
 // Методы упраления параметрами
 // --------------------------
+
+/// Выбор условий воспроизведения для данного Learner.
+bool NNeuronLearner::SetHistoricalCompatibility(const int& value)
+{
+ if(value<Current || value>Iris2022) return false;
+ Ready = false;
+ return true;
+}
+
+double NNeuronLearner::EffectiveDelay(double seconds) const
+{
+ // Round only the effective delay. Switching back retains the original
+ // full-precision pattern and never accumulates a correction on reload.
+ return (HistoricalCompatibility.GetData()==Iris2022
+        ? std::round(seconds*10000.)/10000. : seconds);
+}
 
 /// Установка режима сборки структуры нейрона
 bool NNeuronLearner::SetStructureBuildMode(const int &value)
@@ -244,7 +300,7 @@ bool NNeuronLearner::SetDelay(const double &value)
 {
  for(int i = 0; i < int(Generators.size()); i++)
  {
-  Generators[i]->Delay = value + InputPattern[i];
+  Generators[i]->Delay = value + EffectiveDelay(InputPattern[i]);
   Generators[i]->Reset();
  }
  return true;
@@ -336,7 +392,7 @@ bool NNeuronLearner::SetMaxDendriteLength(const int &value)
     // Добаляем связь между текущим генератором и синапсом
     bool res = CreateLink(MakeLearnerSourceName(i + 1), "Output", synapse->GetLongName(this), "Input");
 
-    if(!res || k == 0)
+    if(!res || k == 0 || IsPresetContact(i,k))
      continue;
 
     synapse->Resistance = SynapseResistanceStep;
@@ -353,7 +409,7 @@ bool NNeuronLearner::SetInputPattern(const MDMatrix<double> &value)
 {
  for(int i = 0; i < int(Generators.size()); i++)
  {
-  Generators[i]->Delay = Delay + value[i];
+  Generators[i]->Delay = Delay.GetData() + EffectiveDelay(value[i]);
   Generators[i]->Reset();
  }
 
@@ -400,7 +456,8 @@ bool NNeuronLearner::SetSynapseResistanceStep(const double &value)
 
  // Меняем сопротивления у существующих нарощенных синапсов
  // Предполгается, что такие синапсы есть только на входных сегментах дендритов
- if (NumSynapse.empty() || !Neuron)
+ if (!Neuron || int(NumSynapse.size())<NumInputDendrite ||
+     int(DendriteLength.size())<NumInputDendrite)
   return true;
 
  for(int numdend = 1; numdend <= NumInputDendrite; numdend++)
@@ -412,7 +469,8 @@ bool NNeuronLearner::SetSynapseResistanceStep(const double &value)
    if(!synapse)
     continue;
 
-   synapse->Resistance = value;
+   if(!IsPresetContact(numdend-1,numsyn-1))
+    synapse->Resistance = value;
   }
  }
  return true;
@@ -425,6 +483,7 @@ bool NNeuronLearner::SetExperimentMode(const bool &value)
  {
   Fin.close();
   Fout.close();
+  primaryPending_ = false;
   CanChangeDendLength = true;
  }
  else
@@ -504,7 +563,8 @@ bool NNeuronLearner::SetExperimentNum(const int &value)
   IsNeedToTrain.SetDataDirect(false);
   SetIsNeedToTrain(false);
  }
- if (value == 2)
+ primaryPending_ = value==4 || value==5;
+ if (value == 2 || primaryPending_)
  {
   IsNeedToTrain.SetDataDirect(true);
   SetIsNeedToTrain(true);
@@ -512,8 +572,14 @@ bool NNeuronLearner::SetExperimentNum(const int &value)
  return true;
 }
 
-/// Установка флага включения DEBUG-логирования.
-/// Само значение уже сохранено в свойстве, дополнительных действий не требуется.
+/// Установка признака необходимости предварительного расчёта начальных параметров структуры нейрона.
+/// Само значение уже сохранено в свойстве; требуется пересборка структуры при следующем Build
+bool NNeuronLearner::SetUseAutoPreset(const bool & /*value*/)
+{
+ Ready = false;
+ return true;
+}
+
 bool NNeuronLearner::SetEnableDebug(const bool & /*value*/)
 {
  return true;
@@ -570,6 +636,304 @@ bool NNeuronLearner::ADelComponent(UEPtr<UContainer> comp)
 // Скрытые методы управления счетом
 // --------------------------
 
+bool NNeuronLearner::IsPresetContact(int dendrite, int index)
+{
+ return UseAutoPreset.GetData() && dendrite>=0 && static_cast<size_t>(dendrite)<AutoPresetContacts.size()
+     && index<AutoPresetContacts.GetData()[dendrite];
+}
+
+// Discard only a previously installed seed. Never erase a classical saved project.
+void NNeuronLearner::ClearAutoPreset()
+{
+ if(!AutoPresetContacts.empty())
+ {
+  const int n=NumInputDendrite.GetData();
+  DendriteLength.SetDataDirect(std::vector<int>(n,1));
+  NumSynapse.SetDataDirect(std::vector<int>(n,1));
+  InitialSomaPotential.SetDataDirect(std::vector<double>(n,0.0));
+  CountIteration=0;
+  if(Neuron && AutoPresetBaseR.GetData()>0 && AutoPresetBaseC.GetData()>0)
+   for(int i=1;i<=n;++i)
+   {
+    auto part=Neuron->GetComponentL<NPulseMembrane>(MakeLearnerDendriteName(i,1),true);
+    if(!part) continue;
+    auto c=part->GetComponentL<NPulseChannel>("ExcChannel",true);
+    if(c) {c->Resistance=AutoPresetBaseR.GetData(); c->Capacity=AutoPresetBaseC.GetData();}
+   }
+ }
+ AutoPresetResistance.SetDataDirect({});
+ AutoPresetCapacity.SetDataDirect({});
+ AutoPresetContacts.SetDataDirect({});
+ AutoPresetInputs.SetDataDirect({});
+ AutoPresetBaseR.SetDataDirect(0.0);
+ AutoPresetBaseC.SetDataDirect(0.0);
+}
+
+/// Предварительный (однократный) расчёт начальных параметров структуры нейрона
+/// модулями Auto_Preset и Normalization. Вызывается из BuildStructure() при поднятом
+/// UseAutoPreset до установки длин дендритов на нейроне.
+/// Auto_Preset по паттерну TTFS и длительности импульса рассчитывает длины дендритов
+/// (число сегментов) и постоянные времени, Normalization - число возбуждающих синапсов
+/// и параметры мембраны (R_m, C_m), при которых пиковые амплитуды на сомах совпадают
+/// с эталоном односегментного дендрита. При ошибке расчёта сохраняется исходное
+/// состояние: все дендриты из одного сегмента с одним возбуждающим синапсом.
+bool NNeuronLearner::ComputeInitialStructureByAutoPreset(void)
+{
+ // Флаг не поднят - предварительный расчёт не производится
+ if(!UseAutoPreset.GetData())
+ {
+  ClearAutoPreset();
+  return true;
+ }
+
+ const int n = NumInputDendrite.GetData();
+ if(n <= 0 || !Neuron || Generators.empty())
+  return true;
+
+ // Build may run several times during project loading. A persisted seed owns
+ // its original synapses and RC, while current lengths/counts belong to learning.
+ const size_t size=static_cast<size_t>(n);
+ std::vector<double> inputs;
+ if(InputPattern.GetRows()==n && InputPattern.GetCols()==1)
+ {
+  for(int i=0;i<n;++i)
+   inputs.push_back(InputPattern[i]);
+  inputs.push_back(Generators[0]->PulseLength.GetData());
+  inputs.push_back(Generators[0]->Amplitude.GetData());
+  inputs.push_back(MaxDendriteLength.GetData());
+ }
+ bool reuse=!inputs.empty() && inputs==AutoPresetInputs.GetData() && Neuron->StructureBuildMode==2
+     && DendriteLength.size()==size && AutoPresetContacts.size()==size && AutoPresetResistance.size()==size
+     && AutoPresetCapacity.size()==size && NumSynapse.size()==size && InitialSomaPotential.size()==size
+     && AutoPresetBaseR.GetData()>0 && AutoPresetBaseC.GetData()>0;
+ for(int i=0;reuse && i<n;++i)
+ {
+  const double r=AutoPresetResistance[i], c=AutoPresetCapacity[i];
+  reuse=std::isfinite(r) && std::isfinite(c) && ((r==0 && c==0) || (r>0 && c>0))
+        && DendriteLength[i]>=1 && DendriteLength[i]<=MaxDendriteLength.GetData()
+        && AutoPresetContacts[i]>=1 && AutoPresetContacts[i]<=NumSynapse[i];
+ }
+ if(reuse) return true;
+ ClearAutoPreset();
+ DendriteLength.SetDataDirect(std::vector<int>(n,1));
+ NumSynapse.SetDataDirect(std::vector<int>(n,1));
+ InitialSomaPotential.SetDataDirect(std::vector<double>(n,0.0));
+ if(InputPattern.GetRows()!=n || InputPattern.GetCols()!=1 || Neuron->StructureBuildMode!=2)
+ {
+  LogMessageEx(RDK_EX_WARNING,__FUNCTION__,"UseAutoPreset: need one delay per input and variable dendrite lengths");
+  return true;
+ }
+
+ // Длительность импульса и амплитуда входа берутся из первого генератора
+ const double tau = Generators[0]->PulseLength.GetData();
+ const double E = Generators[0]->Amplitude.GetData();
+ if(tau <= 0.0 || E <= 0.0)
+ {
+  LogMessageEx(RDK_EX_WARNING, __FUNCTION__,
+   "UseAutoPreset: длительность или амплитуда импульса первого генератора не заданы, старт в исходном состоянии");
+  return true;
+ }
+
+ // Входной паттерн (TTFS-задержки), по одному значению на дендрит
+ std::vector<double> pattern(n, 0.0);
+ const int rows = InputPattern.GetRows();
+ for(int i = 0; i < n; i++)
+ {
+  if(i < rows)
+   pattern[i] = InputPattern[i];
+ }
+
+ // Базовые параметры исходного состояния (дендрит из одного сегмента):
+ // сопротивление и ёмкость мембраны, проводимость одного возбуждающего синапса.
+ // Считываются из первого участка дендрита после временной сборки структуры с единичными длинами.
+ double base_R(0.0), base_C(0.0), base_gw(0.0);
+ {
+  std::vector<int> unit(n, 1);
+  Neuron->NumDendriteMembranePartsVec = unit;
+  Neuron->Reset();
+
+  UEPtr<NPulseMembrane> seg = Neuron->GetComponentL<NPulseMembrane>(MakeLearnerDendriteName(1, 1), true);
+  if(seg)
+  {
+   UEPtr<NPulseChannel> channel = seg->GetComponentL<NPulseChannel>("ExcChannel", true);
+   if(channel)
+   {
+    base_R = channel->Resistance.GetData();
+    base_C = channel->Capacity.GetData();
+   }
+
+   UEPtr<NPulseSynapseCommon> synapse = seg->GetComponentL<NPulseSynapseCommon>("ExcSynapse1", true);
+   if(synapse)
+   {
+    const double r_syn = synapse->Resistance.GetData();
+    if(r_syn > 0.0)
+     base_gw = synapse->Weight.GetData() / r_syn;
+   }
+  }
+ }
+
+ if(base_R <= 0.0 || base_C <= 0.0 || base_gw <= 0.0)
+ {
+  LogMessageEx(RDK_EX_WARNING, __FUNCTION__,
+   "UseAutoPreset: не удалось прочитать базовые параметры мембраны или синапса, старт в исходном состоянии");
+  return true;
+ }
+
+ try
+ {
+  // Auto_Preset: длины дендритов и постоянные времени
+  PushParam pp;
+  pp.tau = tau;
+  pp.pattern = pattern;
+  pp.R = base_R;
+  pp.C = base_C;
+  Auto_Preset preset;
+  preset.setFirstState(pp);
+  GetRecParam rec = preset.getResult();
+
+  // Normalization: число синапсов и параметры мембраны для каждого дендрита.
+  // Эталон - амплитуда односегментного дендрита (InitialSomaPotential исходного состояния)
+  NormParams np;
+  np.tau = tau;
+  np.E = E;
+  np.base.g = base_gw;
+  np.base.w = 1.0;
+  np.base.n = 1;
+  np.base.C_m = base_C;
+  np.ref = RefMode::OneSegment;
+  np.exactRC = true;
+  // Normalize only physically realizable lengths. Keep the requested peak
+  // with the same inverse formula after clipping, or use a unit fallback.
+  const int limit=std::max(1,MaxDendriteLength.GetData());
+  const double latest=*std::max_element(pattern.begin(),pattern.end());
+  for(int i=0;i<n;++i)
+   if(rec.recomDendriteLength[i]>limit)
+   {
+    rec.recomDendriteLength[i]=limit;
+    rec.recom_T[i]=limit==1 ? 0.0 : -tau/((limit-1)*std::log1p(-tau/(latest-pattern[i])));
+    LogMessageEx(RDK_EX_WARNING,__FUNCTION__,"UseAutoPreset: clipped dendrite "+sntoa(i+1));
+   }
+  NormOutput norm = normalize(np, rec);
+
+  // Применяем результаты: длины дендритов (с ограничением MaxDendriteLength),
+  // число синапсов, эталонные амплитуды и целевые параметры мембраны
+
+  std::vector<int> lengths(n, 1);
+  std::vector<int> synapses(n, 1);
+  std::vector<double> ref_amp(n, 0.0);
+  std::vector<double> target_r(n, 0.0);
+  std::vector<double> target_c(n, 0.0);
+
+  for(int i = 0; i < n; i++)
+  {
+   if(i >= static_cast<int>(rec.recomDendriteLength.size()))
+    continue;
+
+   lengths[i] = std::max(1,static_cast<int>(std::lround(rec.recomDendriteLength[i])));
+   if(i>=static_cast<int>(norm.details.size()))
+    throw std::runtime_error("Incomplete normalization result");
+   const bool ok = (i < static_cast<int>(norm.details.size())) && norm.details[i].ok;
+   if(!ok)
+   {
+    // Для этого дендрита нормализация не выполнена - оставляем исходное состояние.
+    // InitialSomaPotential будет измерено при обучении, так как длина равна 1
+    LogMessageEx(RDK_EX_WARNING, __FUNCTION__,
+     "UseAutoPreset: дендрит " + sntoa(i + 1) + " не нормализован: " + norm.details[i].message);
+    lengths[i] = 1;
+    continue;
+   }
+
+   synapses[i] = std::max(1, norm.n[i]);
+   ref_amp[i] = norm.details[i].ampRef;
+   target_r[i] = norm.R_m[i];
+   target_c[i] = norm.C_m[i];
+  }
+
+  DendriteLength.SetDataDirect(lengths);
+  NumSynapse.SetDataDirect(synapses);
+  InitialSomaPotential.SetDataDirect(ref_amp);
+  AutoPresetResistance.SetDataDirect(target_r);
+  AutoPresetCapacity.SetDataDirect(target_c);
+  AutoPresetContacts.SetDataDirect(synapses);
+  AutoPresetInputs.SetDataDirect(inputs);
+  AutoPresetBaseR.SetDataDirect(base_R);
+  AutoPresetBaseC.SetDataDirect(base_C);
+
+  if(EnableDebug.GetData() && RDK::GetLogger())
+  {
+   std::ostringstream oss;
+   oss << "ComputeInitialStructureByAutoPreset: tau=" << tau << " E=" << E
+       << " base_R=" << base_R << " base_C=" << base_C << " base_gw=" << base_gw;
+   oss << " DendriteLength=[";
+   for(int i = 0; i < n; i++)
+   {
+    oss << lengths[i];
+    if(i + 1 < n)
+     oss << ",";
+   }
+   oss << "] NumSynapse=[";
+   for(int i = 0; i < n; i++)
+   {
+    oss << synapses[i];
+    if(i + 1 < n)
+     oss << ",";
+   }
+   oss << "]";
+   RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronLearner", oss.str());
+  }
+ }
+ catch(const std::exception &ex)
+ {
+  // При ошибке расчёта стартуем в исходном состоянии (все дендриты из одного сегмента)
+  ClearAutoPreset();
+  try
+  {
+   if(RDK::GetLogger())
+    RDK::GetLogger()->LogMessageEx(RDK_EX_WARNING, "NNeuronLearner",
+     std::string("UseAutoPreset: ошибка расчёта начальных параметров: ") + ex.what());
+  }
+  catch(...) {}
+ }
+
+ return true;
+}
+
+
+/// Применение рассчитанных модулем Normalization параметров мембраны (R_m, C_m)
+/// ко всем сегментам дендрита num. Вызывается после сборки структуры и после
+/// изменения длины дендрита в процессе обучения
+bool NNeuronLearner::ApplyAutoPresetSegmentParams(int num)
+{
+ if(num < 0 || num >= NumInputDendrite.GetData())
+  return true;
+
+ if(!UseAutoPreset.GetData() || num >= static_cast<int>(AutoPresetResistance.size()))
+  return true;
+
+ const double r = AutoPresetResistance[num];
+ const double c = (num < static_cast<int>(AutoPresetCapacity.size())) ? AutoPresetCapacity[num] : 0.0;
+ // Значение <= 0 означает, что для этого дендрита расчёт не выполнен
+ if(r <= 0.0 || c <= 0.0)
+  return true;
+
+ for(int j = 1; j <= DendriteLength[num]; j++)
+ {
+  UEPtr<NPulseMembrane> segment = Neuron->GetComponentL<NPulseMembrane>(MakeLearnerDendriteName(num + 1, j), true);
+  if(!segment)
+   continue;
+
+  UEPtr<NPulseChannel> channel = segment->GetComponentL<NPulseChannel>("ExcChannel", true);
+  if(channel)
+  {
+   channel->Resistance = r;
+   channel->Capacity = c;
+  }
+ }
+
+ return true;
+}
+
+
 /// Осуществляет сборку структуры в соответствии с выбранными значениями параметров
 bool NNeuronLearner::BuildStructure()
 {
@@ -602,21 +966,6 @@ bool NNeuronLearner::BuildStructure()
    OldDendriteLength.resize(NumInputDendrite);
  }
 
- // Устанавливаем количество и длину дендритов
- if(Neuron->StructureBuildMode != 2)
- {
-  Neuron->NumDendriteMembraneParts = 1;
- }
- else
- {
-  // Обновляем информацию в нейроне
-  Neuron->NumDendriteMembranePartsVec = DendriteLength;
- }
- // Neuron->GetStorage()->FreeObjectsStorage();
- Neuron->Reset();
-// if(Neuron && Neuron->GetStorage())
-  // Neuron->GetStorage()->FreeObjectsStorage();
-
 // Удаляем лишние генераторы
 for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
 {
@@ -637,6 +986,25 @@ for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
  {
   Generators[i]->DisconnectAll("Output");
  }
+
+// Предварительный расчёт начальных параметров структуры (UseAutoPreset):
+// DendriteLength, NumSynapse, InitialSomaPotential и целевые параметры мембраны
+ComputeInitialStructureByAutoPreset();
+
+// Устанавливаем количество и длину дендритов
+ if(Neuron->StructureBuildMode != 2)
+ {
+  Neuron->NumDendriteMembraneParts = 1;
+ }
+ else
+ {
+  // Обновляем информацию в нейроне
+  Neuron->NumDendriteMembranePartsVec = DendriteLength;
+ }
+ // Neuron->GetStorage()->FreeObjectsStorage();
+ Neuron->Reset();
+// if(Neuron && Neuron->GetStorage())
+  // Neuron->GetStorage()->FreeObjectsStorage();
 
  // Массив количества синапсов на дендрите
  // При необходимости меняем размер
@@ -693,9 +1061,9 @@ for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
     continue;
    }
 
-   // Меняем сопротивление
-   if(numsyn != 0)
-    synapse->Resistance = SynapseResistanceStep;
+   // Synapses added by structural learning use the same increment as classical learning.
+   if(numsyn != 0 && !IsPresetContact(numdend,numsyn))
+     synapse->Resistance = SynapseResistanceStep;
 
    // Устанавливаем связь
    if (!CheckLink("Source" + sntoa(numdend + 1), "Output", synapse->GetLongName(this), "Input"))
@@ -747,7 +1115,11 @@ for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
 
  InputPattern.Resize(NumInputDendrite, 1, 0.0);
  PrevInputPattern.Assign(NumInputDendrite, 1, -1.0);  // Начальное значение предыдущего паттерна
- AdditionalInputPattern.Resize(NumInputDendrite, 1, 0.0);
+ // Применяем рассчитанные параметры мембраны (R_m, C_m) к сегментам дендритов
+  for(int i = 0; i < NumInputDendrite; i++)
+   ApplyAutoPresetSegmentParams(i);
+
+  AdditionalInputPattern.Resize(NumInputDendrite, 1, 0.0);
  return true;
  }
  catch (const UException &ex)
@@ -805,6 +1177,7 @@ for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
 /// Восстановление настроек по умолчанию и сброс процесса счета
 bool NNeuronLearner::ADefault(void)
 {
+ HistoricalCompatibility = Current;
  Generators.clear();
  StructureBuildMode = 1;
  CalculateMode = 0;
@@ -813,6 +1186,7 @@ bool NNeuronLearner::ADefault(void)
  SynapseClassName = "NPSynapseBio";
  IsNeedToTrain = true;
  ExperimentMode = false;
+ UseAutoPreset = false;
  Delay = 0.1;
  SpikesFrequency = 1.5;
  NumInputDendrite = 1;
@@ -870,15 +1244,54 @@ bool NNeuronLearner::ADefault(void)
  SynapseStatus.assign(NumInputDendrite, 0);
 
  //  DEBUG-  ( )
+ AutoPresetContacts.SetDataDirect({});
+ ClearAutoPreset();
+
  EnableDebug = false;
 
  return true;
 }
 
 
-/// Обеспечивает сборку внутренней структуры объекта после настройки параметров
-// Автоматически вызывает метод Reset() и выставляет Ready в true
-// в случае успешной сборки
+// Принудительная пересборка внутренней структуры независимо от состояния Ready.
+// Базовый Build() сразу возвращает true, если компонент уже собран,
+// поэтому сначала снимаем флаг Ready и затем вызываем Build().
+void NNeuronLearner::ClearTrainingStructure()
+{
+ ClearAutoPreset();
+ Generators.clear();
+ Neuron = 0;
+ DelAllComponents();
+ OldNumInputDendrite = 0;
+ OldDendriteLength.clear();
+ managedPresentation = false;
+ CanChangeDendLength = true;
+ CountIteration = 0;
+ IsFirstBeat = true;
+ Ready = false;
+}
+
+// Use the native two-pattern schedules, but hand verification back to the
+// session instead of opening the legacy input_data/output_data files.
+void NNeuronLearner::StartAdditionalPresentation(int protocol)
+{
+ managedPrimary = InputPattern.GetData();
+ managedPresentation = true;
+ PrevSumMaxIterSomaAmp = SumMaxIterSomaAmp = 0;
+ ExperimentMode = true;
+ ExperimentNum = protocol;
+ EpochCur = 1;
+ SetIsNeedToTrain(true);
+ IsNeedToTrain.SetDataDirect(true);
+}
+
+bool NNeuronLearner::ForceRebuildStructure(void)
+{
+ Ready = false;
+ const bool ok = Build();
+ return ok && Reset();
+}
+
 bool NNeuronLearner::ABuild(void)
 {
  bool res(true);
@@ -908,6 +1321,14 @@ void NNeuronLearner::UpdateComputationOrder(void)
 /// Сброс процесса счета
 bool NNeuronLearner::AReset(void)
 {
+ if(ExperimentMode && (ExperimentNum==4 || ExperimentNum==5))
+ {
+  Fin.close(); Fout.close();
+  IsFirstFileStep = true;
+  CanChangeDendLength = true;
+  EpochCur = 1;
+  SetExperimentNum(ExperimentNum.GetData());
+ }
  // Устанавливаем значение порога по умолчанию
  UEPtr<NPulseNeuron> n_in = GetComponentL<NPulseNeuron>(std::string("Neuron"),true);
  if(!n_in)
@@ -922,7 +1343,8 @@ bool NNeuronLearner::AReset(void)
  // Задаём воходной паттерн на генераторах
  for(size_t i = 0; i < Generators.size(); i++)
  {
-  Generators[i]->Delay = Delay + InputPattern[i];
+  Generators[i]->SetReplayOrigin(0);
+  Generators[i]->Delay = Delay.GetData() + EffectiveDelay(InputPattern[i]);
   Generators[i]->Frequency = SpikesFrequency;
   Generators[i]->Reset();
  }
@@ -1093,14 +1515,17 @@ bool NNeuronLearner::ChangeDendriteLength(int num)
   if(!res)
    return true;
 
-  if(i > 0)
+  if(i > 0 && !IsPresetContact(num,i))
    synapse->Resistance = SynapseResistanceStep;
  }
 
  // Neuron->GetStorage()->FreeObjectsStorage();
  Neuron->Reset();
+ if(!InitNewTrainingComponents(Neuron.Get()))
+  return false;
  // Neuron->GetStorage()->FreeObjectsStorage();
 
+ ApplyAutoPresetSegmentParams(num);
  return true;
 }
 
@@ -1140,6 +1565,8 @@ bool NNeuronLearner::ChangeSynapseNumber(int num)
 
  // Изменяем информацию о количестве синапсов в NeuronLearner
  NumSynapse[num] += SynapseStatus[num];
+ if(IsPresetContact(num,NumSynapse[num]))
+  AutoPresetContacts[num]=NumSynapse[num];
 
  if (EnableDebug.GetData() && RDK::GetLogger())
  {
@@ -1193,6 +1620,8 @@ bool NNeuronLearner::ChangeSynapseNumber(int num)
 
  // Neuron->GetStorage()->FreeObjectsStorage();
  Neuron->Reset();
+ if(!InitNewTrainingComponents(Neuron.Get()))
+  return false;
  // Neuron->GetStorage()->FreeObjectsStorage();
 
  return true;
@@ -1305,7 +1734,7 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
  // Надстройка для эксперимента с обучением второму примеру - необходимо, чтобы
  // определялось соответствующее число синапсов для каждого промежуточного числа дендритов
  int dendstatus = DendStatus[num];
- if (ExperimentNum == 2 && !CanChangeDendLength)
+ if ((ExperimentNum == 2 || ExperimentNum == 4) && !CanChangeDendLength)
   DendStatus[num] = 0;
 
  // Считаем, что количество синапсов оптимально, если
@@ -1324,7 +1753,7 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
   SynapseStatus[num] = 0;
  }
  else if ((fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001) && !DendStatus[num]
-          && ((dt / fabs(dt)) * (AmpDifference[num] / fabs(AmpDifference[num])) < 0)
+          && amplitude::Crossed(dt, AmpDifference[num])
           && (fabs(dt) <= fabs(AmpDifference[num])))
  {
   SynapseStatus[num] = 0;
@@ -1392,22 +1821,33 @@ bool NNeuronLearner::PatternRecognition(void)
  if(IsFirstBeat)
  {
   StartIterTime = Environment->GetTime().GetDoubleTime();
-  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep);
+  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep, HistoricalCompatibility==Iris2022);
 
-  // Если достигли конца файла - завершаем режим распознавания
-  if(Fin.eof())
-  {
+  // The legacy protocol spends one tick switching to the next training epoch.
+  // Keep that boundary, but never present a partial or uninitialised vector.
+  auto finishFile = [this]() {
    Fin.close();
    Fout.close();
    IsFirstFileStep = true;
+   IsFirstBeat = false;
+   IsWritten = false;
+  };
+  if(!Fin.eof())
+   Fin >> std::ws;
+  if(Fin.eof())
+  {
+   finishFile();
+   return true;
   }
-
-  // (конец файла не достигнут - продолжение распознавания)
-  // Считываем входной пример из файла
   for(int i = 0; i < NumInputDendrite; i++)
   {
-   double in;
-   Fin >> in;
+   double in = 0.0;
+   if(!(Fin >> in))
+   {
+    LogMessageEx(RDK_EX_WARNING, __FUNCTION__, "Invalid or incomplete pattern in input_data.txt");
+    finishFile();
+    return true;
+   }
    Inputs[i] = in;
   }
 
@@ -1462,6 +1902,7 @@ bool NNeuronLearner::LearningAdditionalPattern_1_4(MDMatrix<double> additional_p
    // После 5 итерации переходим к распознаванию
    if (CountIteration >= 5)
    {
+    if (managedPresentation) { ExperimentMode = false; managedPresentation = false; CalculateMode = 0; }
     IsFirstFileStep = true;
     IsNeedToTrain = false;
    }
@@ -1523,7 +1964,7 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
  {
   InputPattern = additional_pattern;
   SetInputPattern(additional_pattern);
-  Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
+  if (!managedPresentation) Fout.open(Environment->GetCurrentDataDir()+"output_data"+sntoa(EpochCur)+".txt");
  }
 
  // После 5 итерации меняем входной паттерн на исходный,
@@ -1556,7 +1997,7 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
   SumMaxIterSomaAmp += suminitialpattern;
 
   // Записываем измерения для additional_pattern, initial_pattern и суммы
-  Fout << "Итерация обучения" + sntoa(EpochCur) + ":" << "\t" << SumMaxIterSomaAmp;
+  if (!managedPresentation) Fout << "Итерация обучения" + sntoa(EpochCur) + ":" << "\t" << SumMaxIterSomaAmp;
   Fout << "\t" << suminitialpattern << "\t" << SumMaxIterSomaAmp << std::endl;
 
   // Структура лучше описывает оба примера, продолжаем в том же направлении
@@ -1576,6 +2017,13 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
   else
   {
    Fout.close();
+   if (managedPresentation)
+   {
+    ExperimentMode = false;
+    managedPresentation = false;
+    CalculateMode = 0;
+    IsNeedToTrain = false;
+   }
   }
 
  PrevSumMaxIterSomaAmp = SumMaxIterSomaAmp;
@@ -1597,7 +2045,25 @@ bool NNeuronLearner::IncrementalLearning(MDMatrix<double> initial_pattern, MDMat
 /// 3 эксперимент - IncrementalLearning() - Инкрементное обучение
 bool NNeuronLearner::Experiment(void)
 {
- switch (ExperimentNum) {
+ // Protocols 4/5 replace the historical save/reload between the primary
+ // training and the file experiment. Preserve the actual learned graph and
+ // normalization targets. Only the local source clock and transient state
+ // restart. No dimensions, labels or decisions are supplied by an archive.
+ if(primaryPending_)
+ {
+  if(!CountIteration || !EndOfLearning()) return true;
+  primaryPending_ = false;
+  PrevInputPattern.Assign(NumInputDendrite,1,-1.0);
+  Dissynchronization.assign(NumInputDendrite,1.0 / SpikesFrequency + 0.001);
+  Dissynchronization.back()=0.;
+  AmpDifference.assign(NumInputDendrite,0.);
+  Neuron->Reset();
+  for(auto& generator:Generators)
+   generator->SetReplayOrigin(Environment->GetTime().GetTime());
+  if(ExperimentNum==4) IsNeedToTrain = true;
+ }
+ switch (ExperimentNum.GetData()) {
+ case 5:
  case 1:  // Распознавание данных из файла
  {
   PatternRecognition();
@@ -1610,6 +2076,7 @@ bool NNeuronLearner::Experiment(void)
   }
   break;
  }
+ case 4:
  case 2:  // Обучение дополнительному примеру
  {
   // Нейрон должен быть обучен некоторому примеру,
@@ -1621,7 +2088,7 @@ bool NNeuronLearner::Experiment(void)
  {
   // Нейрон должен быть обучен некоторому примеру,
   // после чего может использоваться данная функция
-  IncrementalLearning(InputPattern, AdditionalInputPattern);
+  IncrementalLearning(managedPresentation ? managedPrimary : InputPattern.GetData(), AdditionalInputPattern);
   break;
  }
  default:
@@ -1726,7 +2193,7 @@ bool NNeuronLearner::Training(void)
 
   // Измеряем время начала текущей итерации и вычисляем её длительность
   StartIterTime = Environment->GetTime().GetDoubleTime();
-  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep);
+  IterLength = GetSafeIterationLength(SpikesFrequency.GetData(), TimeStep, HistoricalCompatibility==Iris2022);
 
   // Обнуляем максимальные амплитуды выходного сигнала на сомах для данной итерации
   MaxIterSomaAmp.assign(NumInputDendrite, 0.0);
@@ -1772,6 +2239,7 @@ bool NNeuronLearner::Training(void)
   IsFirstBeat = true;
   // Увеличиваем счётчик итераций.
   CountIteration++;
+  ++completedPresentations_;
  }
 
  return true;

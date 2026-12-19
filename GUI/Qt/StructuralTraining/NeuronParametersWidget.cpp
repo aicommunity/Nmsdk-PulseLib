@@ -1,0 +1,228 @@
+#include "NeuronParametersWidget.h"
+#include <QGroupBox>
+#include <QDoubleValidator>
+#include <cmath>
+#include <QStandardItemModel>
+
+namespace NMSDK::structural::ui
+{
+NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
+{
+    setObjectName("neuronParameters");
+    auto* layout=new QVBoxLayout(this);
+    auto group=[&](QString title){
+        auto* box=new QGroupBox(title);
+        layout->addWidget(box);
+        auto* form=new QFormLayout(box);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        return form;
+    };
+    auto field=[&](QFormLayout* form,QString key,QString title) {
+        auto* edit=new QLineEdit;
+        edit->setObjectName(key);
+        edit->setProperty("helpTopic","training-parameters.html#"+key);
+        edit->setToolTip(title+" · "+key+trText("\nF1 — назначение и условия применения","\nF1 — meaning and constraints"));
+        edit->setMinimumWidth(94);
+        edit->setMaximumWidth(360);
+        fields.insert(key,edit);
+        form->addRow(title,edit);
+    };
+    auto* form=group(trText("Сеть","Network"));
+    classifierBox=form->parentWidget();
+    backend=choice("NeuronTrainerClassName",{"NNeuronLearner","NNeuronTrainer"});
+    form->addRow(trText("Обучение прототипов","Prototype training"),backend);
+    lateral=new QCheckBox(trText("Латеральное торможение","Lateral inhibition"));
+    lateral->setObjectName("UseLateralInhibition");
+    form->addRow(lateral);
+    field(form,"OrThreshold",trText("Порог ИЛИ","OR threshold"));
+
+    form=group(trText("Начальная структура","Initial structure"));
+    start=choice("initialStructure",{trText("Единичная","Unit"),trText("Задать вручную","Manual"),
+        trText("Начальное приближение","Analytical preset"),trText("Текущая структура","Existing graph")});
+    start->setProperty("helpTopic","training-parameters.html#initialStructure");
+    auto startHint=[this](int index){
+        const QStringList hints{
+            trText("Единичные ветви для обучения с нуля.","Unit branches for training from scratch."),
+            trText("Задай число сегментов и синапсов для каждого входа.","Enter segment and synapse counts for each input."),
+            trText("Рассчитать начальную структуру по задержкам паттерна.","Estimate the initial structure from the pattern delays."),
+            trText("Сохранить параметры уже настроенных сегментов и синапсов.","Keep the configured segments and synapses.")};
+        for(int i=0;i<hints.size();++i)start->setItemData(i,hints[i],Qt::ToolTipRole);
+        start->setToolTip(hints.value(index));
+    };
+    connect(start,&QComboBox::currentTextChanged,this,[this,startHint]{startHint(start->currentIndex());});
+    startHint(start->currentIndex());
+    form->addRow(trText("Начать с","Start from"),start);
+    compatibilityBox=new QWidget;
+    auto* profileLayout=new QVBoxLayout(compatibilityBox);
+    profileLayout->setContentsMargins(0,0,0,0);
+    compatibility=choice("HistoricalCompatibility",{trText("Современный","Current"),
+        trText("Сомы первыми","Somas first"),trText("Реконструкция 2022","2022 reconstruction")});
+    compatibility->setProperty("helpTopic","training-parameters.html#HistoricalCompatibility");
+    compatibility->setAccessibleName(trText("Режим расчёта Learner","Learner computation mode"));
+    auto* explanation=new QLabel;
+    explanation->setWordWrap(true);
+    auto describe=[=](int mode){
+        const auto text=mode==0?trText("От входов к соме. Исходная точность задержек.",
+            "Inputs to soma. Original delay precision."):
+            mode==1?trText("Сначала сомы, затем ветви от сомы к входу. Без округления.",
+            "Somas first, then branches towards the inputs. No rounding."):
+            trText("Сомы первыми. Задержки округляются до 0,1 мс. Число тактов в периоде округляется вниз.",
+                   "Somas first. Delays rounded to 0.1 ms. Whole steps per presentation, rounded down.");
+        explanation->setText(text);
+        compatibility->setProperty("profileHint",text);
+        compatibility->setToolTip(text);
+    };
+    connect(compatibility,qOverload<int>(&QComboBox::currentIndexChanged),this,describe);
+    describe(0);
+    profileLayout->addWidget(new QLabel(trText("Порядок расчёта и точность","Computation order and precision")));
+    profileLayout->addWidget(compatibility);
+    profileLayout->addWidget(explanation);
+    form->addRow(compatibilityBox);
+    field(form,"MaxDendriteLength",trText("Максимум сегментов","Segment limit"));
+
+    manualBox=new QWidget;
+    auto* m=new QVBoxLayout(manualBox);
+    m->setContentsMargins(0,0,0,0);
+    manual=grid("manualStructure",{trText("Сегменты","Segments"),trText("Синапсы","Synapses")});
+    manual->setMinimumHeight(155); m->addWidget(manual); form->addRow(manualBox);
+    form=group(trText("Trainer • режим 6","Trainer • mode 6"));
+    trainerBox=form->parentWidget();
+    normalization=choice("AmplitudeNormalizationMode",{trText("Историческая","Legacy"),
+        trText("Ближайшая амплитуда","Nearest"),trText("Не выше цели","Not above target")});
+    form->addRow(trText("Нормализация","Normalization"),normalization);
+    field(form,"AmplitudeNormalizationTolerance",trText("Допуск ΔU","Tolerance ΔU"));
+    field(form,"MaxNormalizationSynapses",trText("Лимит синапсов • 0 без лимита","Synapse cap • 0 unlimited"));
+
+    form=group(trText("Время и пороги","Timing and thresholds"));
+    field(form,"TimeStep",trText("Шаг канала, мс","Channel step, ms"));
+    field(form,"SpikesFrequency",trText("Предъявления, Гц","Presentation rate, Hz"));
+    field(form,"Delay",trText("Начало, мс","Start delay, ms"));
+    field(form,"Limit",trText("Лимит обучения, с","Training limit, s"));
+    field(form,"Window",trText("Окно проверки, мс","Test window, ms"));
+    field(form,"TrainingLTZThreshold",trText("Порог обучения","Training threshold"));
+    field(form,"FixedLTZThreshold",trText("Рабочий порог","Recognition threshold"));
+
+    form=group(trText("Генератор, синапсы и мембрана","Generator, synapses and membrane"));
+    field(form,"PulseLength",trText("Импульс, мс","Pulse length, ms"));
+    field(form,"Amplitude",trText("Амплитуда импульса","Pulse amplitude"));
+    field(form,"Resistance",trText("Первый синапс, МОм","First synapse, MΩ"));
+    equal=new QCheckBox(trText("Одинаковые синапсы","Equal synapses"));
+    equal->setObjectName("equalSynapses"); form->addRow(equal);
+    field(form,"SynapseResistanceStep",trText("Добавляемые синапсы, МОм","Added synapses, MΩ"));
+    field(form,"Weight",trText("Вес синапса","Synaptic weight"));
+    field(form,"MembraneResistance",trText("Мембрана, МОм","Membrane, MΩ"));
+    field(form,"Capacity",trText("Ёмкость, нФ","Capacitance, nF"));
+    auto* hint=new QLabel(trText("Начальное приближение рассчитывает параметры сегментов самостоятельно. Текущая структура сохраняет настроенные сегменты и синапсы.",
+        "The analytical preset computes segment parameters. Existing graphs retain the configured segments and synapses."));
+    hint->setWordWrap(true);
+    form->addRow(hint);
+    layout->addStretch();
+    connect(fields["TimeStep"],&QLineEdit::editingFinished,this,[this]{
+        bool ok=false;
+        auto t=fields["TimeStep"]->text().replace(',','.').toDouble(&ok);
+        if(ok && t>0 && stepChanged) stepChanged(t*.001);
+    });
+    connect(start,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{visibility();});
+    connect(backend,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{visibility();});
+    connect(equal,&QCheckBox::toggled,this,[this]{visibility();});
+}
+void NeuronParametersWidget::visibility()
+{
+    const bool classifier=kind==ModelKind::Multiclass || kind==ModelKind::Spike || kind==ModelKind::PCA;
+    const bool trainer=kind==ModelKind::Trainer || (classifier && backend->currentIndex()==1);
+    classifierBox->setVisible(classifier);
+    compatibilityBox->setVisible(kind==ModelKind::Learner);
+    fields["OrThreshold"]->setEnabled(kind==ModelKind::Multiclass);
+    trainerBox->setVisible(trainer);
+    auto* model=qobject_cast<QStandardItemModel*>(start->model());
+    if(model)
+    {
+        model->item(1)->setEnabled(kind==ModelKind::Learner);
+        model->item(2)->setEnabled(!trainer);
+        model->item(3)->setEnabled(!classifier);
+        if(!model->item(start->currentIndex())->isEnabled()) start->setCurrentIndex(0);
+    }
+    const auto init=Initial(start->currentIndex());
+    manualBox->setVisible(init==Initial::Manual);
+    const bool tunable=init==Initial::Manual || init==Initial::Unit;
+    for(auto key:{"Resistance","MembraneResistance","Capacity"}) fields[key]->setEnabled(tunable);
+    fields["SynapseResistanceStep"]->setEnabled(!equal->isChecked() || !tunable);
+    equal->setEnabled(tunable);
+    fields["Weight"]->setEnabled(init!=Initial::Existing);
+}
+void NeuronParametersWidget::resizeInputs(int n)
+{
+    int old=manual->rowCount();
+    manual->setRowCount(n);
+    for(int i=old;i<n;++i) for(int j=0;j<2;++j) cell(manual,i,j,"1",true);
+}
+void NeuronParametersWidget::load(const SessionView& v)
+{
+    kind=v.kind;
+    const auto& c=v.config;
+    compatibility->setCurrentIndex(c.compatibility);
+    auto set=[&](QString key,double value){ fields[key]->setText(num(value,15)); };
+    set("TimeStep",c.step*1000); set("Delay",c.delay*1000); set("SpikesFrequency",c.frequency);
+    set("TrainingLTZThreshold",c.trainingThreshold); set("FixedLTZThreshold",c.threshold);
+    set("OrThreshold",c.outputThreshold); set("Limit",c.limit); set("Window",std::min(600.,1000./c.frequency));
+    set("MaxDendriteLength",c.maxLength); set("PulseLength",c.pulseLength*1000); set("Amplitude",c.amplitude);
+    set("Resistance",c.resistance/1e6); set("SynapseResistanceStep",c.addedResistance/1e6);
+    set("Weight",c.weight); set("MembraneResistance",c.membraneResistance/1e6); set("Capacity",c.capacitance*1e9);
+    set("AmplitudeNormalizationTolerance",c.tolerance); set("MaxNormalizationSynapses",c.maxSynapses);
+    equal->setChecked(c.resistance==c.addedResistance);
+    lateral->setChecked(c.lateral); normalization->setCurrentIndex(c.normalization);
+    backend->setCurrentIndex(c.learner?0:1);
+    if(!v.structures.empty())
+    {
+        auto& s=v.structures.front();
+        resizeInputs(int(s.lengths.size()));
+        for(int i=0;i<manual->rowCount();++i)
+        {
+            cell(manual,i,0,QString::number(s.lengths[i]),true);
+            cell(manual,i,1,QString::number(s.synapses[i]),true);
+        }
+        const bool custom=std::any_of(s.lengths.begin(),s.lengths.end(),[](int v){return v!=1;}) ||
+            std::any_of(s.synapses.begin(),s.synapses.end(),[](int v){return v!=1;});
+        start->setCurrentIndex((!v.training || (custom && !c.preset))?3:c.preset?2:0);
+    }
+    visibility();
+}
+double NeuronParametersWidget::read(const QString& key) const { return number(fields[key]->text()); }
+double NeuronParametersWidget::limit() const { return read("Limit"); }
+double NeuronParametersWidget::window() const { return .001*read("Window"); }
+double NeuronParametersWidget::threshold() const { return read("FixedLTZThreshold"); }
+void NeuronParametersWidget::outputThreshold(double v) {fields["OrThreshold"]->setText(num(v,17));}
+double NeuronParametersWidget::outputThreshold() const { return read("OrThreshold"); }
+void NeuronParametersWidget::threshold(double v) {fields["FixedLTZThreshold"]->setText(num(v,17));}
+TrainingRequest NeuronParametersWidget::request() const
+{
+    TrainingRequest r;
+    auto& c=r.config;
+    auto integer=[&](QString key){
+        double n=read(key);
+        require(n>=0 && n<=2147483647 && n==std::floor(n),key);
+        return int(n);
+    };
+    r.initial=Initial(start->currentIndex());
+    c.preset=r.initial==Initial::Analytical;
+    c.compatibility=kind==ModelKind::Learner ? compatibility->currentIndex() : 0;
+    c.learner=kind==ModelKind::Learner || (kind!=ModelKind::Trainer && backend->currentIndex()==0);
+    c.lateral=lateral->isChecked(); c.normalization=normalization->currentIndex();
+    c.step=.001*read("TimeStep"); c.frequency=read("SpikesFrequency"); c.delay=.001*read("Delay");
+    c.threshold=threshold(); c.outputThreshold=outputThreshold(); c.trainingThreshold=read("TrainingLTZThreshold");
+    c.limit=limit(); c.maxLength=integer("MaxDendriteLength");
+    c.pulseLength=.001*read("PulseLength"); c.amplitude=read("Amplitude");
+    c.resistance=read("Resistance")*1e6;
+    c.addedResistance=equal->isEnabled() && equal->isChecked()?c.resistance:read("SynapseResistanceStep")*1e6;
+    c.weight=read("Weight"); c.membraneResistance=read("MembraneResistance")*1e6; c.capacitance=read("Capacity")*1e-9;
+    c.tolerance=read("AmplitudeNormalizationTolerance"); c.maxSynapses=integer("MaxNormalizationSynapses");
+    if (r.initial==Initial::Manual)
+        for(int i=0;i<manual->rowCount();++i)
+        {
+            r.lengths.push_back(manual->item(i,0)->text().toInt());
+            r.synapses.push_back(manual->item(i,1)->text().toInt());
+        }
+    return r;
+}
+}
