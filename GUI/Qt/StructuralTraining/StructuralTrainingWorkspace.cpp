@@ -1,5 +1,6 @@
 #include "UiDensity.h"
 #include "StructuralTrainingMainWindow.h"
+#include "UContextHelp.h"
 #include <QCryptographicHash>
 #include "../../../../../Rdk/GUI/Qt/UGEngineControlWidget.h"
 #include <QDateTime>
@@ -121,6 +122,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
  : UVisualControllerWidget(parent,application),app(application)
 {
     setObjectName("structuralTraining");
+    setProperty("helpTopic","training-controls.html");
+    new UContextHelp(this,app,"training.html",trText("ru","en"));
     setAccessibleName(trText("Структурное обучение","Structural training"));
     setMinimumSize(320,270);
     auto* layout=new QVBoxLayout(this);
@@ -249,7 +252,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         "Calibration rows only. Test rows are reserved for evaluation."));
     thresholdInfo->setWordWrap(true);
     t->addWidget(thresholdInfo);
-    scores=grid("thresholdSweep",{"θ, V","TP","TN","FP","FN","BA"});
+    scores=grid("thresholdSweep",{"θ","TP","TN","FP","FN","BA"});
     t->addWidget(scores,1);
     t->addWidget(apply); t->addWidget(test);
     monitor->tabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
@@ -292,6 +295,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     timer=new QTimer(this);
     timer->setInterval(1);
     connect(timer,&QTimer::timeout,this,[this]{guard([this]{tick();});});
+    connect(protocol,&QComboBox::currentTextChanged,this,[this]{if(loaded)describeProtocol();});
     connect(protocol,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{if(loaded)controls();});
     connect(train,&QPushButton::clicked,this,[this]{guard([this]{training();});});
     connect(repeat,&QPushButton::clicked,this,[this]{guard([this]{
@@ -304,6 +308,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         schedule();
     });});
     connect(pause,&QPushButton::clicked,this,[this]{
+        if(!nativeRunning)showSteps(true);
         paused=!paused;
         nativeUntil=0;stepping=false;
         if(paused)timer->stop();else timer->start();
@@ -342,7 +347,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         view=session->inspect();
         run.trained=view;
         params->threshold(*candidate);
-        setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12)+" V");
+        setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12));
         candidate.reset();controls();
     });});
     connect(reset,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();session->reset();reload();});});
@@ -395,7 +400,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     monitor->responsePicked=[this](int i) {
         if(currentRun<0 || i<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
         const auto& row=runs.at(currentRun).result.responses[i];
-        monitor->showTrace(row.trace,row.threshold);
+        monitor->setPresentation(true);monitor->setAcquisition(0);
+        monitor->showTrace(row.trace,row.threshold,&row,&runs.at(currentRun).result.config);
         monitor->networkMap->showResponse(row);
     };
     monitor->retrain=[this](int row,int group){guard([&]{training(row,group);});};
@@ -403,6 +409,14 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         if(monitor->tabs->indexOf(leftPanel)>=0)monitor->tabs->setCurrentWidget(leftPanel);
         if(studyTabs)studyTabs->setCurrentIndex(0);
         patterns->findChild<QTableWidget*>("patterns")->setFocus();
+    });
+    const QStringList topics{"training-plots.html","training-results.html#structure","training-results.html#iterations",
+        "training-results.html#recognition","training-parameters.html","training-results.html#threshold",
+        "training-results.html#archive","training-results.html#network"};
+    for(int i=0;i<topics.size() && i<monitor->tabs->count();++i)
+        monitor->tabs->widget(i)->setProperty("helpTopic",topics[i]);
+    connect(monitor->tabs,&QTabWidget::currentChanged,this,[this](int i){
+        if(i>=0)monitor->tabs->setProperty("helpTopic",monitor->tabs->widget(i)->property("helpTopic"));
     });
     monitor->tabs->setCurrentIndex(1);
     controls();
@@ -457,7 +471,7 @@ void StructuralTrainingWorkspace::arrange()
     const int headHeight=qMax(32,protocol->sizeHint().height());
     title->setFixedHeight(headHeight);
     protocol->setFixedHeight(headHeight);
-    protocol->setToolTip(protocol->currentText());
+    describeProtocol();
     headline->invalidate();
     bool compact=width()<810;
     if(compact && monitor->tabs->indexOf(leftPanel)<0)
@@ -595,7 +609,7 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& saved)
         const int index=monitor->tabs->indexOf(patterns);
         auto sizes=panes->sizes();
         auto tabs=studyTabs=new QTabWidget;
-        tabs->setObjectName("studyTabs");
+        tabs->setObjectName("studyTabs");tabs->setProperty("helpTopic","training-history.html");
         if(index>=0)monitor->tabs->removeTab(index);
         else panes->replaceWidget(0,tabs);
         tabs->addTab(patterns,trText("Паттерны","Patterns"));
@@ -681,6 +695,7 @@ void StructuralTrainingWorkspace::refreshFromModel(bool force)
 }
 void StructuralTrainingWorkspace::reload()
 {
+    stageProgress.clear();progress->setValue(0);
     liveRun=-1;
     view=session->inspect();
     arrange();
@@ -688,6 +703,7 @@ void StructuralTrainingWorkspace::reload()
     params->load(view);
     patterns->setStep(view.config.step);
     patterns->replace(view.dataset,false);
+    monitor->resetRanges();
     monitor->showNetwork(view);
     bool network=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike || view.kind==ModelKind::PCA;
     if (network || view.kind==ModelKind::Trainer)
@@ -727,8 +743,70 @@ void StructuralTrainingWorkspace::guard(const std::function<void()>& operation)
     catch(const std::exception& e){cancel();setStatus("error",QString::fromUtf8(e.what()));}
     catch(...){cancel();setStatus("error",trText("Сбой модели. Проверь журнал событий.","Model error. See the event log."));}
 }
+void StructuralTrainingWorkspace::describeProtocol()
+{
+    const QStringList ids{"single","independent","preset","compare","second","incremental"};
+    const QStringList descriptions{
+        trText("Одна основная обучающая строка. Обучение с выбранной начальной структуры и контрольный ответ.",
+               "One target training row. Train from the selected initial structure, then check the response."),
+        trText("Каждая выделенная обучающая строка запускается отдельно. Текущая структура заменяется единичной, перенос между строками исключён.",
+               "One independent run per selected training row. An existing start is replaced by a unit structure."),
+        trText("Один паттерн. Аналитическая начальная структура и проверка без дообучения.",
+               "One pattern. Compute the analytical structure and check it without further training."),
+        trText("Один паттерн. A — с единичной структуры, B — только приближение, C — приближение с обучением. После каждого варианта — проверка.",
+               "One pattern. A trains from unit, B checks the preset alone, C continues training from the preset. Each has a control presentation."),
+        trText("Две основные обучающие строки в порядке таблицы. Обучение первой, пять предъявлений второй (1 + 4), затем проверка обеих.",
+               "Two target training rows in table order. Train the first, present the second five times (1 + 4), then verify both."),
+        trText("Две основные обучающие строки в порядке таблицы. Learner продолжает с первой структуры. Проверяются новый ответ и сохранение первого.",
+               "Two target training rows in table order. Continue from the first learned structure and check both acquisition and retention.")};
+    const bool net=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike || view.kind==ModelKind::PCA;
+    for(int i=0;i<protocol->count();++i){
+        QString id=protocol->itemData(i).toString(),hint;
+        if(id=="native")hint=trText("Последовательность из конфигурации. Первичное обучение, затем этапы с проверкой 150 входов. Шаг останавливается после итерации или одного ответа.",
+            "Sequence from the configuration. Initial training followed by stages with 150 checks each. Step stops after an iteration or one response.");
+        else if(id=="frozen")hint=trText("Сохранённая структура. Для проверки без изменений используй «Проверить».",
+            "Saved structure. Use Check to present inputs without changes.");
+        else if(view.kind==ModelKind::PCA){id="pca";hint=trText("Контрольное воспроизведение готовой сети PCA через консоль. Новое преобразование здесь не обучается.",
+            "Console replay of a saved PCA network. This view does not train a new transform.");}
+        else if(net){id="network";hint=trText("Сеть использует все основные строки обучающей выборки. Отдельные прототипы можно выбрать на вкладке структуры.",
+            "The network uses all target training rows. Select individual prototypes in Structure.");}
+        else if(i<ids.size()){id=ids[i];hint=descriptions[i];}
+        else continue;
+        const QString label=protocol->itemText(i)+"\n"+hint;
+        if(protocol->itemData(i,Qt::ToolTipRole)!=label){
+            protocol->setItemData(i,label,Qt::ToolTipRole);
+            protocol->setItemData(i,id,Qt::UserRole+1);
+        }
+    }
+    const auto tip=protocol->currentData(Qt::ToolTipRole).toString();
+    protocol->setToolTip(tip);protocol->setAccessibleDescription(tip);
+    const auto key=protocol->currentData(Qt::UserRole+1).toString();
+    protocol->setProperty("helpTopic","training-protocols.html#"+key);
+    if(loaded && step)step->setProperty("help",key=="native"?
+        trText("До следующей итерации или ответа (F10)","Next iteration or response (F10)"):
+        trText("До следующей границы итерации (F10)","Advance to the next iteration boundary (F10)"));
+}
+void StructuralTrainingWorkspace::showSteps(bool active)
+{
+    if(!plannedJobs)return;
+    const int n=std::min(plannedJobs,finishedJobs+int(active));
+    stageProgress=trText("Этап %1/%2","Stage %1/%2").arg(n).arg(plannedJobs);
+    if(active && !queue.empty()){
+        const auto& job=queue.front();
+        if(!job.training)stageProgress+=" · "+stageName(job.stage.toStdString());
+        else if(job.stage.size()==1)stageProgress+=" · "+job.stage;
+        if(started && job.training)stageProgress+=trText(" · итераций "," · iterations ")+QString::number(session->result().history.size());
+    }
+    double fraction=finishedJobs;
+    if(active && started && !queue.empty() && !queue.front().training && checkWindow>0)
+        fraction+=std::clamp(session->elapsed()/checkWindow,0.,1.);
+    progress->setValue(int(1000*fraction/plannedJobs));
+    progress->setToolTip(trText("Завершено этапов %1/%2","Completed stages %1/%2").arg(finishedJobs).arg(plannedJobs));
+}
 void StructuralTrainingWorkspace::setStatus(QString state,QString text)
 {
+    if(!stageProgress.isEmpty() && (state=="paused" || state=="running" || state=="complete" ||
+       state=="stopped" || state=="limit"))text=stageProgress+"   ·   "+text;
     statusLabel->setText(text);
     statusLabel->setToolTip(text);
     statusLabel->setStyleSheet(state=="error"?"color:#be5225;font-weight:bold":"");
@@ -740,6 +818,7 @@ void StructuralTrainingWorkspace::setStatus(QString state,QString text)
 }
 void StructuralTrainingWorkspace::controls()
 {
+    describeProtocol();
     bool idle=!busy();
     bool canTrain=loaded && view.kind!=ModelKind::PCA &&
                   (patterns->data().rows.empty() || patterns->data().rows.front().seconds.size()>=2);
@@ -1014,7 +1093,7 @@ void StructuralTrainingWorkspace::estimate()
     showScores(values,best.threshold);
     for(auto& r:calibration) queue.push_back({{},r.pattern,"confirm",best.threshold});
     queue.back().finish=true;
-    thresholdInfo->setText(trText("Проверка по реальным импульсам","Verifying actual spikes")+" • "+num(best.threshold)+" V");
+    thresholdInfo->setText(trText("Проверка по реальным импульсам","Verifying actual spikes")+" • "+num(best.threshold));
 }
 void StructuralTrainingWorkspace::showScores(const std::vector<ThresholdScore>& values,double best)
 {
@@ -1053,8 +1132,8 @@ void StructuralTrainingWorkspace::scoreNetwork()
     showScores(scores,best.threshold);
     candidate=tuneOutput?params->threshold():best.threshold;
     if(tuneOutput) candidateOutput=best.threshold;
-    thresholdInfo->setText(trText("По каждому выходу отдельно • лучший порог %1 В, BA %2",
-        "One versus rest per output • best threshold %1 V, BA %2").arg(num(best.threshold,10)).arg(num(best.balanced())));
+    thresholdInfo->setText(trText("По каждому выходу отдельно • лучший порог %1, BA %2",
+        "One versus rest per output • best threshold %1, BA %2").arg(num(best.threshold,10)).arg(num(best.balanced())));
 }
 void StructuralTrainingWorkspace::activateLiveRun()
 {
@@ -1065,6 +1144,9 @@ void StructuralTrainingWorkspace::activateLiveRun()
 void StructuralTrainingWorkspace::schedule()
 {
     started=false;paused=false;stepping=false;
+    plannedJobs=int(queue.size());finishedJobs=0;
+    if(!queue.empty() && queue.front().stage=="calibration")plannedJobs*=2;
+    if(!nativeRunning){stageProgress.clear();showSteps(true);}
     owners.insert(context.channelIndex,this);
     uiTime.start();timer->start();
     setStatus("running",trText("Подготовка","Preparing"));
@@ -1104,6 +1186,7 @@ void StructuralTrainingWorkspace::beginJob()
     auto& job=queue.front();
     if(job.training)
     {
+        monitor->resetRanges();
         addRun();
         try {session->begin(*job.training);}
         catch(...)
@@ -1123,6 +1206,9 @@ void StructuralTrainingWorkspace::beginJob()
     else
     {
         const double duration=job.stage=="neutral"?study["neutral"].toObject()["window"].toDouble():job.stage=="panel"?.6:params->window();
+        monitor->setPresentation(true);
+        monitor->setAcquisition(0);
+        checkWindow=duration;
         session->present(job.row,job.threshold,duration,job.stage.toStdString(),job.output>0?job.output:params->outputThreshold());
     }
     started=true;
@@ -1142,6 +1228,7 @@ void StructuralTrainingWorkspace::tick()
         {
             timer->stop();stepping=false;paused=true;
             monitor->showResult(session->result(),&session->current().trace);
+            showSteps(true);
             setStatus("paused",trText("Пауза после итерации ","Paused after iteration ")+QString::number(stepFrom+1));
             controls();return;
         }
@@ -1153,16 +1240,17 @@ void StructuralTrainingWorkspace::tick()
     if(job.training)
     {
         monitor->showResult(session->result(),&session->current().trace);
-        progress->setValue(int(1000*session->elapsed()/job.training->config.limit));
+
     }
     else
     {
         monitor->showTrace(session->response().trace,job.threshold);
-        progress->setValue(int(1000*session->elapsed()/params->window()));
+
     }
+    showSteps(true);
     setStatus("running",(job.training?trText("Обучение","Training"):trText("Проверка","Checking"))+
         "  •  "+(job.training?qs(job.training->examples.front().id):qs(job.row.id))+
-        "  •  "+elapsedText(session->elapsed())+"  •  "+trText("Осталось этапов ","Stages left ")+QString::number(queue.size()));
+        "  •  "+elapsedText(session->elapsed())+"  •  "+(job.training?trText("Лимит ","Limit ")+elapsedText(job.training->config.limit):elapsedText(checkWindow)));
 }
 void StructuralTrainingWorkspace::finishJob()
 {
@@ -1200,7 +1288,8 @@ void StructuralTrainingWorkspace::finishJob()
     else
     {
         auto response=session->response();
-        monitor->showTrace(response.trace,response.threshold);
+        monitor->setAcquisition(finishedJobs+1);
+        monitor->showTrace(response.trace,response.threshold,&response,&run.result.config);
         if(job.stage=="network-calibration")
         {
             calibration.push_back(response);
@@ -1223,14 +1312,16 @@ void StructuralTrainingWorkspace::finishJob()
             for(size_t k=1;k<calibration.size();++k) classify(responses.at(responses.size()-k));
             classify(response);
             if(criterion->currentIndex()!=2 || fp<=negative*fpr->value()*.01) candidate=job.threshold;
-            thresholdInfo->setText(trText("Реальная проверка • верно %1 из %2, ложных %3. Кандидат %4 В.",
-                "Actual spikes • correct %1 of %2, false positives %3. Candidate %4 V.")
+            thresholdInfo->setText(trText("Реальная проверка • верно %1 из %2, ложных %3. Кандидат %4.",
+                "Actual spikes • correct %1 of %2, false positives %3. Candidate %4.")
                 .arg(correct).arg(calibration.size()).arg(fp).arg(num(job.threshold,10)));
         }
         run.path.clear();
         run.result.responses.push_back(std::move(response));
         if(job.finish || queue.empty()) completeRun();
     }
+    ++finishedJobs;
+    showSteps(!queue.empty());
     if(queue.empty())
     {
         releaseChannel();
@@ -1279,12 +1370,16 @@ void StructuralTrainingWorkspace::refreshRuns()
 void StructuralTrainingWorkspace::displayRun(int i)
 {
     if(i<0 || i>=int(runs.size())) return;
+    if(i!=currentRun)monitor->resetRanges();
     currentRun=i;
     const auto& r=runs[i].result;
     monitor->showResult(r);
     if(!runs[i].trained.structures.empty()) monitor->showNetwork(runs[i].trained,&r);
     monitor->showResponses(r);updateComparison();
-    if(!r.responses.empty()) monitor->showTrace(r.responses.back().trace,r.responses.back().threshold);
+    if(!r.responses.empty()){
+        monitor->setPresentation(true);monitor->setAcquisition(0);
+        monitor->showTrace(r.responses.back().trace,r.responses.back().threshold,&r.responses.back(),&r.config);
+    }
     controls();
 }
 void StructuralTrainingWorkspace::saveReport(const QString& path)
@@ -1386,32 +1481,9 @@ QString copyTrainingProject(RDK::UApplication* app,const QString& source,const Q
     return dest.filePath("project.ini");
 }
 
-void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app)
+void routeTrainingComponents(UGEngineControlWidget& window,std::function<void(const UComponentGuiContext&)> route)
 {
-    auto* menu=window.menuBar()->addMenu(trText("Эксперименты","Experiments"));
-    menu->setObjectName("experimentsMenu");
-    auto* sub=menu->addMenu(trText("Структурное обучение","Structural training"));
-    for(QString key:{"Learner","MC03Learner","Trainer","MC03Trainer","SpikeLearner","SpikeTrainer"})
-    {
-        bool multi=key.startsWith("MC");
-        QString type=multi?"NClassifier":key.startsWith("Spike")?"NSpikeClassifier":"NNeuron"+key;
-        auto* action=sub->addAction(type+(type.endsWith("Classifier")?" • "+(key.endsWith("Learner")?QString("Learner"):QString("Trainer")):"")+
-            (multi?" • 3/7/3":""));
-        action->setObjectName("new"+key);
-        QObject::connect(action,&QAction::triggered,&window,[&window,&app,key,type]{
-            try
-            {
-                if(app.GetProjectOpenFlag() && QMessageBox::question(&window,trText("Новый эксперимент","New experiment"),
-                    trText("Открыть новую конфигурацию? Сохрани текущую конфигурацию перед переключением.",
-                    "Open a new project? Save current work before switching."))!=QMessageBox::Yes) return;
-                auto path=copyTrainingTemplate(&app,key);
-                auto dest=QFileInfo(path).absolutePath();
-                window.loadProjectExternal(path);
-                if(app.GetProjectOpenFlag() && QDir(projectPath(&app))==QDir(dest))
-                    window.openComponentGuiFromScheme({"Subject",type,0});
-            }
-            catch(const std::exception& e){alert(&window,e);}
-        });
-    }
+    for(const auto* name:{"NNeuronLearner","NNeuronTrainer","NClassifier","NSpikeClassifier","NPCAClassifier"})
+        window.componentWorkspaces.insert(name,route);
 }
 }

@@ -44,7 +44,7 @@ private:
     void landing();
     void wizard(QString);
     void load(QString file,QString archive={},bool confirmed=false);
-    void attach();
+    void attach(UComponentGuiContext requested={});
     void remember(QString);
     bool confirm();
     void save();

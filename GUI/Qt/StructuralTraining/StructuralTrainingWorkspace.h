@@ -142,6 +142,11 @@ private:
     void completeRun();
     void ensureIdleChannel() const;
     void schedule();
+    void describeProtocol();
+    void showSteps(bool active);
+    int plannedJobs=0,finishedJobs=0;
+    double checkWindow=0;
+    QString stageProgress;
 };
-void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app);
+void routeTrainingComponents(UGEngineControlWidget&,std::function<void(const UComponentGuiContext&)>);
 }

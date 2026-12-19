@@ -195,12 +195,12 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
     QByteArray binary;
     QDataStream stream(&binary,QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_5_12);
-    QString table="iteration,time_s,effective,probe,rollback,D,S,peak_times_s,amplitudes_V,max_time_error_s,max_amplitude_error_V\n";
+    QString table="iteration,time_s,effective,probe,rollback,D,S,peak_times_s,amplitudes_U,max_time_error_s,max_amplitude_error_U\n";
     Values dt,du,potential;
     int index=0;
     for(const auto& record:r.history)
     {
-        dt.push_back(1e3*record.maxTimeError());du.push_back(1e3*record.maxAmplitudeError());
+        dt.push_back(1e3*record.maxTimeError());du.push_back(record.maxAmplitudeError());
         records.append(QJsonObject{{"seconds",record.time},{"graph",graph(record.structure)},{"peaks",array(record.peaks)},
             {"times",array(record.times)},{"effective",record.effective},{"probe",record.probe},{"rollback",record.rollback}});
         if(traces) serializeTrace(stream,record.trace);
@@ -215,7 +215,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         for(auto& train:spikes) a.append(QJsonObject{{"rises",array(train.rises)},{"peak",train.peak}});
         return a;
     };
-    QString responses="id,class,stage,threshold_V,or_threshold_V,window_s,output,spike_times_s,peak_V\n";
+    QString responses="id,class,stage,threshold_U,or_threshold_U,window_s,output,spike_times_s,peak_U\n";
     QString classification="id,stage,expected,native,first,most_spikes,potential\n";
     QString htmlRows;
     for(const auto& response:r.responses)
@@ -233,11 +233,11 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             {"seconds",response.seconds},{"threshold",response.threshold},{"outputThreshold",response.outputThreshold},{"outputs",outputs(response.outputs)},
             {"prototypes",outputs(response.prototypes)}});
         if(traces) serializeTrace(stream,response.trace);
-        if(potential.empty()) for(auto& f:response.trace) potential.push_back(1000*f.sum);
+        if(potential.empty()) for(auto& f:response.trace) potential.push_back(f.sum);
         QStringList peaks;
         for(int i=0;i<int(response.outputs.size());++i)
         {
-            auto& out=response.outputs[i];peaks<<num(out.peak*1000,5);
+            auto& out=response.outputs[i];peaks<<num(out.peak,5);
             responses+=QStringList{csv(id),csv(label),csv(stage),num(response.threshold,17),num(response.outputThreshold,17),num(response.seconds,17),
                 QString::number(i+1),csv(list(out.rises)),num(out.peak,17)}.join(',')+"\n";
         }
@@ -257,9 +257,9 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         "h2{font-size:19px;color:#007a75}section{display:flex;flex-wrap:wrap}figure{width:46%;margin:1% 3% 1% 0}"
         "table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:7px;text-align:left;border-bottom:1px solid #d5e0e5}"
         "tr:nth-child(even){background:#f4f8fa}small{color:#48677b}@media print{body{margin:0}figure,tr{break-inside:avoid}}</style>"
-        "<small>NEUROMODELER   /   %1</small><h1>%2</h1><p>%3 · %4 · %5 Hz · Δt %6 ms · θ %7 V</p>"
+        "<small>NEUROMODELER   /   %1</small><h1>%2</h1><p>%3 · %4 · %5 Hz · Δt %6 ms · θ %7</p>"
         "<h2>%8</h2><p>%9 s   •   %10   •   %11</p><p>D &nbsp; %12 → %13<br>S &nbsp; %14 → %15</p>"
-        "<section>%16</section><h2>%17</h2><table><thead><tr><th>ID</th><th>%18</th><th>%19</th><th>%20</th><th>mV</th></tr></thead>"
+        "<section>%16</section><h2>%17</h2><table><thead><tr><th>ID</th><th>%18</th><th>%19</th><th>%20</th><th>U</th></tr></thead>"
         "<tbody>%21</tbody></table><p><small>%22</small></p>")
         .arg(qs(r.id).toHtmlEscaped(),trText("Структурное обучение","Structural training"),qs(r.backend).toHtmlEscaped(),
              qs(r.pattern).toHtmlEscaped(),num(cfg.frequency),num(cfg.step*1000),num(cfg.threshold),
@@ -268,8 +268,8 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             trText("Эффективных ","Effective ")+QString::number(r.effective),numbers(r.initial.lengths),numbers(r.finalStructure.lengths),
             numbers(r.initial.synapses),numbers(r.finalStructure.synapses))
         .arg(svg(dt,trText("Рассогласование по итерациям, мс","Timing error by iteration, ms"),"#007e82")+
-            svg(du,trText("Ошибка амплитуды, мВ","Amplitude error, mV"),"#ce701a")+
-            svg(potential,trText("Первая проверка • сумма по тактам, мВ","First trial • soma sum by tick, mV"),"#4564a3"),
+            svg(du,trText("Ошибка амплитуды ΔU","Amplitude error ΔU"),"#ce701a")+
+            svg(potential,trText("Первая проверка • сумма U по тактам","First trial • sum of soma U by tick"),"#4564a3"),
             trText("Ответы сети","Network responses"),trText("Класс","Class"),trText("Этап","Stage"),
             trText("Активные классы","Active classes"),htmlRows,
             trText("Для сети графики обучения и D, S относятся к первому прототипу. Время измерено на общем канале.",
