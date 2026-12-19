@@ -1,0 +1,231 @@
+#pragma once
+#include "LabTrace.h"
+#include "../../../../../Rdk/GUI/Qt/ExperimentCatalog/ExperimentCatalog.h"
+#include "NeuronLabDiagram.h"
+namespace NMSDK::lab {
+void expandArticleProperties(Project&);
+QString cloneInhibitor(Project&);
+class NeuronLabWorkspace;
+class NeuronMonitorWidget:public QWidget {
+public:
+    NeuronLabWorkspace& w;
+    bool scheme;
+    QVector<QPair<QRect,QString>> targets;
+    int anchor=-1,offset=0;
+    void wheelEvent(QWheelEvent*) override;
+    NeuronMonitorWidget(NeuronLabWorkspace&,bool);
+    void paintEvent(QPaintEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
+    void drawGraph(QPainter&);
+    int laneHeight()const;
+    int laneCapacity()const;
+    void drawCells(QPainter&);
+    double at(int x);
+};
+struct ArticleExperimentWidget {
+    QTextBrowser* text;
+    QComboBox* lesson;
+};
+struct ExperimentComparisonWidget {
+    QComboBox *signal,*other,*input,*group;
+    QDoubleSpinBox *left,*right;
+    QLabel* summary;
+    QCheckBox *overlay,*zoom,*difference;
+    QTableWidget* results;
+};
+struct NeuronStructureEditor {
+    QComboBox *nodes,*source,*action,*dest;
+    QLineEdit *find,*watch;
+    QTableWidget* props;
+    QLabel* hint;
+    QCheckBox *pair,*more;
+    QVector<Project> undo,redo;
+};
+struct StimulusEditor {
+    QTableWidget* pulses;
+    QComboBox* source;
+    QDoubleSpinBox *start,*width,*period,*amplitude;
+    QSpinBox* count;
+    QWidget* line;
+};
+struct ExperimentSeriesWidget {
+    QComboBox *x,*y,*kind,*preset,*metric,*response;
+    QLineEdit *xs,*ys;
+    QSpinBox* repeats;
+    QTableWidget* rows;
+    QJsonObject plan;
+    QString folder;
+    int index=-1;
+    QWidget* chart;
+    QCheckBox* family;
+    QVector<QVector<QPointF>> curves;
+};
+// Keep the menu indicator out of the caption even with compact styles
+// that center the label in the entire tool button.
+class LabMenuButton final : public QToolButton {
+public:
+    explicit LabMenuButton(const QString& caption){
+        setText(caption);
+        setPopupMode(InstantPopup);
+        setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+    }
+    int arrowSize()const{return qMax(10,fontMetrics().height()*2/3);}
+    QSize sizeHint()const override{
+        return QToolButton::sizeHint().expandedTo(
+            QSize(fontMetrics().horizontalAdvance(text())+arrowSize()+18,fontMetrics().height()+8));
+    }
+    QSize minimumSizeHint()const override{return sizeHint();}
+protected:
+    void paintEvent(QPaintEvent*) override{
+        QStyleOptionToolButton opt;
+        initStyleOption(&opt);
+        opt.features=QStyleOptionToolButton::ToolButtonFeatures();
+        opt.subControls=QStyle::SC_ToolButton;
+        opt.text.clear();
+        QStylePainter painter(this);
+        painter.drawComplexControl(QStyle::CC_ToolButton,opt);
+        const int side=arrowSize();
+        auto caption=rect().adjusted(6,0,-side-12,0);
+        auto arrow=QRect(width()-side-6,(height()-side)/2,side,side);
+        painter.drawItemText(QStyle::visualRect(layoutDirection(),rect(),caption),Qt::AlignCenter,
+                             opt.palette,isEnabled(),text(),QPalette::ButtonText);
+        opt.rect=QStyle::visualRect(layoutDirection(),rect(),arrow);
+        painter.drawPrimitive(QStyle::PE_IndicatorArrowDown,opt);
+    }
+};
+
+class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogProvider, public experiments::IExperimentLauncher {
+public:
+    QSettings prefs{"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
+    experiments::ExperimentHomeWidget catalog;
+    QJsonObject catalogue() const override;
+    QString descriptionPath(const QJsonObject&) const override;
+    void launch(const QJsonObject& card,QString topic,QString) override {openCatalogExperiment(card,topic);}
+    void openStudy(QString path) override {openFile(path);}
+    ArticleExperimentWidget article;
+    ExperimentComparisonWidget cmp;
+    NeuronStructureEditor editor;
+    StimulusEditor stim;
+    ExperimentSeriesWidget series;
+    QStackedWidget* stack;
+    QWidget *landing,*work,*forms,*tool;
+    QSplitter *panels,*charts;
+    QTabWidget* tabs;
+    QComboBox *view,*speed;
+    QSlider* cursor;
+    QPlainTextEdit* notes;
+    QPushButton *play,*pause,*step,*stop,*saveButton,*back,*reset;
+    QDoubleSpinBox* duration;
+    QSpinBox* rate;
+    QLabel *status,*name,*time,*info;
+    NeuronMonitorWidget *scheme,*plot;
+    NeuronLabDiagram* diagram=nullptr;
+    QWidget *signalsBar,*limitsBar;
+    QPushButton *diagramButton,*panelButton;
+    int previousView=0,activeView=-1;
+    QProcess* process=nullptr;
+    QElapsedTimer clock;
+    QTimer replay;
+    Project model,original;
+    QJsonObject card;
+    Trace record,reference;
+    QString directory,selection,refPath,stderrText,edge,stage;
+    QJsonArray history;
+    bool paused=false,single=false,busy=false,requestedStop=false,changed=false;
+    int packet=256;
+    qint64 cpu=0;
+    explicit NeuronLabWorkspace(QWidget*);
+    ~NeuronLabWorkspace();
+    void guard(std::function<void()>);
+    QPushButton* button(QLayout*,QString,std::function<void()>,QString id={});
+    void setupCatalog();
+    void recent();
+    void showHome();
+    void openEntry(){catalog.openEntry();}
+    void openCatalogExperiment(const QJsonObject& entry,QString topicId={});
+    void newProject();
+    QJsonObject findCard(QString key) const {return catalog.findCard(key);}
+    void openFile(QString,QString selected={});
+    void attach(Project,QJsonObject,QString selected={},int initialView=-1);
+    void setReference(QString);
+    void explain();
+    void setupWork();
+    void layoutView();
+    void showDiagramPlot();
+    void showPanel(bool visible);
+    void saveLayout();
+    void resizeEvent(QResizeEvent*) override;
+    void buttons();
+    void setStatus(QString);
+    void launch(QString mode={},QString folder={});
+    void nextBlock();
+    void lines();
+    void finish(bool ok);
+    void cancel();
+    void clearRun();
+    void bindTrace();
+    void seek(double);
+    void moveEvent(int);
+    void metrics();
+    const Trace& current()const{return record.count()?record:reference;}
+    double timeAt() const{return current().val(cursor->value(),1);}
+    double left()const{return cmp.left->value()/1000.;}
+    double right()const{return cmp.right->value()/1000.;}
+    int channel()const{return current().col(cmp.signal->currentText());}
+    void setupEditor();
+    void rebuild(QString path={});
+    void properties();
+    void change(std::function<void(Project&)>,QString selected={});
+    void undo(bool);
+    void transform();
+    void setupStimulus();
+    void readStimulus();
+    void applyStimulus();
+    void setupSeries();
+    void seriesPreset();
+    void startSeries();
+    void runPoint();
+    void pointFinished(bool);
+    void seriesRows();
+    void openPoint(int);
+    void archive(QString dir={},QString state={});
+    void exportData(QString type);
+    void importData(QString file,bool ref);
+    void designer();
+    QJsonObject snapshot() const;
+};
+inline QDoubleSpinBox* number(double value,double low=0,double high=1000000,int decimals=4){
+    auto box=new QDoubleSpinBox;box->setRange(low,high);box->setDecimals(decimals);box->setValue(value);
+    box->setKeyboardTracking(false);box->setMinimumWidth(75);return box;
+}
+inline QComboBox* combo(QStringList values={}){
+    auto box=new QComboBox;box->addItems(values);box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    box->setMinimumContentsLength(5);box->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    return box;
+}
+inline QTableWidget* grid(QStringList labels){
+    auto t=new QTableWidget(0,labels.size());t->setHorizontalHeaderLabels(labels);t->setAlternatingRowColors(false);
+    t->verticalHeader()->setVisible(false);t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);t->horizontalHeader()->setStretchLastSection(true);
+    t->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);return t;
+}
+inline void row(QTableWidget* table,QStringList data){
+    int i=table->rowCount();table->insertRow(i);
+    for(int k=0;k<data.size();++k){auto cell=new QTableWidgetItem(data[k]);cell->setToolTip(data[k]);table->setItem(i,k,cell);}
+}
+inline QHBoxLayout* line(QVBoxLayout* l){auto h=new QHBoxLayout;l->addLayout(h);return h;}
+inline QLabel* wrap(QString text={}){auto x=new QLabel(text);x->setWordWrap(true);x->setTextInteractionFlags(Qt::TextSelectableByMouse);return x;}
+inline QVBoxLayout* panel(QTabWidget* tabs,QString name){
+    auto area=new QScrollArea;area->setFrameShape(QFrame::NoFrame);area->setWidgetResizable(true);
+    auto body=new QWidget;area->setWidget(body);auto l=new QVBoxLayout(body);l->setContentsMargins(5,6,5,6);
+    tabs->addTab(area,name);return l;
+}
+inline QScrollArea* strip(QWidget* w){
+    auto scroll=new QScrollArea;scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(w);scroll->setWidgetResizable(true);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll->setFixedHeight(w->sizeHint().height()+scroll->horizontalScrollBar()->sizeHint().height());
+    return scroll;
+}
+}

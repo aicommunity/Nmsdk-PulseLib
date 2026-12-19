@@ -1,0 +1,98 @@
+#include "TrainingCatalog.h"
+#include "PatternDatasetWidget.h"
+#include <QCryptographicHash>
+namespace NMSDK::structural::ui {
+QJsonObject TrainingCatalog::catalogue() const {
+    const auto path=root+"/StructuralTraining/Catalog/catalog.json";
+    if(!QFileInfo::exists(path))return {};
+    const auto data=QJsonDocument::fromJson(readFile(path)).object();
+    require(data["version"].toInt()==1 && !data["projects"].toArray().isEmpty(),
+            trText("Не удалось прочитать каталог обучения.","Cannot read the training catalogue."));
+    return data;
+}
+QString TrainingCatalog::descriptionPath(const QJsonObject& entry) const {
+    return QFileInfo(root+"/"+entry["path"].toString()).absolutePath()+"/README.md";
+}
+namespace {
+QJsonObject find(const QJsonArray& rows,QString id){
+    for(auto item:rows)if(item.toObject()["id"].toString()==id)return item.toObject();
+    return {};
+}
+QJsonArray delays(const QJsonArray& iris,QString id){
+    if(id=="mean"){
+        auto a=delays(iris,"51"),b=delays(iris,"61");
+        QJsonArray avg;
+        for(int i=0;i<5;++i)avg.append((a.at(i).toDouble()+b.at(i).toDouble())*.5);
+        return avg;
+    }
+    return iris.at(id.toInt()-1).toObject()["pattern"].toArray();
+}
+QByteArray makeDataset(const QJsonObject& card,const QJsonArray& iris){
+    QJsonArray rows;
+    auto target=card["target"].toString(),next=card["additional"].toString();
+    auto add=[&](QString id,bool train){
+        const auto label=id=="mean"?2:iris.at(id.toInt()-1).toObject()["class"].toInt();
+        const auto pattern=delays(iris,id);
+        require(pattern.size()==5,"Invalid Iris vector");
+        if(!train)for(auto row:rows)
+            if(row.toObject()["split"].toInt()==0 && row.toObject()["pattern"].toArray()==pattern)return;
+        rows.append(QJsonObject{{"id",id},{"class",QString::number(label)},{"pattern",pattern},
+            {"split",train?0:2},{"role",0}});
+    };
+    add(target,true);
+    if(!next.isEmpty())add(next,true);
+    for(int id=1;id<=iris.size();++id)add(QString::number(id),false);
+    auto raw=QJsonDocument(QJsonObject{{"schema","pulse.patterns/1"},{"units","s"},{"dataset",rows}}).toJson();
+    decodeDataset(raw).validate();
+    return raw;
+}
+}
+QString TrainingCatalog::prepare(const QJsonObject& data,const QJsonObject& card,QString topic,QString paper,QString base) const {
+    const auto name=card["name"].toString();
+    const auto path=card["path"].toString();
+    const auto source=QFileInfo(root+"/"+path).absolutePath();
+    require(!name.isEmpty() && !name.contains('/') && !name.contains('\\') && !path.contains("..")
+            && QDir::isRelativePath(path) && !path.isEmpty(),"Invalid catalogue entry");
+    if(base.isEmpty())base=root+"/Users/StructuralTraining";
+    require(QDir().mkpath(base),base);
+    QTemporaryDir copy(base+"/"+name+"-XXXXXX");
+    require(copy.isValid(),copy.errorString());
+    const auto dest=copy.path()+"/";
+    auto files=card["files"].toObject();
+    for(auto i=files.constBegin();i!=files.constEnd();++i){
+        auto file=i.key();
+        require(QFileInfo(file).fileName()==file && !file.contains('\\'),file);
+        auto bytes=readFile(source+"/"+file);
+        auto actual=QCryptographicHash::hash(QByteArray(bytes).replace("\r\n","\n"),QCryptographicHash::Sha256).toHex();
+        require(QString::fromLatin1(actual)==i.value().toString(),
+            trText("Изменился исходный файл. Обнови каталог или открой конфигурацию отдельно. ",
+                   "Source file changed. Refresh the catalogue or open the configuration separately. ")+file);
+        // A legacy one-class diagram serialized a dangling lateral link.
+        // Match the exact reviewed XML fragment after checking the original hash.
+        if(file=="Model_00.xml" && card.contains("omitLink")){
+            auto link=card["omitLink"].toString().toUtf8();
+            bytes.replace("\r\n","\n");
+            require(!link.isEmpty() && bytes.count(link)==1 && bytes.count("ULinksList\" Size=\"78\"")==1,
+                    "Unexpected legacy link table");
+            bytes.replace(link,"").replace("ULinksList\" Size=\"78\"","ULinksList\" Size=\"77\"");
+        }
+        writeFile(dest+(file.toLower()=="project.ini"?QString("project.ini"):file),bytes);
+    }
+    require(QFileInfo::exists(dest+"project.ini"),path);
+    if(!files.contains("patterns.json") && card.contains("target"))
+        writeFile(dest+"patterns.json",makeDataset(card,data["iris"].toArray()));
+    if(topic.isEmpty())topic=card["topics"].toArray().first().toString();
+    if(paper.isEmpty())for(auto p:data["publications"].toArray())
+        if(p.toObject()["experiments"].toObject().contains(topic)){paper=p.toObject()["id"].toString();break;}
+    auto context=card;
+    context["topic"]=find(data["articles"].toArray(),topic);
+    context["publication"]=find(data["publications"].toArray(),paper);
+    context["bibliography"]=data["bibliography"];
+    context["metrics"]=data["metrics"];
+    if(QFileInfo::exists(dest+"patterns.json"))context["datasetHash"]=QString::fromLatin1(
+        QCryptographicHash::hash(readFile(dest+"patterns.json"),QCryptographicHash::Sha256).toHex());
+    writeFile(dest+"catalog-link.json",QJsonDocument(context).toJson());
+    copy.setAutoRemove(false);
+    return dest+"project.ini";
+}
+}

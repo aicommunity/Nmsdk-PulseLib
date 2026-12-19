@@ -31,6 +31,28 @@ See file license.txt for more information
 namespace NMSDK {
 
 namespace {
+
+// Research lifecycle factor: initialize newly built descendants only.
+// No reset, stimulus, parameter, or stopping-criterion change is made here.
+bool InitNewTrainingComponents(UContainer* node)
+{
+ if(!node)
+  return false;
+ if(node->GetActivity() && !node->IsInit())
+ {
+  node->Init();
+  if(!node->IsInit())
+   return false;
+ }
+ for(int i = 0; i < node->GetNumComponents(); ++i)
+ {
+  auto child = node->GetComponentByIndex(i);
+  if(child && !InitNewTrainingComponents(child.Get()))
+   return false;
+ }
+ return true;
+}
+
 constexpr double kThresholdEpsilon = 1.0e-6;
 constexpr double kMinIterationLength = 1.0e-6;
 }
@@ -488,6 +510,18 @@ bool NNeuronTrainer::BuildStructure(int structure_build_mode, const string &puls
 		}
 		neuron->Reset();
 	}
+	else
+	{
+		// Rebind the runtime pointer when a saved, already-trained neuron is
+		// loaded. This member is not serialized, but CalculateProcess() uses it
+		// even when structural training is disabled.
+		neuron = GetComponentL<NPulseNeuron>(std::string("Neuron"), true);
+		if(!neuron)
+		{
+			LogMessageEx(RDK_EX_ERROR, __FUNCTION__, "Trained neuron component is missing.");
+			return false;
+		}
+	}
 
 	// Добаляем связи между генератором и синапсами
 	if(!neuron)
@@ -511,9 +545,16 @@ bool NNeuronTrainer::AReset(void)
  if(!n_in)
   return true;
 
- UEPtr<NLTZone> ltzone=n_in->GetComponentL<NLTZone>("LTZone");
+ // Component pointers are runtime-only and are not restored from saved model
+ // data. Rebind before the trainer's next calculation after a project reset.
+ neuron = n_in;
+
+ UEPtr<NLTZone> ltzone=n_in->GetComponentL<NLTZone>("LTZone", true);
  if(!ltzone)
-  return true;
+ {
+  LogMessageEx(RDK_EX_ERROR, __FUNCTION__, "Neuron LTZone component is missing after reset.");
+  return false;
+ }
 
  ltzone->Threshold = LTZThreshold;
 
@@ -1493,6 +1534,8 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 				synapse->Resistance = SynapseResistanceStep;
 
 				neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 			}
 			// Удаляем синапс
 			else if(dend_status[i] == -2)
@@ -1519,6 +1562,8 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 
 
 				neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 			}
 		}
 
@@ -1608,6 +1653,7 @@ bool NNeuronTrainer::SomaSynapseNormalization(void)
 
 		// Флаг первой итерации (необходим для замера времени начала расчёта)
 		is_first_iter = true;
+        ++completedPresentations_;
 
 		return true;
 	}
@@ -1653,6 +1699,8 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 			DendriteLength[i] = 1;
 		}
 		neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 
 		// Параметры для синхронизации по времени
 		is_need_to_build = false; // Флаг необходимости досабрать нейрон
@@ -1742,6 +1790,8 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 					{
 						neuron->NumDendriteMembraneParts = DendriteLength[i];
 						neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 					}
 				}
 				else
@@ -1753,6 +1803,8 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 					dend_length[i]++;
 					neuron->NumDendriteMembranePartsVec = dend_length;
 					neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 
                     int temp_length2=neuron->NumDendriteMembranePartsVec[i];
                     if(dend_length[i] != temp_length2)
@@ -1782,6 +1834,8 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
                  BreakLink(MakeSourceName(i+1),"Output",synapse->GetLongName(this),"Input");
 
 				neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 			}
 			// Укорачиваем дендрит
 			else if(dend_status[i] == -1)
@@ -1813,6 +1867,8 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 						neuron->NumDendriteMembranePartsVec = dend_length;
 					}
 					neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
                     int temp_length2=neuron->NumDendriteMembranePartsVec[i];
                     if(temp_length1 != temp_length2)
                     {
@@ -1840,6 +1896,8 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
                  BreakLink(MakeSourceName(i+1),"Output",synapse->GetLongName(this),"Input");
 
 				neuron->Reset();
+                if(!InitNewTrainingComponents(neuron.Get()))
+                 return false;
 			}
 		}
 
@@ -1929,6 +1987,7 @@ bool NNeuronTrainer::SomaSynchronizePattern(void)
 
 		// Флаг первой итерации (необходим для замера времени начала расчёта)
 		is_first_iter = true;
+        ++completedPresentations_;
 
 		return true;
 	}
@@ -1943,8 +2002,6 @@ bool NNeuronTrainer::CalculateProcess(void)
 	bool res(true);
 	//static bool first_iter = 1;//теперь флаг в конструкторе
 	static MDMatrix<double> auto_puttern;
-	static ofstream fout("C:\\Test_out2.txt"); // брать оттуда где проект
-	static ifstream fin("C:\\Test.txt");// сохранять туда же где и проект?
 	static double local_trainigLTZtresh = 0;
 
 	if (EnableDebug && RDK::GetLogger())
@@ -2014,6 +2071,7 @@ bool NNeuronTrainer::CalculateProcess(void)
 	// Проверяем необходимость обучения
 	if(CalculateMode==5)
 	{
+		static ofstream fout("C:\\Test_out2.txt");
 		static double time_spike = 0;
 		if(!IsNeedToTrain)
 		{

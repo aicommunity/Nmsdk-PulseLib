@@ -26,12 +26,15 @@ private slots:
     void onApplyClicked();
     void onResetClicked();
     void onCalculateClicked();
+    void onRebuildClicked();
 
 private:
+    bool applyForm();
     UComponentGuiContext m_context;
     UParameterFormEdits m_edits;
 
     QComboBox* m_calculateModeCombo = nullptr;
+    QComboBox* m_compatibility = nullptr;
     QCheckBox* m_needToTrainCheck = nullptr;
     QDoubleSpinBox* m_delaySpin = nullptr;
     QDoubleSpinBox* m_spikesFrequencySpin = nullptr;
@@ -42,11 +45,13 @@ private:
     QDoubleSpinBox* m_synapseResistanceStepSpin = nullptr;
     QCheckBox* m_experimentModeCheck = nullptr;
     QSpinBox* m_experimentNumSpin = nullptr;
+    QCheckBox* m_useAutoPresetCheck = nullptr;
     QCheckBox* m_enableDebugCheck = nullptr;
 
     QPushButton* m_applyButton = nullptr;
     QPushButton* m_resetButton = nullptr;
     QPushButton* m_calculateButton = nullptr;
+    QPushButton* m_rebuildButton = nullptr;
 };
 
 #endif // PULSELIBNEURONLEARNERCOMPONENTCONTROLLERWIDGET_H
