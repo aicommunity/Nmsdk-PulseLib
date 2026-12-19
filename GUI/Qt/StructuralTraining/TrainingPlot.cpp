@@ -3,6 +3,10 @@
 #include <QMouseEvent>
 #include <QPainterPath>
 #include <cmath>
+#include <QHelpEvent>
+#include <QToolTip>
+#include <QTextBrowser>
+#include <QKeyEvent>
 
 namespace NMSDK::structural::ui
 {
@@ -10,6 +14,11 @@ TrainingPlot::TrainingPlot(const QString& name, QWidget* parent) : QWidget(paren
 {
     setObjectName(name);
     setMouseTracking(true);
+    if(name=="waveform" || name.startsWith("convergence")){
+        setFocusPolicy(Qt::StrongFocus);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(this,&QWidget::customContextMenuRequested,this,[this]{showLegend();});
+    }
     setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
 }
 QColor TrainingPlot::color(int i)
@@ -17,19 +26,134 @@ QColor TrainingPlot::color(int i)
     static const char* palette[] = {"#007e82","#d76c18","#426ac0","#9b49aa","#638a19","#bf3455","#54677b"};
     return QColor(palette[i%7]);
 }
-void TrainingPlot::showLines(std::vector<Line> data, const QString& x, const QString& y)
+void TrainingPlot::showLines(std::vector<Line> data, const QString& x, const QString& y,QString id,int window)
 {
     rows.clear();
     structure = {};
     lines = std::move(data);
     xLabel=x; yLabel=y;
+    key=id+"|"+y;
+    xMin=1e300;xMax=-1e300;
+    extents.clear();
+    for(const auto& l:lines){
+        RDK::Plot::Extent e;
+        e.role=l.role;
+        for(auto pt:l.points)if(std::isfinite(pt.x())){
+            xMin=std::min(xMin,pt.x());xMax=std::max(xMax,pt.x());e.add(pt.y());
+        }
+        extents.push_back(e);
+    }
+    recalculate(window);
     setAccessibleName(y+" / "+x);
     update();
+}
+void TrainingPlot::scaleMode(int next)
+{
+    if(mode==next)return;
+    mode=next;
+    for(auto& state:ranges)state.locked=false;
+    if(next==2 && !lines.empty()){
+        ranges[key].fixed=range;
+        ranges[key].locked=true;
+    }
+    recalculate(0);update();
+}
+void TrainingPlot::recalculate(int window)
+{
+    markers.clear(); captions.clear();plotImage=QPixmap();
+    if(lines.empty())return;
+    auto& state=ranges[key];
+    const bool complete=window>state.last;
+    if(complete)state.last=window;
+    auto full=RDK::Plot::StableRange::fit(extents,false);
+    if(full.lo==full.hi)full.hi=1;
+    // Ignore sub-nanovolt noise in the amplitude vote. Samples and full
+    // ranges are kept intact, including in an entirely sub-floor trace.
+    range=state.automatic.update(extents,complete,(yLabel=="мВ" || yLabel=="mV")?1.e-6:0.);
+    if(mode==1 || key.startsWith("digital"))range=full;
+    if(yLabel=="D" || yLabel=="S")range.hi=std::ceil(range.hi);
+    if(focusPositive && mode==0 && range.hi>0 && range.lo<-.1*range.hi)
+        range.lo=-.1*range.hi;
+    if(mode==2){
+        if(!state.locked){state.fixed=range;state.locked=true;}
+        range=state.fixed;
+    }
+    for(int i=0;i<int(lines.size());++i){
+        if(extents[i].lo>=range.lo && extents[i].hi<=range.hi) continue;
+        int direction=0;
+        for(auto pt:lines[i].points){
+            int d=(!std::isfinite(pt.x()) || !std::isfinite(pt.y()))?0:pt.y()>range.hi?1:pt.y()<range.lo?-1:0;
+            if(d && direction!=d)markers.push_back({i,pt,d>0});
+            else if(d && d*pt.y()>d*markers.back().peak.y())markers.back().peak=pt;
+            direction=d;
+        }
+    }
+    setAccessibleDescription(trText("F2 — легенда. Выходов за границы • ","F2 for legend. Clipped intervals • ")+QString::number(markers.size()));
+}
+QString TrainingPlot::describe(int i) const
+{
+    const auto& l=lines.at(i);
+    return l.name+" · "+l.description+" ["+yLabel+"]"+
+        (l.dashed?trText(" · первая итерация, пунктир"," · first iteration, dashed"):trText(" · сплошная"," · solid"));
+}
+QString TrainingPlot::markerText(const Marker& m) const
+{
+    return describe(m.line)+(m.top?" ↑ ":" ↓ ")+num(m.peak.y(),17)+" "+yLabel+" · "+num(m.peak.x(),17)+" "+xLabel;
+}
+QStringList TrainingPlot::readings() const
+{
+    QStringList values;
+    for(int i=0;i<int(lines.size());++i)values<<describe(i);
+    for(const auto& m:markers)values<<markerText(m);
+    return values;
+}
+void TrainingPlot::showLegend()
+{
+    auto* dialog=new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(trText("Сигналы и выходы за границы","Signals and clipped values"));
+    dialog->resize(580,310);
+    auto* layout=new QVBoxLayout(dialog);
+    auto* text=new QTextBrowser;
+    layout->addWidget(text);
+    for(int i=0;i<int(lines.size());++i)
+        text->append("<span style='color:"+color(objectName()=="convergenceAmplitude"?1:i).name()+"'>■</span> "+describe(i).toHtmlEscaped());
+    for(const auto& m:markers)text->append(markerText(m).toHtmlEscaped());
+    if(lines.empty())text->setPlainText(emptyText);
+    text->moveCursor(QTextCursor::Start);
+    dialog->show();
+}
+bool TrainingPlot::event(QEvent* e)
+{
+    if(e->type()==QEvent::PaletteChange || e->type()==QEvent::FontChange ||
+       e->type()==QEvent::StyleChange || e->type()==QEvent::Resize)plotImage=QPixmap();
+    if(e->type()==QEvent::Leave){cursor=QPoint(-1,-1);update();}
+    if(e->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(e)->key()==Qt::Key_F2 && !lines.empty()){
+        showLegend();return true;
+    }
+    if(e->type()==QEvent::ToolTip && !lines.empty()){
+        auto* ev=static_cast<QHelpEvent*>(e);
+        QStringList tips;
+        for(auto& c:captions)if(c.first.contains(ev->pos()))tips<<describe(c.second);
+        for(auto& m:markers){
+            const auto x=bounds.left()+bounds.width()*(m.peak.x()-xMin)/(xMax==xMin?1.:xMax-xMin);
+            if(std::abs(x-ev->pos().x())<9 && std::abs((m.top?bounds.top():bounds.bottom())-ev->pos().y())<12)
+                tips<<markerText(m);
+        }
+        if(tips.isEmpty() && ev->pos().y()<bounds.top())tips=readings();
+        if(!tips.isEmpty()){
+            QToolTip::showText(ev->globalPos(),tips.mid(0,8).join("\n")+trText("\nF2 — все сигналы","\nF2 — all signals"),this);
+            return true;
+        }
+    }
+    return QWidget::event(e);
 }
 void TrainingPlot::showRaster(const std::vector<SpikePattern>& patterns, double dt)
 {
     showLines({},trText("мс","ms"),trText("Вход","Input"));
-    rows = patterns;
+    rows = patterns; pending=false;drag=-1;
+    xMin=0;xMax=10;
+    for(const auto& row:rows)for(double v:row.seconds)xMax=std::max(xMax,1100*v);
     step = dt;
     const int fh=fontMetrics().height();
     setMinimumHeight(std::max(96, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+18));
@@ -49,14 +173,46 @@ double TrainingPlot::xValue(int x) const
 void TrainingPlot::paintEvent(QPaintEvent*)
 {
     QPainter p(this);
+    if(lines.empty()){paintData(p);return;}
+    // Cursor motion should only composite a cached image and the cursor.
+    // Allocate at device resolution, including fractional screen scales.
+    const auto ratio=devicePixelRatioF();
+    const QSize pixels(int(std::ceil(width()*ratio)),int(std::ceil(height()*ratio)));
+    if(plotImage.size()!=pixels || plotImage.devicePixelRatioF()!=ratio){
+        plotImage=QPixmap(pixels);
+        plotImage.setDevicePixelRatio(ratio);
+        plotImage.fill(palette().base().color());
+        QPainter imagePainter(&plotImage);
+        imagePainter.setFont(font());
+        paintData(imagePainter);
+    }
+    p.drawPixmap(0,0,plotImage);
+    if(bounds.contains(cursor)){
+        p.setPen(QPen(palette().text().color(),1,Qt::DotLine));
+        p.drawLine(QPointF(cursor.x(),bounds.top()),QPointF(cursor.x(),bounds.bottom()));
+        const QString value=num(xValue(cursor.x()),6)+" "+xLabel;
+        const double w=fontMetrics().horizontalAdvance(value)+12;
+        QRectF tip(std::clamp(cursor.x()-w/2,0.,std::max(0.,width()-w)),
+                   bounds.bottom()+2,w,fontMetrics().height()+2);
+        p.fillRect(tip,palette().base());p.drawText(tip,Qt::AlignCenter,value);
+    }
+}
+void TrainingPlot::paintData(QPainter& p)
+{
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(rect(),palette().base());
     const auto ink = palette().text().color();
     auto faint = ink; faint.setAlpha(36);
     p.setPen(ink);
-    const int fh = fontMetrics().height();
+    const bool metric=!lines.empty() && xLabel=="№" && lines.size()==1 && lines.front().name.startsWith("Δ");
+    auto font=p.font();
+    if(metric && height()<110){
+        font.setPixelSize(std::clamp(height()/5,11,15));
+        p.setFont(font);
+    }
+    const int fh = p.fontMetrics().height();
     auto label = [&](const QRectF& r, const QString& text, int align = Qt::AlignCenter) {
-        p.drawText(r,align,fontMetrics().elidedText(text,Qt::ElideRight,int(r.width())));
+        p.drawText(r,align,p.fontMetrics().elidedText(text,Qt::ElideRight,int(r.width())));
     };
     if (!structure.lengths.empty())
     {
@@ -94,40 +250,40 @@ void TrainingPlot::paintEvent(QPaintEvent*)
     if (!raster && lines.empty())
     {
         p.setPen(palette().placeholderText().color());
+        if(objectName()=="convergenceAmplitude")return;
         p.drawText(rect().adjusted(12,10,-12,-10), Qt::AlignCenter|Qt::TextWordWrap,
-            trText("Выбери паттерн и запусти эксперимент","Select a pattern and start an experiment"));
+            emptyText.isEmpty()?trText("Выбери паттерн и запусти эксперимент","Select a pattern and start an experiment"):emptyText);
         return;
     }
 
-    double lo=0, hi=0;
-    xMin=1e300; xMax=-1e300;
-    if (raster)
-    {
-        xMin=0; xMax=10;
-        for(auto& row:rows) for(double v:row.seconds) xMax=std::max(xMax,1100*v);
+    const double lo=range.lo, hi=range.hi;
+    if(xMax<xMin)return;
+    const bool integers=xLabel=="№";
+    int ny=std::clamp((height()-2*fh-20)/std::max(28,fh+6),1,6);
+    if(yLabel=="D" || yLabel=="S"){
+        ny=std::min(ny,std::max(1,int(hi)));
+        while(ny>1 && int(hi)%ny)--ny;
     }
-    else for(const auto& l:lines) for(const auto& pt:l.points)
-    {
-        xMin=std::min(xMin,pt.x()); xMax=std::max(xMax,pt.x());
-        hi=std::max(hi,pt.y()); lo=std::min(lo,pt.y());
-    }
-    if(xMax<xMin) return;
-    if(xMax==xMin) xMax=xMin+1;
-    if(focusPositive && hi>0 && lo<-.1*hi) lo=-.1*hi;
-    if(hi==lo) hi=lo+1;
-    const int ny=std::clamp((height()-2*fh-20)/std::max(28,fh+6),1,6);
-    int left=fontMetrics().horizontalAdvance(trText("Кал.","Cal."))+8;
-    if(!raster)for(int i=0;i<=ny;++i)
-        left=std::max(left,fontMetrics().horizontalAdvance(num(lo+(hi-lo)*i/ny,4))+8);
+    int left=raster?fontMetrics().horizontalAdvance(trText("Кал.","Cal."))+8:
+        fontMetrics().horizontalAdvance("-8.888e+08")+8;
     left=std::max(left,fontMetrics().horizontalAdvance(xLabel)+30);
-    bounds=QRectF(left,fh+7,width()-left-12,height()-2*fh-18);
+    const int metricWidth=metric?p.fontMetrics().horizontalAdvance("ΔU, mV")+12:0;
+    if(metric){
+        left=metricWidth+p.fontMetrics().horizontalAdvance("-8.88e+08")+8;
+        bounds=QRectF(left,fh/2+2,width()-left-18,height()-2*fh-6);
+        ny=std::clamp(int(bounds.height()/(fh+3)),1,6);
+    }else bounds=QRectF(left,fh+7,width()-left-12,height()-2*fh-18);
     if(bounds.width()<5 || bounds.height()<5 || width()<68)return;
-    auto X=[&](double v){ return bounds.left()+bounds.width()*(v-xMin)/(xMax-xMin); };
-    auto Y=[&](double v){ return bounds.bottom()-bounds.height()*(v-lo)/(hi-lo); };
+    auto X=[&](double v){return bounds.left()+bounds.width()*(v-xMin)/(xMax==xMin?1.:xMax-xMin);};
+    auto Y=[&](double v){return bounds.bottom()-bounds.height()*(v-lo)/(hi-lo);};
     const int nx=std::clamp(int(bounds.width()/82),1,8);
+    double previous=-1e300;
     for(int i=0;i<=nx;++i)
     {
         auto v=xMin+(xMax-xMin)*i/nx;
+        if(integers)v=std::round(v);
+        if(v==previous)continue;
+        previous=v;
         p.setPen(faint);
         p.drawLine(QPointF(X(v),bounds.top()),QPointF(X(v),bounds.bottom()));
         p.setPen(ink);
@@ -135,7 +291,12 @@ void TrainingPlot::paintEvent(QPaintEvent*)
         label({tx,bounds.bottom()+5,66,double(fh)},num(v,4));
     }
     p.setPen(ink);
-    label({3,2,double(std::max(width()/3,82)),double(fh)},yLabel,Qt::AlignLeft);
+    if(metric){
+        QRectF box(3,0,metricWidth-4,bounds.bottom());
+        p.setPen(color(objectName()=="convergenceAmplitude"?1:0));
+        label(box,lines.front().name,Qt::AlignLeft|Qt::AlignVCenter);
+        p.setPen(ink);
+    }else label({3,2,double(std::max(width()/3,82)),double(fh)},yLabel,Qt::AlignLeft);
     label({4,bounds.bottom()+4,38,double(fh)},xLabel);
     if(raster)
     {
@@ -150,16 +311,20 @@ void TrainingPlot::paintEvent(QPaintEvent*)
             for(int j=int(rows.size())-1;j>=0;--j)
             {
                 if (i>=int(rows[j].seconds.size())) continue;
-                const double t=drag==i && !j ? dragTime : rows[j].seconds[i];
+                const double t=drag==i && j==activeRow ? dragTime : rows[j].seconds[i];
                 auto c=color(j);
-                c.setAlpha(j ? 140 : 255);
-                p.setPen(QPen(c,j?1.6:3));
+                c.setAlpha(j!=activeRow ? 140 : 255);
+                p.setPen(QPen(c,j!=activeRow?1.6:3));
+                if(i==activeInput && j==activeRow)
+                    p.drawEllipse(QPointF(X(1000*t),y),5,5);
                 p.drawLine(QPointF(X(1000*t),y-7),QPointF(X(1000*t),y+7));
             }
         }
         p.setPen(color(0));
         label({bounds.left()+38,2,bounds.width()-38,double(fh)},drag<0 ?
-              qs(rows.front().id)+"  "+trText("• перетащи импульс","• drag a spike") :
+              "ID "+qs(rows.at(std::clamp(activeRow,0,int(rows.size())-1)).id)+" · "+
+              (activeInput==n-1?trText("Кал.","Cal."):trText("Вход ","Input ")+QString::number(activeInput+1))+
+              " · "+num(rows.at(std::clamp(activeRow,0,int(rows.size())-1)).seconds.at(std::clamp(activeInput,0,n-1))*1000,9)+" "+xLabel :
               num(dragTime*1e3)+" → "+num(std::round(dragTime/step)*step*1e3),Qt::AlignRight);
         return;
     }
@@ -170,53 +335,93 @@ void TrainingPlot::paintEvent(QPaintEvent*)
         p.setPen(faint);
         p.drawLine(QPointF(bounds.left(),Y(v)),QPointF(bounds.right(),Y(v)));
         p.setPen(ink);
-        label({0,Y(v)-fh*.5,double(left-5),double(fh)},num(v,4),Qt::AlignRight|Qt::AlignVCenter);
+        label({double(metricWidth),Y(v)-fh*.5,double(left-metricWidth-5),double(fh)},num(v,4),Qt::AlignRight|Qt::AlignVCenter);
     }
+    captions.clear();
+    if(metric)captions.append(qMakePair(QRectF(0,0,metricWidth,bounds.bottom()),0));
     int lx=width()-6;
     for(int i=0;i<int(lines.size());++i)
     {
         const auto& l=lines[i];
-        p.setPen(QPen(color(i),1.65,l.dashed?Qt::DashLine:Qt::SolidLine));
+        p.setPen(QPen(color(objectName()=="convergenceAmplitude"?1:i),1.65,l.dashed?Qt::DashLine:Qt::SolidLine));
         QPolygonF scaled;
-        for (const auto& pt:l.points) scaled << QPointF(X(pt.x()),Y(pt.y()));
+        scaled.reserve(l.points.size());
+        auto flush=[&]{
+            if(scaled.size()==1)p.drawEllipse(scaled.front(),3,3);
+            else if(!scaled.isEmpty())p.drawPolyline(scaled);
+            scaled.clear();
+        };
         p.save(); p.setClipRect(bounds.adjusted(-2,-2,2,2));
-        if(scaled.size()==1) p.drawEllipse(scaled.front(),3,3);
-        else p.drawPolyline(scaled);
+        for(const auto& pt:l.points){
+            if(std::isfinite(pt.x()) && std::isfinite(pt.y()))scaled<<QPointF(X(pt.x()),Y(pt.y()));
+            else flush();
+        }
+        flush();
         p.restore();
+        if(metric)continue;
         int lw=fontMetrics().horizontalAdvance(l.name)+14;
         if(lx-lw>width()/3)
         {
             lx-=lw;
-            label({double(lx),1,double(lw),double(fh+2)},l.name);
+            QRectF box(double(lx),1,double(lw),double(fh+2));
+            captions.append(qMakePair(box,i));
+            label(box,l.name);
+        }else if(lx>width()/3){
+            label({double(width()/3),0,double(lx-width()/3),double(fh+2)},"…");
+            lx=0;
         }
     }
-    if(bounds.contains(cursor))
-    {
-        p.setPen(QPen(ink,1,Qt::DotLine));
-        p.drawLine(QPointF(cursor.x(),bounds.top()),QPointF(cursor.x(),bounds.bottom()));
-        label({bounds.left(),bounds.bottom()+fh+4,bounds.width(),double(fh)},num(xValue(cursor.x()),5)+" "+xLabel);
+    for(const auto& m:markers){
+        double x=X(m.peak.x()),y=m.top?bounds.top():bounds.bottom(),h=m.top?8:-8;
+        p.setBrush(color(objectName()=="convergenceAmplitude"?1:m.line));p.setPen(ink);
+        p.drawPolygon(QPolygonF()<<QPointF(x,y)<<QPointF(x-5,y+h)<<QPointF(x+5,y+h));
     }
+
 }
 void TrainingPlot::mousePressEvent(QMouseEvent* e)
 {
     if (!structure.lengths.empty() && selected)
         selected(std::clamp(int((e->y()-32)*int(structure.lengths.size())/(height()-46.)),0,int(structure.lengths.size())-1));
-    if (rows.empty() || !bounds.contains(e->pos()) || e->button()!=Qt::LeftButton) return;
-    drag=std::min(int(rows.front().seconds.size())-1,int((e->y()-bounds.top())*rows.front().seconds.size()/bounds.height()));
-    dragTime=xValue(e->x())*.001;
-    update();
+    if (rows.empty() || rows.front().seconds.empty() || !bounds.contains(e->pos()) || e->button()!=Qt::LeftButton) return;
+    const int count=int(rows.front().seconds.size());
+    const int input=std::clamp(int((e->y()-bounds.top())*count/bounds.height()),0,count-1);
+    QList<int> hits;
+    for(int row=0; row<int(rows.size()); ++row)
+        if(std::abs(spikePoint(row,input).x()-e->x())<=6) hits.append(row);
+    if(hits.isEmpty())return;
+    int row=hits.first();
+    if(hits.size()>1){
+        QMenu menu(this);
+        for(int index:hits)
+            menu.addAction(qs(rows[index].id)+" · "+num(rows[index].seconds[input]*1000,12)+" "+xLabel)->setData(index);
+        auto action=menu.exec(mapToGlobal(e->pos()));
+        if(!action)return;
+        row=action->data().toInt();
+    }
+    highlight(row,input);
+    if(picked)picked(row,input);
+    pressed=e->pos();pending=hits.size()==1;
+}
+QPoint TrainingPlot::spikePoint(int row,int input) const
+{
+    const auto& times=rows.at(row).seconds;
+    return QPointF(bounds.left()+bounds.width()*1000*times.at(input)/xMax,
+                   bounds.top()+bounds.height()*(input+.5)/times.size()).toPoint();
 }
 void TrainingPlot::mouseMoveEvent(QMouseEvent* e)
 {
     cursor=e->pos();
-    if (drag>=0) dragTime=xValue(e->x())*.001;
+    if(pending && (e->buttons()&Qt::LeftButton) &&
+       (cursor-pressed).manhattanLength()>=QApplication::startDragDistance())drag=activeInput;
+    if(drag>=0)dragTime=xValue(e->x())*.001;
     update();
 }
-void TrainingPlot::mouseReleaseEvent(QMouseEvent*)
+void TrainingPlot::mouseReleaseEvent(QMouseEvent* e)
 {
+    if(e->button()!=Qt::LeftButton)return;
     const int input=drag;
-    drag=-1;
-    if(input>=0 && moved) moved(input,dragTime);
+    drag=-1;pending=false;
+    if(input>=0 && moved)moved(input,xValue(e->x())*.001);
     update();
 }
 }

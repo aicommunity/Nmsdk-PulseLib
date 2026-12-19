@@ -34,6 +34,13 @@ private:
     TrainingPlot* raster;
     QComboBox* units;
     QLabel* status;
+    QComboBox *spikeRow,*spikeInput;
+    QLineEdit* delay;
+    QPushButton* applyDelay;
+    void syncSpike();
+    void changeSpike(int input,double value);
+    bool detach(const SpikePattern&);
+    bool eventFilter(QObject*,QEvent*) override;
     QString directory;
     double step=.0005;
     double scale() const;
