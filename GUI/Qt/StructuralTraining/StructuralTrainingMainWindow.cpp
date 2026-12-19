@@ -226,7 +226,7 @@ void StructuralTrainingMainWindow::wizard(QString key)
     form.addRow(trText("Данные","Dataset"),&dataSource);
     form.addRow(trText("Входы с калибровочным","Inputs incl. calibration"),&inputs);
     QDoubleSpinBox threshold;threshold.setDecimals(6);threshold.setRange(.000001,100.);threshold.setValue(.0115);
-    form.addRow(trText("Рабочий порог, В","Recognition threshold, V"),&threshold);
+    form.addRow(trText("Рабочий порог","Recognition threshold"),&threshold);
     QDoubleSpinBox rate;rate.setDecimals(3);rate.setRange(.001,1000);rate.setValue(1.5);
     form.addRow(trText("Частота, Гц","Frequency, Hz"),&rate);
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);

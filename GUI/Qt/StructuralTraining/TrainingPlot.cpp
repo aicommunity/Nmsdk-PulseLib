@@ -26,8 +26,10 @@ QColor TrainingPlot::color(int i)
     static const char* palette[] = {"#007e82","#d76c18","#426ac0","#9b49aa","#638a19","#bf3455","#54677b"};
     return QColor(palette[i%7]);
 }
-void TrainingPlot::showLines(std::vector<Line> data, const QString& x, const QString& y,QString id,int window)
+void TrainingPlot::showLines(std::vector<Line> data, const QString& x, const QString& y,QString id,int window,int lanes,bool presentation)
 {
+    rasterLanes=lanes;
+    checking=presentation;
     rows.clear();
     structure = {};
     lines = std::move(data);
@@ -63,14 +65,26 @@ void TrainingPlot::recalculate(int window)
     markers.clear(); captions.clear();plotImage=QPixmap();
     if(lines.empty())return;
     auto& state=ranges[key];
-    const bool complete=window>state.last;
-    if(complete)state.last=window;
+    auto& last=checking?state.lastPresentation:state.lastTraining;
+    const bool complete=window>last;
+    if(complete)last=window;
     auto full=RDK::Plot::StableRange::fit(extents,false);
     if(full.lo==full.hi)full.hi=1;
-    // Ignore sub-nanovolt noise in the amplitude vote. Samples and full
-    // ranges are kept intact, including in an entirely sub-floor trace.
-    range=state.automatic.update(extents,complete,(yLabel=="мВ" || yLabel=="mV")?1.e-6:0.);
-    if(mode==1 || key.startsWith("digital"))range=full;
+    if(rasterLanes>0){
+        // A lane exists even if no neuron in it fired. Each trace uses
+        // [i, i + 0.8], including the last lane and optional overlays.
+        range={0.,double(rasterLanes)};
+    }else if(key.startsWith("digital/")){
+        // Silence must not reset a pulse scale. Keep room for the first
+        // unit pulse, and retain any larger measured extrema for this run.
+        range=state.automatic.update(extents,false);
+        if(range.hi==1. && range.lo==0.)
+            range=RDK::Plot::StableRange::fit({{RDK::Plot::Extent::Primary,0.,1.}},false);
+        if(mode==1)range=full;
+    }else{
+        range=state.automatic.update(extents,complete,yLabel=="U"?1.e-9:0.);
+        if(mode==1)range=full;
+    }
     if(yLabel=="D" || yLabel=="S")range.hi=std::ceil(range.hi);
     if(focusPositive && mode==0 && range.hi>0 && range.lo<-.1*range.hi)
         range.lo=-.1*range.hi;
@@ -98,7 +112,9 @@ QString TrainingPlot::describe(int i) const
 }
 QString TrainingPlot::markerText(const Marker& m) const
 {
-    return describe(m.line)+(m.top?" ↑ ":" ↓ ")+num(m.peak.y(),17)+" "+yLabel+" · "+num(m.peak.x(),17)+" "+xLabel;
+    const auto value=num(m.peak.y(),17);
+    return describe(m.line)+(m.top?" ↑ ":" ↓ ")+(yLabel=="U"?"U = "+value:value+" "+yLabel)+
+        " · "+num(m.peak.x(),17)+" "+xLabel;
 }
 QStringList TrainingPlot::readings() const
 {
@@ -267,7 +283,7 @@ void TrainingPlot::paintData(QPainter& p)
     int left=raster?fontMetrics().horizontalAdvance(trText("Кал.","Cal."))+8:
         fontMetrics().horizontalAdvance("-8.888e+08")+8;
     left=std::max(left,fontMetrics().horizontalAdvance(xLabel)+30);
-    const int metricWidth=metric?p.fontMetrics().horizontalAdvance("ΔU, mV")+12:0;
+    const int metricWidth=metric?p.fontMetrics().horizontalAdvance(trText("Δt, мс","Δt, ms"))+12:0;
     if(metric){
         left=metricWidth+p.fontMetrics().horizontalAdvance("-8.88e+08")+8;
         bounds=QRectF(left,fh/2+2,width()-left-18,height()-2*fh-6);

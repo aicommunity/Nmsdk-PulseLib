@@ -35,7 +35,7 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     lateral=new QCheckBox(trText("Латеральное торможение","Lateral inhibition"));
     lateral->setObjectName("UseLateralInhibition");
     form->addRow(lateral);
-    field(form,"OrThreshold",trText("Порог ИЛИ, В","OR threshold, V"));
+    field(form,"OrThreshold",trText("Порог ИЛИ","OR threshold"));
 
     form=group(trText("Начальная структура","Initial structure"));
     start=choice("initialStructure",{trText("Единичная","Unit"),trText("Задать вручную","Manual"),
@@ -91,7 +91,7 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     normalization=choice("AmplitudeNormalizationMode",{trText("Историческая","Legacy"),
         trText("Ближайшая амплитуда","Nearest"),trText("Не выше цели","Not above target")});
     form->addRow(trText("Нормализация","Normalization"),normalization);
-    field(form,"AmplitudeNormalizationTolerance",trText("Допуск, В","Tolerance, V"));
+    field(form,"AmplitudeNormalizationTolerance",trText("Допуск ΔU","Tolerance ΔU"));
     field(form,"MaxNormalizationSynapses",trText("Лимит синапсов • 0 без лимита","Synapse cap • 0 unlimited"));
 
     form=group(trText("Время и пороги","Timing and thresholds"));
@@ -100,12 +100,12 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     field(form,"Delay",trText("Начало, мс","Start delay, ms"));
     field(form,"Limit",trText("Лимит обучения, с","Training limit, s"));
     field(form,"Window",trText("Окно проверки, мс","Test window, ms"));
-    field(form,"TrainingLTZThreshold",trText("Порог обучения, В","Training threshold, V"));
-    field(form,"FixedLTZThreshold",trText("Рабочий порог, В","Recognition threshold, V"));
+    field(form,"TrainingLTZThreshold",trText("Порог обучения","Training threshold"));
+    field(form,"FixedLTZThreshold",trText("Рабочий порог","Recognition threshold"));
 
     form=group(trText("Генератор, синапсы и мембрана","Generator, synapses and membrane"));
     field(form,"PulseLength",trText("Импульс, мс","Pulse length, ms"));
-    field(form,"Amplitude",trText("Амплитуда импульса, В","Pulse amplitude, V"));
+    field(form,"Amplitude",trText("Амплитуда импульса","Pulse amplitude"));
     field(form,"Resistance",trText("Первый синапс, МОм","First synapse, MΩ"));
     equal=new QCheckBox(trText("Одинаковые синапсы","Equal synapses"));
     equal->setObjectName("equalSynapses"); form->addRow(equal);

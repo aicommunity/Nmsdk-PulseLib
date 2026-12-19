@@ -24,7 +24,8 @@ public:
     double yHigh() const { return range.hi; }
     QStringList readings() const;
     explicit TrainingPlot(const QString& name, QWidget* parent = nullptr);
-    void showLines(std::vector<Line> lines, const QString& x, const QString& y,QString key={},int window=0);
+    void showLines(std::vector<Line> lines, const QString& x, const QString& y,QString key={},int window=0,
+                   int lanes=0,bool presentation=false);
     void showRaster(const std::vector<SpikePattern>& patterns, double step);
     void showStructure(const NeuronStructureSnapshot& graph, const NeuronStructureSnapshot& prior);
     std::function<void(int,double)> moved;
@@ -47,7 +48,7 @@ private:
         RDK::Plot::StableRange automatic;
         RDK::Plot::Range fixed;
         bool locked=false;
-        int last=0;
+        int lastTraining=0,lastPresentation=0;
     };
     QMap<QString,State> ranges;
     RDK::Plot::Range range;
@@ -58,7 +59,8 @@ private:
     QString key;
     QPixmap plotImage;
     void paintData(QPainter& painter);
-    int mode=0;
+    int mode=0,rasterLanes=0;
+    bool checking=false;
     QString describe(int i) const;
     QString markerText(const Marker&) const;
     void recalculate(int window);

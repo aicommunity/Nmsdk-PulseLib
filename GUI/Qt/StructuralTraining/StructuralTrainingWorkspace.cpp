@@ -252,7 +252,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         "Calibration rows only. Test rows are reserved for evaluation."));
     thresholdInfo->setWordWrap(true);
     t->addWidget(thresholdInfo);
-    scores=grid("thresholdSweep",{"θ, V","TP","TN","FP","FN","BA"});
+    scores=grid("thresholdSweep",{"θ","TP","TN","FP","FN","BA"});
     t->addWidget(scores,1);
     t->addWidget(apply); t->addWidget(test);
     monitor->tabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
@@ -347,7 +347,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         view=session->inspect();
         run.trained=view;
         params->threshold(*candidate);
-        setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12)+" V");
+        setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12));
         candidate.reset();controls();
     });});
     connect(reset,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();session->reset();reload();});});
@@ -1093,7 +1093,7 @@ void StructuralTrainingWorkspace::estimate()
     showScores(values,best.threshold);
     for(auto& r:calibration) queue.push_back({{},r.pattern,"confirm",best.threshold});
     queue.back().finish=true;
-    thresholdInfo->setText(trText("Проверка по реальным импульсам","Verifying actual spikes")+" • "+num(best.threshold)+" V");
+    thresholdInfo->setText(trText("Проверка по реальным импульсам","Verifying actual spikes")+" • "+num(best.threshold));
 }
 void StructuralTrainingWorkspace::showScores(const std::vector<ThresholdScore>& values,double best)
 {
@@ -1132,8 +1132,8 @@ void StructuralTrainingWorkspace::scoreNetwork()
     showScores(scores,best.threshold);
     candidate=tuneOutput?params->threshold():best.threshold;
     if(tuneOutput) candidateOutput=best.threshold;
-    thresholdInfo->setText(trText("По каждому выходу отдельно • лучший порог %1 В, BA %2",
-        "One versus rest per output • best threshold %1 V, BA %2").arg(num(best.threshold,10)).arg(num(best.balanced())));
+    thresholdInfo->setText(trText("По каждому выходу отдельно • лучший порог %1, BA %2",
+        "One versus rest per output • best threshold %1, BA %2").arg(num(best.threshold,10)).arg(num(best.balanced())));
 }
 void StructuralTrainingWorkspace::activateLiveRun()
 {
@@ -1312,8 +1312,8 @@ void StructuralTrainingWorkspace::finishJob()
             for(size_t k=1;k<calibration.size();++k) classify(responses.at(responses.size()-k));
             classify(response);
             if(criterion->currentIndex()!=2 || fp<=negative*fpr->value()*.01) candidate=job.threshold;
-            thresholdInfo->setText(trText("Реальная проверка • верно %1 из %2, ложных %3. Кандидат %4 В.",
-                "Actual spikes • correct %1 of %2, false positives %3. Candidate %4 V.")
+            thresholdInfo->setText(trText("Реальная проверка • верно %1 из %2, ложных %3. Кандидат %4.",
+                "Actual spikes • correct %1 of %2, false positives %3. Candidate %4.")
                 .arg(correct).arg(calibration.size()).arg(fp).arg(num(job.threshold,10)));
         }
         run.path.clear();

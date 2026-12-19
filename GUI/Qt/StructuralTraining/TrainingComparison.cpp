@@ -274,15 +274,15 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
     }
     if(!r.history.empty()){
         ComparisonPlot dt{trText("Сдвиг пиков по итерациям, мс","Peak shifts by iteration, ms"),{"|Δt|"},{{}}};
-        ComparisonPlot du{trText("Ошибка амплитуды по итерациям, мВ","Amplitude error by iteration, mV"),{"|ΔU|"},{{}}};
+        ComparisonPlot du{trText("Ошибка ΔU по итерациям","Amplitude error ΔU by iteration"),{"|ΔU|"},{{}}};
         for(auto& step:r.history){
-            dt.series[0]<<1000*step.maxTimeError();du.series[0]<<1000*step.maxAmplitudeError();
+            dt.series[0]<<1000*step.maxTimeError();du.series[0]<<step.maxAmplitudeError();
         }
         out.plots<<dt<<du;
         labels["training_ms"]=trText("Сдвиг на последней итерации, мс","Last training offset, ms");
         actual["training_ms"]=dt.series[0].last();
-        labels["training_mV"]=trText("Итоговая ошибка, мВ","Last amplitude error, mV");
-        actual["training_mV"]=du.series[0].last();
+        labels["training_U"]=trText("Итоговая ошибка ΔU","Last amplitude error ΔU");
+        actual["training_U"]=du.series[0].last();
     }
     int right=0,wrong=0,silent=0,multiple=0;
     auto panel=study["panel"].toArray();
@@ -340,11 +340,11 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
     }
     for(auto it=r.responses.rbegin();it!=r.responses.rend();++it){
         if(it->stage!="neutral" || it->trace.empty() || it->trace.front().somas.size()!=5)continue;
-        ComparisonPlot graph{trText("Сомы, мВ · отсчёты контроля","Soma potentials, mV · control samples"),{},{}};
+        ComparisonPlot graph{trText("Потенциалы сом U · отсчёты контроля","Soma potentials U · control samples"),{},{}};
         for(int i=0;i<5;++i){
             graph.names<<QString("U%1").arg(i+1);
             QVector<double> values;
-            for(auto& f:it->trace)if(f.somas.size()==5)values<<f.somas[i]*1000;
+            for(auto& f:it->trace)if(f.somas.size()==5)values<<f.somas[i];
             graph.series<<values;
         }
         out.plots<<graph;
@@ -356,7 +356,7 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
               {trText("Верно / неверно / нет ответа / несколько","Correct / wrong / silent / multiple")},
               {{double(right),double(wrong),double(silent),double(multiple)}}});
     }
-    for(QString key:{"D","S","seconds","steps","effective","first_effective","tail","probes","rollbacks","max_ms","training_ms","training_mV","error_pct",
+    for(QString key:{"D","S","seconds","steps","effective","first_effective","tail","probes","rollbacks","max_ms","training_ms","training_U","error_pct",
                      "spikes","n","correct","wrong","silent","multiple"}){
         if(!actual.contains(key)&&!control.contains(key)&&!archive.contains(key)&&!published.contains(key))continue;
         bool alignment=comparable;
@@ -370,9 +370,9 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         " Different firing classes on the archived panel — %1 of %2.").arg(mismatches).arg(position);
     else if(control.contains("n"))out.note+=trText(" Ответы зависят от состава проверочной панели."," Response counts depend on the evaluation panel.");
     if(study.value("neutral").toObject().value("unit").toDouble()>0){
-        auto value=study["neutral"].toObject()["unit"].toDouble()*1000;
-        out.note+=trText(" Контроль 666,5 мс при пороге 100. Эталон одной секции %1 мВ.",
-                         " 666.5 ms control at threshold 100. One-segment reference %1 mV.").arg(num(value));
+        auto value=study["neutral"].toObject()["unit"].toDouble();
+        out.note+=trText(" Контроль 666,5 мс при пороге 100. Эталон одной секции U = %1.",
+                         " 666.5 ms control at threshold 100. One-segment reference U = %1.").arg(num(value));
     }
     return out;
 }
