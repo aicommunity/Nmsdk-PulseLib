@@ -1481,32 +1481,9 @@ QString copyTrainingProject(RDK::UApplication* app,const QString& source,const Q
     return dest.filePath("project.ini");
 }
 
-void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app)
+void routeTrainingComponents(UGEngineControlWidget& window,std::function<void(const UComponentGuiContext&)> route)
 {
-    auto* menu=window.menuBar()->addMenu(trText("Эксперименты","Experiments"));
-    menu->setObjectName("experimentsMenu");
-    auto* sub=menu->addMenu(trText("Структурное обучение","Structural training"));
-    for(QString key:{"Learner","MC03Learner","Trainer","MC03Trainer","SpikeLearner","SpikeTrainer"})
-    {
-        bool multi=key.startsWith("MC");
-        QString type=multi?"NClassifier":key.startsWith("Spike")?"NSpikeClassifier":"NNeuron"+key;
-        auto* action=sub->addAction(type+(type.endsWith("Classifier")?" • "+(key.endsWith("Learner")?QString("Learner"):QString("Trainer")):"")+
-            (multi?" • 3/7/3":""));
-        action->setObjectName("new"+key);
-        QObject::connect(action,&QAction::triggered,&window,[&window,&app,key,type]{
-            try
-            {
-                if(app.GetProjectOpenFlag() && QMessageBox::question(&window,trText("Новый эксперимент","New experiment"),
-                    trText("Открыть новую конфигурацию? Сохрани текущую конфигурацию перед переключением.",
-                    "Open a new project? Save current work before switching."))!=QMessageBox::Yes) return;
-                auto path=copyTrainingTemplate(&app,key);
-                auto dest=QFileInfo(path).absolutePath();
-                window.loadProjectExternal(path);
-                if(app.GetProjectOpenFlag() && QDir(projectPath(&app))==QDir(dest))
-                    window.openComponentGuiFromScheme({"Subject",type,0});
-            }
-            catch(const std::exception& e){alert(&window,e);}
-        });
-    }
+    for(const auto* name:{"NNeuronLearner","NNeuronTrainer","NClassifier","NSpikeClassifier","NPCAClassifier"})
+        window.componentWorkspaces.insert(name,route);
 }
 }

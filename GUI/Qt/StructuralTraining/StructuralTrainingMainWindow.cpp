@@ -52,7 +52,7 @@ scenarios::ScenarioDescriptor trainingScenario()
 {
     return {"structural-training",trText("Структурное обучение и классификация","Structural training and classification"),
         trText("Задавайте паттерны, обучайте нейроны и классификаторы. Сравнивайте структуры и отклики, подбирайте порог и сохраняйте результаты экспериментов.",
-               "Edit patterns and train neurons or classifiers. Compare structures and responses, calibrate thresholds and save experiments."),neuron};
+               "Edit patterns and train neurons or classifiers. Compare structures and responses, calibrate thresholds and save experiments."),neuron,"Structural Training and Classification"};
 }
 
 StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a):app(a)
@@ -60,6 +60,10 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     setObjectName("structuralMain");setWindowTitle("NeuroModeler  ·  "+trainingScenario().title);
     resize(1200,780);
     stack=new QStackedWidget;setCentralWidget(stack);
+    connect(stack,&QStackedWidget::currentChanged,this,[this](int index){
+        if(index>0 && !currentFile.isEmpty())
+            setWindowTitle("NeuroModeler  ·  "+trainingScenario().title+"  —  "+QFileInfo(currentFile).dir().dirName());
+    });
     library.root=trainingConfigPath(&app);
     home=new experiments::ExperimentHomeWidget;home->setObjectName("trainingHome");
     auto* scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
@@ -138,11 +142,21 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     add(file,trText("Выход","Exit"),"exitTraining",[this]{close();},QKeySequence::Quit);
     auto* exp=menuBar()->addMenu(trText("Эксперимент","Experiment"));
     for(auto key:modelKeys())add(exp,key,"wizard"+key,[this,key]{wizard(key);});
+    auto* templates=exp->addMenu(trText("Из шаблона","From template"));
+    templates->setObjectName("experimentsMenu");
+    for(QString key:{"Learner","MC03Learner","Trainer","MC03Trainer","SpikeLearner","SpikeTrainer"}){
+        auto name=key.startsWith("MC")?"NClassifier 3/7/3 · "+key.mid(4):
+                  key.startsWith("Spike")?"NSpikeClassifier · "+key.mid(5):"NNeuron"+key;
+        add(templates,name,"new"+key,[this,key]{
+            if(confirm())load(copyTrainingTemplate(&app,key),{},true);
+        });
+    }
     add(exp,trText("Сохранить результаты","Save results"),"exportRuns",[this]{
         require(work && !work->busy() && !work->results().empty(),trText("Нет завершённых экспериментов","No completed runs"));
         work->savePendingRuns();statusBar()->showMessage(trText("Результаты сохранены","Results saved"),4500);
     });
     auto* view=menuBar()->addMenu(trText("Вид","View"));
+    view->setObjectName("workspaceView");
     NMSDK::Gui::UiDensityController::instance()->addMenu(view,trText("ru","en")=="ru");
     view->addAction(toolbar->toggleViewAction());
     toolbar->addSeparator();
@@ -150,8 +164,11 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     auto* manual=new UContextHelp(this,&app,"training.html",trText("ru","en"));
     home->setProperty("helpTopic","training.html#catalog");
     auto* help=menuBar()->addMenu(trText("Справка","Help"));
+    help->setObjectName("menuAbout");
     add(help,trText("Руководство по структурному обучению","Structural training guide"),"trainingHelp",
         [manual]{manual->open();});
+    add(help,trText("Все разделы NeuroModeler","All NeuroModeler guides"),"allGuides",
+        [manual]{manual->open("index.html");});
     add(help,trText("Клавиши и команды","Commands and shortcuts"),"trainingKeys",
         [manual]{manual->open("training-controls.html#keys");});
     add(help,trText("Справка по текущему элементу (F1)","Context help (F1)"),"trainingContext",
@@ -171,7 +188,11 @@ void StructuralTrainingMainWindow::landing()
 {
     if(work && work->ready() && work->busy())work->suspendForDesign();
     stack->setCurrentIndex(0);
-    resume->setEnabled(app.GetProjectOpenFlag());
+    setWindowTitle("NeuroModeler  ·  "+trainingScenario().title+"  —  "+trText("Каталог","Catalogue"));
+    bool supported=false;
+    if(app.GetProjectOpenFlag())
+        for(int i=0;i<app.GetNumChannels() && !supported;++i)supported=!trainingSubjects(i).empty();
+    resume->setEnabled(supported);
     recent->clear();
     for(auto path:settings.value("StructuralTraining/Recent").toStringList()){
         const bool archive=QFileInfo(path).fileName()=="experiment.json";
@@ -350,7 +371,7 @@ void StructuralTrainingMainWindow::load(QString file,QString archive,bool confir
         remember(archive+"/experiment.json");
     }
 }
-void StructuralTrainingMainWindow::attach()
+void StructuralTrainingMainWindow::attach(UComponentGuiContext requested)
 {
     QList<UComponentGuiContext> subjects;QStringList names;
     for(int i=0;i<app.GetNumChannels();++i)
@@ -369,7 +390,19 @@ void StructuralTrainingMainWindow::attach()
     auto linkPath=QFileInfo(fileName(app)).dir().filePath("catalog-link.json");
     QJsonObject card;
     if(QFileInfo::exists(linkPath))card=QJsonDocument::fromJson(readFile(linkPath)).object();
-    if(!card.isEmpty()){
+    if(!requested.componentLongName.isEmpty()){
+        // An internal neuron of a classifier belongs to its training session.
+        index=-1;
+        for(int i=0;i<subjects.size();++i){
+            const auto& s=subjects[i];
+            if(s.channelIndex==requested.channelIndex &&
+                (s.componentLongName==requested.componentLongName ||
+                 requested.componentLongName.startsWith(s.componentLongName+"."))){index=i;break;}
+        }
+        require(index>=0,trText("Выбранный компонент недоступен","Selected component unavailable"));
+        if(subjects[index].componentLongName.section('.',-1)!=card["subject"].toString() ||
+           subjects[index].componentClassName!=card["model"].toString())card={};
+    }else if(!card.isEmpty()){
         index=-1;
         for(int i=0;i<subjects.size();++i)
             if(subjects[i].componentLongName.section('.',-1)==card["subject"].toString() &&
@@ -433,15 +466,21 @@ bool StructuralTrainingMainWindow::activate(const scenarios::ScenarioContext& ct
         if(work && work->ready() && fileName(app)==currentFile){
             auto subject=work->subject();
             auto list=trainingSubjects(subject.channelIndex);
-            if(std::find(list.begin(),list.end(),std::make_pair(subject.componentLongName.toStdString(),
+            const bool same=ctx.component.componentLongName.isEmpty() ||
+                (ctx.component.channelIndex==subject.channelIndex &&
+                 (ctx.component.componentLongName==subject.componentLongName ||
+                  ctx.component.componentLongName.startsWith(subject.componentLongName+".")));
+            if(same && std::find(list.begin(),list.end(),std::make_pair(subject.componentLongName.toStdString(),
                     subject.componentClassName.toStdString()))!=list.end()){
                 if(work->rebindIfChanged(suspended))dirty=true;
                 stack->setCurrentWidget(work);return;
             }
-            work->AClearInterface();
+            if(same)work->AClearInterface();
         }
         if(work && !confirm()){success=false;hide();return;}
-        clear();landing();attach();
+        clear();landing();
+        // An unrelated design is not a request to train or replace that model.
+        if(resume->isEnabled())attach(ctx.component);
     });
     if(success && (!work || !work->ready()))landing();
     return success;

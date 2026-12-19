@@ -148,5 +148,5 @@ private:
     double checkWindow=0;
     QString stageProgress;
 };
-void installStructuralTrainingMenu(UGEngineControlWidget& window,RDK::UApplication& app);
+void routeTrainingComponents(UGEngineControlWidget&,std::function<void(const UComponentGuiContext&)>);
 }
