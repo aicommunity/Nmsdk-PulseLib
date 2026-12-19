@@ -1,5 +1,6 @@
 #include "NeuronLabWorkspace.h"
 #include "UiDensity.h"
+#include "UContextHelp.h"
 #include "../../../../../Rdk/Deploy/Include/rdk_init.h"
 #include "../../../../../Rdk/Deploy/Include/rdk_cpp_init.h"
 #include "../../../../../Rdk/Core/Application/UApplication.h"
@@ -24,12 +25,18 @@ scenarios::ScenarioDescriptor labScenario(){
                 line.cubicTo(x,80,x,26,x+8,26);line.cubicTo(x+18,26,x+17,120,x+28,110);line.lineTo(x+41,80);
             }
             p.drawPath(line);p.restore();
-        }};
+        },"Neuron Experiments"};
 }
-void installLabMenu(QMainWindow& w,RDK::UApplication& app,std::function<void(QString)> start){
-    auto menu=w.menuBar()->addMenu(trLab("Лаборатория","Laboratory"));
-    menu->addAction(labScenario().title,&w,[start]{start({});});
-    auto study=menu->addAction(trLab("Исследовать выделение или схему на копии","Study selection or diagram on a copy"),&w,[&w,&app,start]{
+void installLabCopyAction(QMainWindow& w,RDK::UApplication& app,std::function<void(QString)> start){
+    auto* menu=w.findChild<QMenu*>("menuFile");
+    if(!menu)return;
+    auto* study=new QAction("Open Model Copy in Neuron Experiments",menu);
+    menu->insertAction(w.findChild<QAction*>("actionCloseConfig"),study);
+    study->setStatusTip("Copy the entire model, including unsaved edits. The selected component gets focus.");
+    QObject::connect(menu,&QMenu::aboutToShow,&w,[study,&app]{
+        study->setEnabled(app.GetProjectOpenFlag()&&!app.IsChannelStarted(0));
+    });
+    QObject::connect(study,&QAction::triggered,&w,[&w,&app,start]{
         try{
             using namespace RDK;
             require(app.GetProjectOpenFlag()&&!app.IsChannelStarted(0),trLab("Откройте конфигурацию и остановите расчёт.","Open a configuration and stop the simulation."));
@@ -52,6 +59,7 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
     setObjectName("NeuronLab");setWindowTitle(labScenario().title+" · NeuroModeler");
     workspace=new NeuronLabWorkspace(this);setCentralWidget(workspace);
     auto view=menuBar()->addMenu(trLab("Вид","View"));
+    view->setObjectName("workspaceView");
     Gui::UiDensityController::instance()->addMenu(view,russian());
     auto experiments=menuBar()->addMenu(trLab("Эксперимент","Experiment"));
     experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));});
@@ -64,12 +72,25 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
             if(!dest.isEmpty())workspace->archive(dest+"/NeuronLab-"+stamp(),trLab("Экспорт","Export"));
         });
     });
+    auto* help=menuBar()->addMenu(trLab("Справка","Help"));
+    help->setObjectName("menuAbout");
+    auto* manual=new UContextHelp(this,nullptr,"neuron-lab.html",russian()?"ru":"en");
+    help->addAction(trLab("Нейронные эксперименты (F1)","Neuron experiments (F1)"),this,[manual]{manual->open();});
+    help->addAction(trLab("Все разделы NeuroModeler","All NeuroModeler guides"),this,[manual]{manual->open("index.html");});
 }
 bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
     context=ctx;
     if(first){first=false;if(!restoreGeometry(workspace->prefs.value("geometry").toByteArray()))showMaximized();}
     show();raise();activateWindow();
-    if(!ctx.config.isEmpty())workspace->guard([&]{workspace->openFile(ctx.config);});
+    if(!ctx.config.isEmpty()){
+        bool loaded=false;
+        workspace->guard([&]{
+            require(!workspace->process,trLab("Перед открытием копии остановите расчёт в нейронных экспериментах.",
+                                             "Stop the running neuron experiment before opening another copy."));
+            workspace->openFile(ctx.config);loaded=true;
+        });
+        if(!loaded){hide();return false;}
+    }
     return true;
 }
 void NeuronLabMainWindow::suspend(){

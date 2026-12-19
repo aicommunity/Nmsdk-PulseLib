@@ -1,4 +1,6 @@
 #include "PatternDatasetWidget.h"
+#include <QToolTip>
+#include <QKeyEvent>
 #include <QClipboard>
 #include <QFile>
 #include <QFileInfo>
@@ -192,7 +194,7 @@ QByteArray tabular(const PatternDataset& data,double secondsPerUnit,QChar separa
 
 PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
 {
-    setObjectName("patternDataset");
+    setObjectName("patternDataset");setProperty("helpTopic","training-data.html");
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
     auto* top=new QHBoxLayout;
@@ -220,6 +222,50 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     split->addWidget(table); split->addWidget(scroller(raster));
     split->setSizes({215,220});
     layout->addWidget(split,1);
+    auto* entry=new QHBoxLayout;
+    entry->setSpacing(3);
+    spikeRow=choice("spikeRow",{});
+    spikeInput=choice("spikeInput",{});
+    spikeRow->setAccessibleName(trText("Паттерн","Pattern"));
+    spikeInput->setAccessibleName(trText("Вход","Input"));
+    for(auto* box:{spikeRow,spikeInput}){
+        // Both the three-digit Iris ID and the calibration label must
+        // fit alongside the native arrow at the active font and density.
+        box->setMinimumWidth(box->fontMetrics().horizontalAdvance(box==spikeRow?"999":trText("Кал.","Cal."))+40);
+        box->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        entry->addWidget(box,2);
+        connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{syncSpike();});
+    }
+    delay=new QLineEdit;
+    delay->setObjectName("spikeDelay");delay->setProperty("helpTopic","training-data.html#spikes");
+    delay->setAccessibleName(trText("Задержка импульса","Spike delay"));
+    delay->setMinimumWidth(74);
+    delay->installEventFilter(this);
+    entry->addWidget(delay,4);
+    auto* symbol=new QLabel(units->currentText());
+    symbol->setBuddy(delay);
+    entry->addWidget(symbol);
+    connect(units,&QComboBox::currentTextChanged,symbol,&QLabel::setText);
+    for(auto* item:QList<QWidget*>{spikeInput,spikeRow,raster})
+        item->setProperty("helpTopic","training-data.html#spikes");
+    applyDelay=button("applyDelay",trText("Задать","Apply"),trText("Применить задержку (Enter). Esc отменяет ввод.","Apply delay (Enter). Esc cancels input."));
+    applyDelay->setProperty("helpTopic","training-data.html#spikes");
+    entry->addWidget(applyDelay);
+    layout->addLayout(entry);
+    connect(delay,&QLineEdit::returnPressed,applyDelay,&QPushButton::click);
+    connect(applyDelay,&QPushButton::clicked,this,[this]{
+        if(!delay->isModified())return;
+        try{
+            changeSpike(spikeInput->currentIndex(),number(delay->text())*scale());
+        }catch(const std::exception& e){
+            const auto reason=QString::fromUtf8(e.what());
+            delay->setProperty("invalidDelay",true);
+            delay->setAccessibleDescription(reason);
+            delay->setToolTip(reason);
+            delay->setFocus();delay->selectAll();
+            QToolTip::showText(delay->mapToGlobal(QPoint(0,delay->height())),reason,delay);
+        }
+    });
     status=new QLabel;
     status->setObjectName("datasetStatus");
     status->setWordWrap(true);
@@ -264,6 +310,24 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             else if(col==3) target.split=Split(splits().indexOf(text));
             else
             {
+                if(!target.features.empty()){
+                    // Resolve confirmation after the cell delegate has closed.
+                    const int input=col-4;
+                    const double v=number(text)*scale();
+                    QSignalBlocker block(table);
+                    item->setText(num(target.seconds.at(input)/scale(),10));
+                    QTimer::singleShot(0,this,[this,row,input,v,original=dataset.rows.at(row)]{
+                        if(row>=int(dataset.rows.size()))return;
+                        const auto& now=dataset.rows.at(row);
+                        if(now.id!=original.id || now.seconds!=original.seconds || now.features!=original.features)return;
+                        act([&]{
+                            if(detach(dataset.rows[row]))mutate([&](auto& d){
+                                auto& s=d.rows.at(row);s.seconds.at(input)=v;s.features.clear();
+                            });
+                        });
+                    });
+                    return;
+                }
                 target.seconds.at(col-4)=number(text)*scale();
                 target.features.clear();
             }
@@ -272,7 +336,7 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             undo.push_back(std::move(dataset));
             dataset=std::move(data);
             QSignalBlocker blocker(table);
-            item->setData(Qt::ToolTipRole,text);
+            item->setData(Qt::ToolTipRole,col<4?text:num(dataset.rows[row].seconds[col-4],17)+" s");
             preview(); emit changed();
         }
         catch(const std::exception& e)
@@ -287,17 +351,21 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             });
         }
     });
+    raster->picked=[this](int row,int input){
+        spikeRow->setCurrentIndex(row);
+        spikeInput->setCurrentIndex(input);
+        syncSpike();
+        delay->setFocus();delay->selectAll();
+    };
     raster->moved=[this](int i,double seconds){
-        auto indices=selection();
-        if(indices.empty()) return;
-        mutate([&](auto& d){auto& row=d.rows.at(indices.front());row.seconds.at(i)=seconds;row.features.clear();});
+        act([&]{changeSpike(i,seconds);});
     };
     auto open=[this](bool raw){
         const auto path=QFileDialog::getOpenFileName(this,raw?trText("Признаки • id, class, x1, …","Features • id, class, x1, …"):
             trText("Задержки в выбранных единицах","Delays in selected units"),directory,"Data (*.json *.csv *.tsv *.txt)");
         if(!path.isEmpty()) openFile(path,raw);
     };
-    action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence::Open);
+    action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"));
     action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");});
     action(trText("Импорт признаков…","Import features…"),[open]{open(true);});
     action(trText("Кодирование признаков…","Feature encoding…"),[this]{editFeatures(dataset);});
@@ -354,6 +422,69 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
         });
 }
 
+bool PatternDatasetWidget::eventFilter(QObject* obj,QEvent* ev)
+{
+    if(obj==delay && ev->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(ev)->key()==Qt::Key_Escape){
+        syncSpike();return true;
+    }
+    return QWidget::eventFilter(obj,ev);
+}
+bool PatternDatasetWidget::detach(const SpikePattern& row)
+{
+    if(row.features.empty())return true;
+    auto* modal=QApplication::activeModalWidget();
+    QDialog confirm(modal?modal:this);
+    confirm.setObjectName("detachPattern");
+    confirm.setProperty("helpTopic","training-data.html#spikes");
+    confirm.setWindowTitle(trText("Изменить задержки","Change delays"));
+    QVBoxLayout layout(&confirm);
+    auto* note=new QLabel(trText(
+        "Паттерн %1. При ручном изменении задержек исходные признаки этой строки будут удалены. Ctrl+Z в таблице восстановит их.",
+        "Pattern %1. Editing delays manually removes the source features from this row. Ctrl+Z in the table restores them.").arg(qs(row.id)));
+    note->setTextFormat(Qt::PlainText);
+    note->setWordWrap(true);
+    layout.addWidget(note);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText(trText("Изменить","Change"));
+    auto* cancel=buttons->button(QDialogButtonBox::Cancel);
+    cancel->setText(trText("Отмена","Cancel"));
+    layout.addWidget(buttons);
+    // Set the default after reparenting the button box into the dialog.
+    auto* apply=buttons->button(QDialogButtonBox::Ok);
+    apply->setAutoDefault(false);apply->setDefault(false);
+    cancel->setDefault(true);cancel->setFocus();
+    connect(buttons,&QDialogButtonBox::accepted,&confirm,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
+    return confirm.exec()==QDialog::Accepted;
+}
+void PatternDatasetWidget::syncSpike()
+{
+    delay->setProperty("invalidDelay",false);
+    delay->setAccessibleDescription({});
+    const int i=spikeInput->currentIndex();
+    const bool ok=i>=0 && spikeRow->currentIndex()>=0;
+    delay->setEnabled(ok);applyDelay->setEnabled(ok);
+    raster->highlight(spikeRow->currentIndex(),i);
+    if(!ok){delay->clear();return;}
+    const auto& row=dataset.rows.at(spikeRow->currentData().toInt());
+    const double v=row.seconds.at(i);
+    spikeRow->setToolTip(trText("Паттерн ","Pattern ")+qs(row.id));
+    spikeInput->setToolTip(i+1==int(row.seconds.size())?trText("Калибровочный вход","Calibration input"):
+        trText("Вход ","Input ")+QString::number(i+1));
+    delay->setText(num(v/scale(),17));
+    delay->setCursorPosition(0);
+    delay->setToolTip(trText("Задержка","Delay")+" • "+num(v/scale(),17)+" "+units->currentText()+
+        trText("\nОценка по сетке, мс • ","\nGrid estimate, ms • ")+num(std::round(v/step)*step*1000,12));
+}
+void PatternDatasetWidget::changeSpike(int input,double value)
+{
+    if(input<0 || spikeRow->currentIndex()<0)return;
+    int i=spikeRow->currentData().toInt();
+    require(qIsFinite(value) && value>=0,trText("Задержка должна быть неотрицательной","Delay must be nonnegative"));
+    const auto& row=dataset.rows.at(i);
+    if(value==row.seconds.at(input) || !detach(row)){syncSpike();return;}
+    mutate([&](auto& data){auto& changed=data.rows.at(i);changed.seconds.at(input)=value;changed.features.clear();});
+}
 void PatternDatasetWidget::act(const std::function<void()>& fn)
 {
     try {fn();} catch (const std::exception& e){alert(this,e);}
@@ -402,6 +533,7 @@ void PatternDatasetWidget::openFile(const QString& path,bool raw)
 }
 void PatternDatasetWidget::display(int row)
 {
+    auto keep=selection();
     QSignalBlocker block(table);
     table->setUpdatesEnabled(false);
     table->clearContents();
@@ -433,6 +565,11 @@ void PatternDatasetWidget::display(int row)
         const int chosen=std::clamp(row,0,table->rowCount()-1);
         table->setCurrentCell(chosen,0);
         table->selectRow(chosen);
+        if(keep.size()>1 && row>=0 && keep.back()<table->rowCount()){
+            table->clearSelection();
+            for(int i:keep)table->selectionModel()->select(table->model()->index(i,0),
+                QItemSelectionModel::Rows|QItemSelectionModel::Select);
+        }
     }
     preview();
 }
@@ -459,6 +596,18 @@ void PatternDatasetWidget::preview()
     std::vector<SpikePattern> rows;
     for(int i:indices) if(i>=0 && i<int(dataset.rows.size())) rows.push_back(dataset.rows[i]);
     raster->showRaster(rows,step);
+    const auto id=spikeRow->currentText();
+    const int input=spikeInput->currentIndex();
+    QSignalBlocker a(spikeRow),b(spikeInput);
+    spikeRow->clear();spikeInput->clear();
+    for(auto i:indices)spikeRow->addItem(qs(dataset.rows[i].id),i);
+    if(!rows.empty()){
+        spikeRow->setCurrentIndex(std::max(0,spikeRow->findText(id)));
+        const int n=int(rows.front().seconds.size());
+        for(int i=1;i<=n;++i)spikeInput->addItem(i==n?trText("Кал.","Cal."):QString::number(i));
+        if(n)spikeInput->setCurrentIndex(std::clamp(input,0,n-1));
+    }
+    syncSpike();
     status->setStyleSheet({});
     int counts[3]={};
     for(auto& row:dataset.rows) ++counts[int(row.split)];
@@ -495,7 +644,7 @@ void PatternDatasetWidget::editRow(int index)
     if(index<0 || index>=int(dataset.rows.size())) return;
     auto row=dataset.rows[index];
     QDialog d(this);
-    d.setObjectName("spikePatternEditor");
+    d.setObjectName("spikePatternEditor");d.setProperty("helpTopic","training-data.html#spikes");
     d.setWindowTitle(trText("Времена импульсов","Spike times")+" • "+qs(row.id));
     d.resize(590,480);
     auto* layout=new QVBoxLayout(&d);
@@ -511,7 +660,7 @@ void PatternDatasetWidget::editRow(int index)
     graph->showRaster({row},step);
     layout->addWidget(scroller(graph),1);
     auto* values=grid("inputDelays",{trText("Вход","Input"),units->currentText(),trText("Такт","Tick"),
-                                    trText("На сетке, мс","On grid, ms")});
+                                    trText("Оценка на сетке, мс","Grid estimate, ms")});
     layout->addWidget(values,1);
     values->setRowCount(int(row.seconds.size()));
     values->verticalHeader()->hide();
@@ -526,6 +675,8 @@ void PatternDatasetWidget::editRow(int index)
     };
     for(int i=0;i<values->rowCount();++i) refresh(i);
     values->resizeColumnsToContents();
+    graph->picked=[&](int,int i){values->setCurrentCell(i,1);};
+    connect(values,&QTableWidget::currentCellChanged,&d,[graph](int i,int,int,int){graph->highlight(0,i);});
     graph->moved=[&](int i,double t){ row.seconds[i]=t;refresh(i); };
     connect(values,&QTableWidget::cellChanged,&d,[&](int i,int col) {
         if(col!=1) return;
@@ -542,7 +693,10 @@ void PatternDatasetWidget::editRow(int index)
         act([&]{
             row.id=id->text().trimmed().toStdString(); row.label=label->text().trimmed().toStdString();
             row.role=Role(role->currentIndex()); row.split=Split(split->currentIndex());
-            if(row.seconds!=dataset.rows[index].seconds) row.features.clear();
+            if(row.seconds!=dataset.rows[index].seconds){
+                if(!detach(row)) return;
+                row.features.clear();
+            }
             mutate([&](auto& data){data.rows[index]=row;});
             d.accept();
         });
@@ -575,7 +729,7 @@ void PatternDatasetWidget::editFeatures(PatternDataset data)
     if(p.minimum.empty()) {p.calibration=.2; data.stratify(.2,.2,42); p.clamp=true;}
     p.fit(data.rows);
     QDialog dialog(this);
-    dialog.setObjectName("featureEncoding");
+    dialog.setObjectName("featureEncoding");dialog.setProperty("helpTopic","training-data.html#encoding");
     dialog.setWindowTitle(trText("Кодирование признаков","Feature encoding"));
     dialog.resize(640,485);
     auto* layout=new QVBoxLayout(&dialog);

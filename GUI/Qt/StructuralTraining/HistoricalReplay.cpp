@@ -42,7 +42,7 @@ QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,int& partia
 void StructuralTrainingWorkspace::setupComparison(){
     if(comparisonPage)return;
     comparisonPage=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
-    comparisonPage->setObjectName("studyComparison");
+    comparisonPage->setObjectName("studyComparison");comparisonPage->setProperty("helpTopic","training-history.html");
     monitor->tabs->addTab(comparisonPage,trText("Сравнение","Comparison"));
     auto tools=comparisonPage->controls;
     trialTools=new QWidget;
@@ -147,6 +147,7 @@ void StructuralTrainingWorkspace::setupComparison(){
         int i=(sampleStage->value()-1)*150+sampleNumber->value()-1;
         require(i<saved.checks.size(),trText("Для этого ответа нет записи сигналов. Доступны записи интерактивного расчёта.",
             "No trace for this response. Traces are recorded during interactive runs."));
+        monitor->setPresentation(true);monitor->setAcquisition(0);
         monitor->showTrace(expandTrace(saved.checks[i]),saved.result.config.threshold);
         monitor->tabs->setCurrentIndex(0);
     });});
@@ -191,6 +192,7 @@ void StructuralTrainingWorkspace::historicalControls(){
     if(protocol->currentData()=="native")
         params->compatibility->setToolTip(trText("Для смены режима выбери вариант во вкладке «Сравнение».",
                                                 "Choose another variant on the Comparison tab."));
+    else params->compatibility->setToolTip(params->compatibility->property("profileHint").toString());
     bool canStep=!consoleProcess && ((available && session->modelTick()==0) || (nativeRunning && paused));
     nextStage->setEnabled(canStep);nextAnswer->setEnabled(canStep);
     consoleButton->setEnabled(available);reopen->setEnabled(available);
@@ -234,6 +236,8 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         snapshot();
         session->beginHistorical(entry["protocol"].toInt(),entry["limit"].toDouble());
         nativeRunning=true;
+        monitor->resetRanges();progress->setValue(0);
+        stageProgress=trText("Этапов 0/%1","Stages 0/%1").arg(entry["stages"].toInt());
         addRun();auto& run=runs.at(currentRun);
         run.result.pattern=key.toStdString();run.result.complete=false;
         run.conditions=actual;
@@ -285,11 +289,21 @@ void StructuralTrainingWorkspace::tickHistorical(){
                 }
             }
             iteration={};
+            const int total=study["stages"].toInt();
+            if(!event.primary){
+                stageProgress=trText("Этап %1/%2 · проверено %3/150","Stage %1/%2 · checked %3/150")
+                    .arg(event.epoch).arg(total).arg(stageDone?150:epochBits.size());
+                int source=study["sourceStage"].toInt();
+                if(source>0)stageProgress=trText("Архивный этап %1 · ","Archived stage %1 · ").arg(source)+stageProgress;
+            }
+            progress->setValue(1000*run.checks.size()/(total*150));
+            progress->setToolTip(trText("Проверки %1/%2","Checks %1/%2").arg(run.checks.size()).arg(total*150));
             if(run.stages.size()==study["stages"].toInt()){
                 finishHistorical(true);return;
             }
             if(nativeUntil==1 || (nativeUntil==2&&stageDone) || (nativeUntil==3&&event.answer>=0)){
                 if(event.answer>=0){
+                    monitor->setPresentation(true);monitor->setAcquisition(run.checks.size());
                     monitor->showTrace(expandTrace(run.checks.last()),r.config.threshold);
                     sampleStage->setValue(event.epoch);
                     sampleNumber->setValue((run.checks.size()-1)%150+1);
@@ -299,8 +313,7 @@ void StructuralTrainingWorkspace::tickHistorical(){
                 if(event.primary)
                     setStatus("paused",trText("Пауза · первичное обучение · итерация %1 · %2 с",
                         "Paused · primary training · iteration %1 · %2 s").arg(r.history.size()).arg(num(session->elapsed())));
-                else setStatus("paused",trText("Пауза · этап %1 · ответов %2 · %3 с","Paused · stage %1 · responses %2 · %3 s")
-                    .arg(event.epoch).arg(stageDone?150:epochBits.size()).arg(num(session->elapsed())));
+                else setStatus("paused",trText("Пауза · %1 с","Paused · %1 s").arg(num(session->elapsed())));
                 return;
             }
         }
@@ -308,17 +321,27 @@ void StructuralTrainingWorkspace::tickHistorical(){
     }while(batch.elapsed()<12);
     if(uiTime.elapsed()<150)return;
     uiTime.restart();
-    if(monitor->tabs->currentIndex()==0 && !iteration.trace.empty())
+    if(monitor->tabs->currentIndex()==0 && !iteration.trace.empty()){
+        monitor->setPresentation(session->phase()==Phase::Checking);
+        monitor->setAcquisition(0);
         monitor->showTrace(iteration.trace,session->phase()==Phase::Checking?run.result.config.threshold:run.result.config.trainingThreshold);
+    }
     progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
     if(primary)
         setStatus("running",trText("Первичное обучение · итераций %1 · %2 с","Primary training · iterations %1 · %2 s")
             .arg(run.result.history.size()).arg(num(session->elapsed())));
-    else setStatus("running",trText("Этап %1 · итераций %2 · ответов %3/150 · %4 с","Stage %1 · iterations %2 · responses %3/150 · %4 s")
-        .arg(run.stages.size()+1).arg(int(run.result.history.size())-run.study["primaryIterations"].toInt())
-        .arg(epochBits.size()).arg(num(session->elapsed())));
+    else {
+        const auto number=run.stages.size()+1;
+        stageProgress=trText("Этап %1/%2 · проверено %3/150","Stage %1/%2 · checked %3/150")
+            .arg(number).arg(study["stages"].toInt()).arg(epochBits.size());
+        const int source=study["sourceStage"].toInt();
+        if(source>0)stageProgress=trText("Архивный этап %1 · ","Archived stage %1 · ").arg(source)+stageProgress;
+        setStatus("running",trText("Итераций %1 · %2 с","Iterations %1 · %2 s")
+            .arg(int(run.result.history.size())-run.study["primaryIterations"].toInt()).arg(num(session->elapsed())));
+    }
 }
 void StructuralTrainingWorkspace::finishHistorical(bool complete){
+    const bool limit=session->phase()==Phase::Limit;
     timer->stop();nativeRunning=false;paused=false;started=false;
     releaseChannel();
     session->stop();
@@ -335,8 +358,12 @@ void StructuralTrainingWorkspace::finishHistorical(bool complete){
     refreshRuns();updateComparison();
     monitor->tabs->setCurrentWidget(comparisonPage);
     progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
-    setStatus(complete?"complete":"stopped",trText("Полных этапов %1 · ответов %2 · %3 с","Complete stages %1 · responses %2 · %3 s")
-        .arg(run.stages.size()).arg(run.checks.size()).arg(num(session->elapsed())));
+    const int count=study["stages"].toInt();
+    stageProgress=trText("Завершено %1/%2 · ответов %3/%4","Completed %1/%2 · responses %3/%4")
+        .arg(run.stages.size()).arg(count).arg(run.checks.size()).arg(150*count);
+    if(!complete && !epochBits.isEmpty())stageProgress+=trText(" · этап %1 · %2/150"," · stage %1 · %2/150").arg(run.stages.size()+1).arg(epochBits.size());
+    setStatus(complete?"complete":limit?"limit":"stopped",(complete?trText("Готово","Complete"):limit?
+        trText("Достигнут лимит","Limit reached"):trText("Остановлено","Stopped"))+" · "+num(session->elapsed())+trText(" с"," s"));
 }
 void StructuralTrainingWorkspace::startConsole(){
     ensureIdleChannel();
@@ -386,8 +413,10 @@ void StructuralTrainingWorkspace::startConsole(){
                 updateComparison();
             }
             progress->setValue(1000*(result.size()*150+partial)/(count*150));
-            setStatus("running",trText("Консоль · полных этапов %1/%2 · ответов %3/150",
-                      "Console · complete stages %1/%2 · responses %3/150").arg(result.size()).arg(count).arg(partial));
+            stageProgress=trText("Завершено %1/%2 · ответов %3/%4","Completed %1/%2 · responses %3/%4")
+                .arg(result.size()).arg(count).arg(result.size()*150+partial).arg(count*150);
+            if(partial)stageProgress+=QString(" · %1/150").arg(partial);
+            setStatus("running",trText("Консоль","Console"));
             if(final)require(result.size()==count,trText("Не все этапы завершены.","Incomplete stages."));
         }
         if(!final)return;
@@ -420,7 +449,7 @@ void StructuralTrainingWorkspace::startConsole(){
     });
     QStringList args{"--config",file,"--start-calc","--calc-time",QString::number(pca?60:card["limit"].toInt()),"--exit-after-calc"};
     if(pca)args<<"--save-project";
-    consoleStages={};progress->setValue(0);
+    consoleStages={};progress->setValue(0);stageProgress=pca?"PCA":trText("Этапов 0/%1","Stages 0/%1").arg(card["stages"].toInt());
     setStatus("running",trText("Запуск консоли","Starting console"));
     process->start(exe,args);poll->start();controls();
 }

@@ -254,6 +254,7 @@ void NeuronLabWorkspace::showHome(){
     require(!process,"Running");diagram->popout(false);saveLayout();replay.stop();
     if(changed)archive({},trLab("Черновик","Draft"));
     recent();stack->setCurrentWidget(landing);time->clear();
+    window()->setWindowTitle(labScenario().title+" · NeuroModeler");
     setStatus(trLab("Доступно офлайн · Статьи %1 · Темы %2 · Конфигурации %3","Offline · Articles %1 · Topics %2 · Configurations %3")
         .arg(catalog.data["publications"].toArray().size()).arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
 }
@@ -280,6 +281,7 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int
     }
     cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
     stack->setCurrentWidget(work);
+    window()->setWindowTitle(labScenario().title+" · NeuroModeler"+(key.isEmpty()?QString{}:" — "+key));
     activeView=-1;
     if(initialView<0)initialView=prefs.value("view",0).toInt();
     {QSignalBlocker block(view);view->setCurrentIndex(qBound(0,initialView,5));}

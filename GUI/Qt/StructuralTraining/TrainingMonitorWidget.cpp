@@ -101,9 +101,13 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     overlay->setToolTip(trText("Наложить первую итерацию","Overlay the first iteration"));
     detail=new QCheckBox(trText("Пики","Peaks"));
     detail->setChecked(true);
-    detail->setToolTip(trText("Увеличить положительные пики. Сними флажок для полного диапазона.",
-                             "Focus on positive peaks. Uncheck for the full range."));
+    detail->setToolTip(trText("Выделить положительные пики в устойчивом режиме. Маркеры показывают отсечённые минимумы.",
+                             "Focus on positive peaks in stable mode. Markers show clipped minima."));
     connect(detail,&QCheckBox::toggled,this,[this]{draw();});
+    scale=choice("axisRange",{trText("Y · Устойчиво","Y · Stable"),trText("Y · Показать всё","Y · Show all"),trText("Y · Зафиксировать","Y · Lock")});
+    auto* legend=button("signalLegend",trText("Легенда","Legend"),trText("Каналы и выходы за границы. F2 на графике.","Channels and clipped values. Press F2 in a plot."));
+    top->addWidget(scale,0,2);top->addWidget(legend,1,2);
+    scale->setMinimumWidth(scale->fontMetrics().horizontalAdvance(scale->itemText(2))+45);
     top->addWidget(signalsBox,0,0);top->addWidget(detail,0,1);
     top->addWidget(input,1,0);top->addWidget(overlay,1,1);
     top->setColumnStretch(0,1);
@@ -121,7 +125,21 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
         trText("Длины дендритов","Dendrite lengths"),trText("Число синапсов","Synapse counts"),
         trText("Времена максимумов","Peak times"),trText("Амплитуды","Amplitudes")});
     progress=new TrainingPlot("convergence");
-    b->addWidget(convergence); b->addWidget(progress,1);
+    progress->emptyText=trText("Нет завершённых итераций","No completed iterations");
+    amplitude=new TrainingPlot("convergenceAmplitude");
+    for(QWidget* plot:QList<QWidget*>{progress,amplitude,convergence})
+        plot->setProperty("helpTopic","training-plots.html#errors");
+    for(QWidget* item:QList<QWidget*>{detail,scale,legend})
+        item->setProperty("helpTopic","training-plots.html#scale");
+    wave->setProperty("helpTopic","training-plots.html#signal0");
+    convergence->addItems({trText("Только Δt","Δt only"),trText("Только ΔU","ΔU only")});
+    b->setSpacing(1);
+    b->addWidget(convergence); b->addWidget(progress,1);b->addWidget(amplitude,1);
+    connect(scale,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){
+        detail->setEnabled(!i);
+        for(auto* plot:{wave,progress,amplitude})plot->scaleMode(i);
+    });
+    connect(legend,&QPushButton::clicked,wave,&TrainingPlot::showLegend);
     panes->addWidget(bottom);
     panes->setSizes({260,190}); panes->setChildrenCollapsible(false);
     NMSDK::Gui::UiDensityController::rememberSplitter(panes,"TrainingSignals");
@@ -157,7 +175,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     structure=new TrainingPlot("neuronStructure");
     graphPane->addWidget(scroller(structure));
     details=grid("inputStructure",{trText("Вход","Input"),"D","S","R, MΩ","C, nF",trText("R синапсов, МОм","Synapse R, MΩ"),
-        trText("Веса","Weights"),trText("Цель, мВ","Target, mV")});
+        trText("Веса","Weights"),trText("Целевой U","Target U")});
     details->verticalHeader()->hide();
     details->setSelectionBehavior(QAbstractItemView::SelectRows);
     graphPane->addWidget(details);
@@ -176,7 +194,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
 
     l=page(tabs,trText("Итерации","Iterations"));
     history=grid("trainingHistory",{trText("Время, с","Time, s"),trText("Действие","Action"),
-        "D","S","Δt, ms","ΔU, mV"});
+        "D","S","Δt, ms","ΔU"});
     history->setSelectionBehavior(QAbstractItemView::SelectRows);
     l->addWidget(history);
     auto* note=new QLabel(trText("Двойной щелчок открывает сигналы итерации. Оранжевый цвет отмечает конечную пробу или откат.",
@@ -192,7 +210,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     l->addWidget(decision);
     auto* replyPane=new QSplitter(Qt::Vertical);
     responses=grid("recognitionRows",{"ID",trText("Класс","Class"),trText("Ответ","Response"),trText("Этап","Stage"),
-        trText("Число импульсов","Spikes"),trText("Первый, мс","First, ms"),trText("Пики, мВ","Peaks, mV")});
+        trText("Число импульсов","Spikes"),trText("Первый, мс","First, ms"),trText("Пики U","Peak U")});
     responses->setSelectionBehavior(QAbstractItemView::SelectRows);
     replyPane->addWidget(responses);
     confusion=grid("confusion"); replyPane->addWidget(confusion);
@@ -209,9 +227,26 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     connect(overlay,&QCheckBox::toggled,this,[this]{draw();});
     connect(convergence,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{plotProgress();});
 }
-void TrainingMonitorWidget::status(const QString& text) { stats->setText(text); }
-void TrainingMonitorWidget::showTrace(const std::vector<Sample>& trace,double v)
+void TrainingMonitorWidget::resetRanges()
 {
+    for(auto* plot:{wave,progress,amplitude})plot->resetRanges();
+    window=0;processed=0;presenting=false;records.clear();
+}
+void TrainingMonitorWidget::status(const QString& text) { stats->setText(text); }
+void TrainingMonitorWidget::showTrace(const std::vector<Sample>& trace,double v,
+    const PatternResponse* inputRecord,const TrainingConfiguration* settings)
+{
+    inputDescriptions.clear();
+    // Describe recorded conditions, never the current editor contents. A
+    // profile estimate is distinct from observing the sampled generator.
+    if(inputRecord && settings){
+        for(double original:inputRecord->pattern.seconds){
+            double effective=settings->compatibility==2?std::round(original*10000.)/10000.:original;
+            inputDescriptions<<trText(" · задано %1 мс · по профилю %2 мс · с общей задержкой %3 мс",
+                                       " · requested %1 ms · profile %2 ms · including offset %3 ms")
+                .arg(num(1000*original,17),num(1000*effective,17),num(1000*(settings->delay+effective),17));
+        }
+    }
     samples=trace;
     threshold=v;
     if(!trace.empty() && input->count()!=int(trace.front().somas.size())+1)
@@ -228,12 +263,15 @@ void TrainingMonitorWidget::draw()
     using Line=TrainingPlot::Line;
     std::vector<Line> lines;
     auto mode=signalsBox->currentIndex();
+    const auto topic=QString("training-plots.html#signal%1").arg(mode);
+    wave->setProperty("helpTopic",topic);signalsBox->setProperty("helpTopic",topic);
     const bool raster=mode==6 || mode==7;
     const bool potential=mode==0 || mode==2 || mode==3 || mode==4 || mode==8;
     const int selected=std::max(0,prototype->currentIndex());
     prototype->setVisible(!samples.empty() && !samples.front().details.empty() && mode<6);
     input->setVisible(mode<4);
     detail->setVisible(potential);
+    int lanes=0;
     auto add=[&](const std::vector<Sample>& trace,bool dashed) {
         if(trace.empty()) return;
         auto& first=trace.front();
@@ -243,47 +281,75 @@ void TrainingMonitorWidget::draw()
         if(selected && !full && mode<6) return;
         auto series=[&](QString title,auto f) {
             Line line{title,{},dashed};
+            using Extent=RDK::Plot::Extent;
+            if(title=="Σ"){line.role=Extent::Aggregate;line.description=trText("Сумма потенциалов сом U","Sum of soma potentials U");}
+            else if(title=="θ"){line.role=Extent::Guide;line.description=trText("Порог НПЗ","LTZ threshold");}
+            else if(title=="LTZ")line.description=mode==5?trText("Выходной импульс нейрона","Neuron output pulse"):trText("Потенциал низкопороговой зоны","Low-threshold zone potential");
+            else {
+                const QStringList roles={trText("Сома","Soma"),trText("Вход","Input"),trText("Дендрит","Dendrite"),trText("Сома","Soma"),{},{},
+                    trText("Класс","Class"),trText("Прототип","Prototype"),trText("Потенциал класса","Class potential")};
+                line.description=roles.value(mode)+" "+title;
+                if(mode<4 && title.toInt()==int(first.somas.size()))line.description+=trText(" · калибровочный вход"," · calibration input");
+            }
+            if(full && mode<6)line.description+=" · "+prototype->currentText().section("   ",0,0);
             line.points.reserve(int(trace.size()));
             for(const auto& frame:trace) line.points<<QPointF(1000*(frame.time-first.time),f(frame));
+            if(title=="θ" && !line.points.isEmpty())line.description+=" = "+num(line.points.first().y(),17);
+            if(mode==1){
+                if(!dashed)line.description+=inputDescriptions.value(title.toInt()-1);
+                auto it=std::find_if(line.points.cbegin(),line.points.cend(),[](QPointF pt){return pt.y()>1e-5;});
+                if(it!=line.points.cend())line.description+=trText(" · первый активный отсчёт от начала записи "," · first active sample from record start ")+num(it->x(),12)+trText(" мс"," ms");
+                else line.description+=trText(" · активных отсчётов нет"," · no active samples");
+            }
             lines.push_back(std::move(line));
         };
         if(mode==0 || mode==4)
         {
-            if(mode==0) series("Σ",[&](const auto& f){return 1000*(full?f.details.at(base+1):f.sum);});
-            if(!first.potentials.empty())
-                series("LTZ",[&](const auto& f){return 1000*(full?f.details.at(base):f.potentials.front());});
-            if(threshold>0 && threshold<1)
-                series("θ",[&](const auto&){return threshold*1000;});
+            if(mode==0) series("Σ",[&](const auto& f){return full?f.details.at(base+1):f.sum;});
+            if(!first.potentials.empty() || full){
+                series("LTZ",[&](const auto& f){return full?f.details.at(base):f.potentials.front();});
+                const double th=dashed?historyThreshold:threshold;
+                if(th>0 && std::isfinite(th))
+                    series("θ",[&](const auto&){return th;});
+                else lines.back().description+=trText(" · порог не записан"," · threshold unavailable");
+            }
         }
         if(mode==5) series("LTZ",[&](const auto& f){return full?f.prototypes.at(selected):f.output;});
         if(mode==5 || mode==4) return;
         auto field=mode==1?&Sample::sources:mode==2?&Sample::dendrites:mode==6?&Sample::classes:
             mode==7?&Sample::prototypes:mode==8?&Sample::potentials:&Sample::somas;
+        if(raster)lanes=std::max(lanes,int((first.*field).size()));
         for(int i=0;i<int((first.*field).size());++i)
         {
             if(mode<6 && input->currentIndex() && input->currentIndex()!=i+1) continue;
             series(QString::number(i+1),[&](const auto& f) {
                 auto v=full && mode<4 ? f.details.at(base+2+3*i+(mode==1?2:mode==2?1:0)) : (f.*field).at(i);
-                return raster ? i+(v>1e-5?.8:0.) : potential?1000*v:v;
+                return raster ? i+(v>1e-5?.8:0.) : v;
             });
         }
     };
     add(samples,false);
-    if(overlay->isChecked() && !records.empty()) add(records.front().trace,true);
+    wave->emptyText=samples.empty()?trText("Нет записи. Выбери итерацию или запусти расчёт.","No recording. Select an iteration or start a run."):
+        trText("В этой записи нет выбранного сигнала.","The selected signal is missing from this recording.");
+    if(!lines.empty() && overlay->isChecked() && !records.empty()) add(records.front().trace,true);
     if(potential && detail->isChecked())
     {
         // Preserve the full bipolar trace. Only change the displayed axis range.
         wave->focusPositive=true;
     }
     else wave->focusPositive=false;
-    wave->showLines(std::move(lines),trText("мс","ms"),potential?trText("мВ","mV"):raster?
-        trText("Канал","Channel"):trText("Импульсы","Spikes"));
+    wave->showLines(std::move(lines),trText("мс","ms"),potential?QStringLiteral("U"):raster?
+        trText("Канал","Channel"):trText("Импульсы","Spikes"),
+        QString(potential?"analog":"digital")+QString("/%1/%2/%3/%4/%5").arg(mode).arg(selected).arg(input->currentIndex()).arg(overlay->isChecked()).arg(lanes),window,lanes,presenting);
 }
 void TrainingMonitorWidget::showResult(const ExperimentResult& data,const std::vector<Sample>* live)
 {
+    historyThreshold=data.config.trainingThreshold;
+    presenting=false;
+    window=live && !live->empty()?0:int(data.history.size());
     if(data.history.empty() || records.size()>data.history.size() ||
        (!records.empty() && records.front().structure.lengths!=data.history.front().structure.lengths))
-        records.clear();
+        {records.clear();processed=0;}
     if(data.complete || !live) records=data.history;
     else for(auto i=records.size();i<data.history.size();++i) records.push_back(data.history[i]);
     QSignalBlocker block(history);
@@ -301,9 +367,17 @@ void TrainingMonitorWidget::showResult(const ExperimentResult& data,const std::v
         cell(history,i,1,action);
         if(r.probe || r.rollback) history->item(i,1)->setForeground(TrainingPlot::color(1));
         cell(history,i,2,numbers(r.structure.lengths)); cell(history,i,3,numbers(r.structure.synapses));
-        cell(history,i,4,num(1000*r.maxTimeError())); cell(history,i,5,num(1000*r.maxAmplitudeError()));
+        cell(history,i,4,num(1000*r.maxTimeError())); cell(history,i,5,num(r.maxAmplitudeError()));
     }
     if(!records.empty()) history->resizeColumnsToContents();
+    // Update hysteresis exactly once for each completed presentation, even
+    // when the live trace already contains the next partial presentation.
+    if(live && !records.empty() && processed<int(records.size())){
+        for(int i=processed;i<int(records.size());++i){
+            window=i+1;showTrace(records[i].trace,historyThreshold);
+        }
+        processed=int(records.size());window=0;
+    }
     plotProgress();
     if(live && !live->empty()) showTrace(*live,data.config.trainingThreshold);
     else if(!records.empty()) showHistory(int(records.size()-1));
@@ -312,40 +386,56 @@ void TrainingMonitorWidget::showResult(const ExperimentResult& data,const std::v
 void TrainingMonitorWidget::showHistory(int i)
 {
     if(i<0 || i>=int(records.size())) return;
-    showTrace(records[i].trace,100);
+    presenting=false;
+    window=i+1;
+    showTrace(records[i].trace,historyThreshold);
     showGraph(records[i].structure,records[std::max(0,i-1)].structure);
     const auto& r=records[i];
-    status(trText("Итерация %1   •   Δt %2 мс   •   ΔU %3 мВ","Iteration %1   •   Δt %2 ms   •   ΔU %3 mV")
-        .arg(i+1).arg(num(r.maxTimeError()*1000)).arg(num(r.maxAmplitudeError()*1000)));
+    status(trText("Итерация %1   •   Δt %2 мс   •   ΔU %3","Iteration %1   •   Δt %2 ms   •   ΔU %3")
+        .arg(i+1).arg(num(r.maxTimeError()*1000)).arg(num(r.maxAmplitudeError())));
 }
 void TrainingMonitorWidget::plotProgress()
 {
-    int kind=convergence->currentIndex();
+    const int choiceIndex=convergence->currentIndex();
+    int kind=choiceIndex>=5?0:choiceIndex;
+    amplitude->setVisible(choiceIndex==0);
+    progress->setMinimumHeight(choiceIndex?100:68);
+    amplitude->setMinimumHeight(68);
     std::vector<TrainingPlot::Line> lines;
     if(!records.empty())
     {
         int n=kind?int(records.front().peaks.size()):2;
         for(int i=0;i<n;++i)
         {
-            TrainingPlot::Line line{kind?QString::number(i+1):i?"ΔU, mV":"Δt, ms",{}};
+            TrainingPlot::Line line{kind?QString::number(i+1):i?QStringLiteral("ΔU"):trText("Δt, мс","Δt, ms"),{}};
+            line.description=kind?convergence->currentText()+trText(" · вход "," · input ")+line.name:
+                i?trText("Максимум |амплитуда − цель|","Maximum |amplitude − target|"):
+                  trText("Максимум |время пика − время пика калибровочного входа|","Maximum absolute peak time offset from the calibration input");
             int j=0;
             for(const auto& r:records)
             {
                 double y=0;
                 switch(kind)
                 {
-                case 0:y=1000*(i?r.maxAmplitudeError():r.maxTimeError());break;
+                case 0:y=i?r.maxAmplitudeError():1000*r.maxTimeError();break;
                 case 1:y=r.structure.lengths.at(i);break;
                 case 2:y=r.structure.synapses.at(i);break;
                 case 3:y=1000*(r.times.at(i)-(r.trace.empty()?0:r.trace.front().time));break;
-                case 4:y=1000*r.peaks.at(i);break;
+                case 4:y=r.peaks.at(i);break;
                 }
                 line.points<<QPointF(++j,y);
             }
             lines.push_back(std::move(line));
         }
     }
-    progress->showLines(std::move(lines),"№",QStringList{"Δ","D","S","ms","mV"}[kind]);
+    const int n=int(records.size());
+    const QString key=QString::number(choiceIndex);
+    if(!kind && lines.size()==2){
+        if(choiceIndex==0)amplitude->showLines({std::move(lines[1])},"№",QStringLiteral("U"),key,n);
+        if(choiceIndex==6)lines.erase(lines.begin());
+        else lines.pop_back();
+    }else if(!kind)amplitude->showLines({},"№",QStringLiteral("U"));
+    progress->showLines(std::move(lines),"№",QStringList{choiceIndex==6?QStringLiteral("U"):trText("мс","ms"),"D","S",trText("мс","ms"),QStringLiteral("U")}[kind],key,n);
 }
 
 void TrainingMonitorWidget::showGraph(const NeuronStructureSnapshot& graph,const NeuronStructureSnapshot& prior)
@@ -368,7 +458,7 @@ void TrainingMonitorWidget::showGraph(const NeuronStructureSnapshot& graph,const
                 text=values[0]+" × "+QString::number(values.size());
             cell(details,i,j+3,text);
         }
-        cell(details,i,7,num(graph.target.at(i)*1000));
+        cell(details,i,7,num(graph.target.at(i)));
     }
     details->resizeColumnsToContents();
     structureSummary->setText("D   "+numbers(graph.lengths)+"     •     S   "+numbers(graph.synapses));
@@ -480,7 +570,7 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
         {
             countsText<<QString::number(output.rises.size());
             times<<(output.rises.empty()?"—":num(output.rises.front()*1000));
-            peaks<<num(output.peak*1000);
+            peaks<<num(output.peak);
         }
         cell(responses,i,4,countsText.join(" / "));cell(responses,i,5,times.join(" / "));
         cell(responses,i,6,peaks.join(" / "));
@@ -510,7 +600,7 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
             QString status=first.rises.empty()?trText("До дообучения ответ отсутствовал","Silent before continuation"):
                 after.rises.empty()?trText("Первый ответ утрачен","First response lost"):
                 trText("Первый ответ сохранён","First response retained");
-            responseSummary->setText(status+trText("   •   Δ пика %1 мВ","   •   Δ peak %1 mV").arg(num(1000*(after.peak-first.peak))));
+            responseSummary->setText(status+trText("   •   Изменение пика U на %1","   •   Change in peak U %1").arg(num(after.peak-first.peak)));
         }
         else responseSummary->setText(trText("Двойной щелчок по строке открывает сигналы. Матрица ошибок появится после проверки тестовых строк.",
                 "Double-click for signals. Evaluate test examples to populate the confusion matrix."));

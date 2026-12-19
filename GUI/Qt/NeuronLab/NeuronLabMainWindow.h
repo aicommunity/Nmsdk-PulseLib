@@ -16,5 +16,5 @@ public:
     bool canExit() override;
     void closeEvent(QCloseEvent*) override;
 };
-void installLabMenu(QMainWindow&,RDK::UApplication&,std::function<void(QString)>);
+void installLabCopyAction(QMainWindow&,RDK::UApplication&,std::function<void(QString)>);
 }
