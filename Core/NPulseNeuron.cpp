@@ -22,6 +22,7 @@ See file license.txt for more information
 
 #include <algorithm>
 #include "NPulseNeuron.h"
+#include "NNeuronLearner.h"
 #include "NPulseMembrane.h"
 #include "NPulseLTZone.h"
 #include "NPulseSynapse.h"
@@ -32,9 +33,16 @@ See file license.txt for more information
 
 namespace NMSDK {
 
+namespace {
+constexpr double kDendritePitchX = 11.0;  // was 8.0 — wider for Modern Diagram cards
+constexpr double kSomaRowPitchY  = 2.0;
+constexpr double kNeuronBaseX   = 12.7;
+constexpr double kNeuronBaseY   = 4.67;
+} // namespace
+
 // ћетоды
 // --------------------------
-//  онструкторы и деструкторы
+// Конструкторы и деструкторы
 // --------------------------
 NPulseNeuron::NPulseNeuron(void)
 : StructureBuildMode("StructureBuildMode",this,&NPulseNeuron::SetStructureBuildMode),
@@ -48,7 +56,15 @@ NPulseNeuron::NPulseNeuron(void)
   NumDendriteMembranePartsVec("NumDendriteMembranePartsVec",this,&NPulseNeuron::SetNumDendriteMembranePartsVec),
   TrainingPattern("TrainingPattern",this,&NPulseNeuron::SetTrainingPattern),
   TrainingDendIndexes("TrainingDendIndexes",this,&NPulseNeuron::SetTrainingDendIndexes),
-  TrainingSynapsisNum("TrainingSynapsisNum",this,&NPulseNeuron::SetTrainingSynapsisNum)
+  TrainingSynapsisNum("TrainingSynapsisNum",this,&NPulseNeuron::SetTrainingSynapsisNum),
+  UseElementDefaults("UseElementDefaults",this,&NPulseNeuron::SetUseElementDefaults),
+  MembraneCapacity("MembraneCapacity",this,&NPulseNeuron::SetMembraneCapacity),
+  SynapseDissociationTC("SynapseDissociationTC",this,&NPulseNeuron::SetSynapseDissociationTC),
+  ExcMembraneResistance("ExcMembraneResistance",this,&NPulseNeuron::SetExcMembraneResistance),
+  InhMembraneResistance("InhMembraneResistance",this,&NPulseNeuron::SetInhMembraneResistance),
+  ExcSynapseResistance("ExcSynapseResistance",this,&NPulseNeuron::SetExcSynapseResistance),
+  InhSynapseResistance("InhSynapseResistance",this,&NPulseNeuron::SetInhSynapseResistance),
+  SynapseSecretionTC("SynapseSecretionTC",this,&NPulseNeuron::SetSynapseSecretionTC)
 {
  PosGenerator=0;
  NegGenerator=0;
@@ -66,19 +82,19 @@ NPulseNeuron::~NPulseNeuron(void)
 // --------------------------
 // ћетоды доступа к временным переменным
 // --------------------------
-// ¬озвращает указатель на модель источника возбуждаюшего потенциала
+// Возвращает указатель на модель источника возбуждаюшего потенциала
 NConstGenerator* NPulseNeuron::GetPosGenerator(void)
 {
  return PosGenerator;
 }
 
-// ¬озвращает указатель на модель источника тормозного потенциала
+// Возвращает указатель на модель источника тормозного потенциала
 NConstGenerator* NPulseNeuron::GetNegGenerator(void)
 {
  return NegGenerator;
 }
 
-/// ƒоступ к участкам мембраны
+/// Доступ к участкам мембраны
 size_t NPulseNeuron::GetNumMembranes(void) const
 {
  return Membranes.size();
@@ -91,9 +107,9 @@ NPulseMembrane* NPulseNeuron::GetMembrane(size_t i)
 // --------------------------
 
 // --------------------------
-// ћетоды упралени€ параметрами
+// Методы упраления параметрами
 // --------------------------
-/// –ежим сборки структуры нейрона
+/// Режим сборки структуры нейрона
 bool NPulseNeuron::SetStructureBuildMode(const int &value)
 {
  if(value==0 && StructureBuildMode.GetData()!=0)
@@ -125,21 +141,21 @@ bool NPulseNeuron::SetStructureBuildMode(const int &value)
  return true;
 }
 
-/// »м€ класса участка мембраны
+/// Имя класса участка мембраны
 bool NPulseNeuron::SetMembraneClassName(const std::string &value)
 {
  Ready=false;
  return true;
 }
 
-/// »м€ класса выделенного участка мембраны дл€ генераторной зоны
+/// Имя класса выделенного участка мембраны для генераторной зоны
 bool NPulseNeuron::SetLTMembraneClassName(const std::string &value)
 {
  Ready=false;
  return true;
 }
 
-/// »м€ класса генераторной зоны
+/// Имя класса генераторной зоны
 bool NPulseNeuron::SetLTZoneClassName(const std::string &value)
 {
  Ready=false;
@@ -147,21 +163,78 @@ bool NPulseNeuron::SetLTZoneClassName(const std::string &value)
 }
 
 
-/// »м€ класса источника задающего сигнала дл€ возбуждающего ионного механизма
+/// Имя класса источника задающего сигнала для возбуждающего ионного механизма
 bool NPulseNeuron::SetExcGeneratorClassName(const std::string &value)
 {
  Ready=false;
  return true;
 }
 
-/// »м€ класса источника задающего сигнала дл€ тормозного ионного механизма
+/// Имя класса источника задающего сигнала для тормозного ионного механизма
 bool NPulseNeuron::SetInhGeneratorClassName(const std::string &value)
 {
  Ready=false;
  return true;
 }
 
-/// „исло участков мембраны тела нейрона
+bool NPulseNeuron::SetUseElementDefaults(const bool &value)
+{
+ (void)value;
+ // Do not clear Ready: Cap/TC are applied in ApplyElementDefaults after ABuild.
+ return true;
+}
+
+bool NPulseNeuron::SetMembraneCapacity(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+bool NPulseNeuron::SetSynapseDissociationTC(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+bool NPulseNeuron::SetExcMembraneResistance(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+bool NPulseNeuron::SetInhMembraneResistance(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+bool NPulseNeuron::SetExcSynapseResistance(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+bool NPulseNeuron::SetInhSynapseResistance(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+bool NPulseNeuron::SetSynapseSecretionTC(const double &value)
+{
+ if(value < 0.0)
+  return false;
+ return true;
+}
+
+
+/// Число участков мембраны тела нейрона
 bool NPulseNeuron::SetNumSomaMembraneParts(const int &value)
 {
  if(value<0)
@@ -173,7 +246,7 @@ bool NPulseNeuron::SetNumSomaMembraneParts(const int &value)
  return true;
 }
 
-/// „исло участков мембраны дендритов (исключа€ участок тела)
+/// Число участков мембраны дендритов (исключая участок тела)
 bool NPulseNeuron::SetNumDendriteMembraneParts(const int &value)
 {
  OldNumDendrites=NumDendriteMembraneParts;
@@ -182,7 +255,7 @@ bool NPulseNeuron::SetNumDendriteMembraneParts(const int &value)
 }
 
 
-/// „исло участков мембраны дендритов (исключа€ участок тела)
+/// Число участков мембраны дендритов (исключая участок тела)
 bool NPulseNeuron::SetNumDendriteMembranePartsVec(const std::vector<int> &value)
 {
  OldNumDendritesVec=NumDendriteMembranePartsVec;
@@ -192,23 +265,23 @@ bool NPulseNeuron::SetNumDendriteMembranePartsVec(const std::vector<int> &value)
 
 /// ѕаттерн, которому обучен нейрон
 /// (если нейрон не обучен Size = 0)
-/// Ќј«Ќј„ј≈“—я ѕ–ќ√–јћћЌќ! Ќ≈ ƒќЋ∆≈Ќ ћ≈Ќя“№—я ѕќЋ№«ќ¬ј“≈Ћ≈ћ!!!
+/// НАЗНАЧАЕТСЯ ПРОГРАММНО! НЕ ДОЛЖЕН МЕНЯТЬСЯ ПОЛЬЗОВАТЕЛЕМ!!!
 bool NPulseNeuron::SetTrainingPattern(const MDMatrix<double> &value)
 {
  return true;
 }
 
-/// »ндексы входных участков на дендритах
+/// Индексы входных участков на дендритах
 /// (если нейрон не обучен Size = 0)
-/// Ќј«Ќј„ј≈“—я ѕ–ќ√–јћћЌќ! Ќ≈ ƒќЋ∆≈Ќ ћ≈Ќя“№—я ѕќЋ№«ќ¬ј“≈Ћ≈ћ!!!
+/// НАЗНАЧАЕТСЯ ПРОГРАММНО! НЕ ДОЛЖЕН МЕНЯТЬСЯ ПОЛЬЗОВАТЕЛЕМ!!!
 bool NPulseNeuron::SetTrainingDendIndexes(const MDMatrix<int> &value)
 {
  return true;
 }
 
-///  оличество синапсов на входных участков на дендритах
+/// Количество синапсов на входных участков на дендритах
 /// (если нейрон не обучен Size = 0)
-/// Ќј«Ќј„ј≈“—я ѕ–ќ√–јћћЌќ! Ќ≈ ƒќЋ∆≈Ќ ћ≈Ќя“№—я ѕќЋ№«ќ¬ј“≈Ћ≈ћ!!!
+/// НАЗНАЧАЕТСЯ ПРОГРАММНО! НЕ ДОЛЖЕН МЕНЯТЬСЯ ПОЛЬЗОВАТЕЛЕМ!!!
 bool NPulseNeuron::SetTrainingSynapsisNum(const MDMatrix<int> &value)
 {
  return true;
@@ -216,11 +289,11 @@ bool NPulseNeuron::SetTrainingSynapsisNum(const MDMatrix<int> &value)
 // --------------------------
 
 // --------------------------
-// ћетоды управлени€ структурой объекта
+// Методы управления структурой объекта
 // --------------------------
-// ”длинн€ет заданный участок мембраны, добавл€€ к нему новый участок мембраны,
-// и переключа€ входы заданного участка на входы нового
-// ¬озвращает указатель на созданный участок
+// Удлинняет заданный участок мембраны, добавляя к нему новый участок мембраны,
+// и переключая входы заданного участка на входы нового
+// Возвращает указатель на созданный участок
 NPulseMembraneCommon* NPulseNeuron::ElongateDendrite(const std::string &name, bool feedback)
 {
  if(!Storage)
@@ -239,9 +312,9 @@ NPulseMembraneCommon* NPulseNeuron::ElongateDendrite(const std::string &name, bo
  return 0;
 }
 
-// –азветвл€ет заданный участок мембраны, добавл€€ к точке его подключени€
+// Разветвляет заданный участок мембраны, добавляя к точке его подключения
 // дополнительно новый участок мембраны
-// ¬озвращает указатель на созданный участок
+// Возвращает указатель на созданный участок
 NPulseMembraneCommon* NPulseNeuron::BranchDendrite(const std::string &name, bool feedback)
 {
  if(!Storage)
@@ -261,13 +334,13 @@ NPulseMembraneCommon* NPulseNeuron::BranchDendrite(const std::string &name, bool
  RDK::ULinkSide item, link_conn;
  bool res=true;
 
- // ”станавливаем обратную св€зь
+ // Устанавливаем обратную связь
  if(feedback)
  {
   res&=CreateLink(GetLTZone()->GetLongName(this),"Output", new_dendrite->GetLongName(this),"InputFeedbackSignal");
  }
 
- // ѕодключаемс€ каналами к приемникам
+ // Подключаемся каналами к приемникам
  int size=dendrite->GetNumComponents();
  if(size>new_dendrite->GetNumComponents())
   size=new_dendrite->GetNumComponents();
@@ -343,9 +416,9 @@ NPulseMembraneCommon* NPulseNeuron::BranchDendrite(const std::string &name, bool
  return new_dendrite;
 }
 
-// ”дал€ет заданный участок мембраны
-// ≈сли full == true, то удал€ет и все другие участки, подключенные к нему
-// »наче перенаправл€ет св€зи со входов на свои выходы
+// Удаляет заданный участок мембраны
+// Если full == true, то удаляет и все другие участки, подключенные к нему
+// Иначе перенаправляет связи со входов на свои выходы
 bool NPulseNeuron::EraseDendrite(const std::string &name)
 {
  return true;
@@ -353,9 +426,9 @@ bool NPulseNeuron::EraseDendrite(const std::string &name)
 // --------------------------
 
 // --------------------------
-// —истемные методы управлени€ объектом
+// Системные методы управления объектом
 // --------------------------
-// ¬ыдел€ет пам€ть дл€ новой чистой копии объекта этого класса
+// Выделяет память для новой чистой копии объекта этого класса
 NPulseNeuron* NPulseNeuron::New(void)
 {
  return new NPulseNeuron;
@@ -370,7 +443,7 @@ UComponent* NPulseNeuron::NewStatic(void)
 // --------------------------
 // ћетоды доступа к компонентам
 // --------------------------
-// ћетод провер€ет на допустимость объекта данного типа
+// Метод проверяет на допустимость объекта данного типа
 // в качестве компоненты данного объекта
 // ћетод возвращает 'true' в случае допустимости
 // и 'false' в случае некорректного типа
@@ -387,9 +460,9 @@ bool NPulseNeuron::CheckComponentType(UEPtr<UContainer> comp) const
 // --------------------------
 
 // --------------------------
-// —крытые методы управлени€ компонентами
+// Скрытые методы управления компонентами
 // --------------------------
-// ¬ыполн€ет завершающие пользовательские действи€
+// Выполняет завершающие пользовательские действия
 // при добавлении дочернего компонента в этот объект
 // ћетод будет вызван только если comp был
 // успешно добавлен в список компонент
@@ -421,7 +494,7 @@ bool NPulseNeuron::AAddComponent(UEPtr<UContainer> comp, UEPtr<UIPointer> pointe
  return true;
 }
 
-// ¬ыполн€ет предварительные пользовательские действи€
+// Выполняет предварительные пользовательские действия
 // при удалении дочернего компонента из этого объекта
 // ћетод будет вызван только если comp
 // существует в списке компонент
@@ -438,9 +511,9 @@ bool NPulseNeuron::ADelComponent(UEPtr<UContainer> comp)
 // --------------------------
 
 // --------------------------
-// —крытые методы управлени€ счетом
+// Скрытые методы управления счетом
 // --------------------------
-// ќсуществл€ет сборку структуры в соответствии с выбранными именами компонентов
+// Осуществляет сборку структуры в соответствии с выбранными именами компонентов
 bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltzonemembraneclass,
 								  const string &ltzone_class, const string &pos_gen_class,
 								  const string &neg_gen_class, int num_soma_membranes, int dendrite_mode,
@@ -577,7 +650,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
    DelComponent(std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j+1));
  }
 
- // —лучай, если задана выделенна€ часть мембраны генераторной зоны
+ // Случай, если задана выделенная часть мембраны генераторной зоны
  if(!ltzonemembraneclass.empty())
  {
   ltmembr=AddMissingComponent<NPulseMembrane>("LTMembrane", ltzonemembraneclass);//dynamic_pointer_cast<NPulseMembrane>(Storage->TakeObject(ltzonemembraneclass));
@@ -597,10 +670,10 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
   ltchannel1=dynamic_pointer_cast<NPulseChannelCommon>(ltmembr->GetComponent("ExcChannel",true));
   ltchannel2=dynamic_pointer_cast<NPulseChannelCommon>(ltmembr->GetComponent("InhChannel",true));
 
-  // ”станавливаем обратную св€зь
+  // Устанавливаем обратную связь
   res&=CreateLink(ltzone->GetLongName(this),"Output",ltmembr->GetLongName(this),"InputFeedbackSignal");
 
-  // ”станавливаем св€зь мембраны с низкопороговой зоной
+  // Устанавливаем связь мембраны с низкопороговой зоной
   if(ltchannel1)
    res&=CreateLink(ltchannel1->GetLongName(this),"Output",ltzone->GetLongName(this),"Inputs");
   if(ltchannel2)
@@ -636,7 +709,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
   channel1=dynamic_pointer_cast<NPulseChannelCommon>(membr->GetComponent("ExcChannel",true));
   channel2=dynamic_pointer_cast<NPulseChannelCommon>(membr->GetComponent("InhChannel",true));
 
-  // —лучай, если задана выделенна€ часть мембраны генераторной зоны
+  // Случай, если задана выделенная часть мембраны генераторной зоны
   // тогда подключаем сому к ней
   if(!ltzonemembraneclass.empty())
   {
@@ -652,7 +725,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
    if(channel2)
 	res&=CreateLink(channel2->GetLongName(this),"Output",ltzone->GetLongName(this),"Inputs");
 
-   // ”станавливаем обратную св€зь
+   // Устанавливаем обратную связь
    res&=CreateLink(ltzone->GetLongName(this),"Output",membr->GetLongName(this),"InputFeedbackSignal");
   }
 
@@ -697,7 +770,7 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
    channel2 = channel2temp;
   }
 
-  // —в€зь между начальными значени€ми мощностей ионных каналов и каналами
+  // Связь между начальными значениями мощностей ионных каналов и каналами
   if(channel1 && gen_neg)
    res&=CreateLink(gen_neg->GetLongName(this),"Output",channel1->GetLongName(this),"ChannelInputs");
   if(channel2 && gen_pos)
@@ -719,7 +792,96 @@ bool NPulseNeuron::BuildStructure(const string &membraneclass, const string &ltz
  return true;
 }
 
-// ¬осстановление настроек по умолчанию и сброс процесса счета
+void NPulseNeuron::ApplyElementDefaults(void)
+{
+ if(!UseElementDefaults.GetData())
+  return;
+
+ const double cap = MembraneCapacity.GetData();
+ const double dissoc = SynapseDissociationTC.GetData();
+ const double secr = SynapseSecretionTC.GetData();
+ const double exc_rm = ExcMembraneResistance.GetData();
+ const double inh_rm = InhMembraneResistance.GetData();
+ const double exc_rsyn = ExcSynapseResistance.GetData();
+ const double inh_rsyn = InhSynapseResistance.GetData();
+ if(cap <= 0.0 && dissoc <= 0.0 && secr <= 0.0
+    && exc_rm <= 0.0 && inh_rm <= 0.0
+    && exc_rsyn <= 0.0 && inh_rsyn <= 0.0)
+  return;
+
+ for(size_t mi = 0; mi < Membranes.size(); ++mi)
+ {
+  NPulseMembraneCommon *mcommon = Membranes[mi];
+  if(!mcommon)
+   continue;
+  if(mcommon->GetName() == "LTMembrane")
+   continue;
+
+  NPulseMembrane *membr = dynamic_cast<NPulseMembrane*>(mcommon);
+  if(!membr)
+   continue;
+
+  if(cap > 0.0 || exc_rm > 0.0 || inh_rm > 0.0)
+  {
+   UEPtr<UContainer> exc_c = membr->GetComponent("ExcChannel", true);
+   if(NPulseChannel *exc = dynamic_cast<NPulseChannel*>((UContainer*)exc_c))
+   {
+    if(cap > 0.0)
+     exc->Capacity = cap;
+    if(exc_rm > 0.0)
+    {
+     exc->Resistance = exc_rm;
+     exc->RestingResistance = exc_rm;
+    }
+   }
+   UEPtr<UContainer> inh_c = membr->GetComponent("InhChannel", true);
+   if(NPulseChannel *inh = dynamic_cast<NPulseChannel*>((UContainer*)inh_c))
+   {
+    if(cap > 0.0)
+     inh->Capacity = cap;
+    if(inh_rm > 0.0)
+    {
+     inh->Resistance = inh_rm;
+     inh->RestingResistance = inh_rm;
+    }
+   }
+  }
+
+  if(dissoc > 0.0 || secr > 0.0 || exc_rsyn > 0.0 || inh_rsyn > 0.0)
+  {
+   const int nexc = int(membr->NumExcitatorySynapses);
+   const int ninh = int(membr->NumInhibitorySynapses);
+   for(int i = 0; i < nexc; ++i)
+   {
+    UEPtr<UContainer> sc = membr->GetComponent(std::string("ExcSynapse")+sntoa(i+1), true);
+    if(NPulseSynapse *syn = dynamic_cast<NPulseSynapse*>((UContainer*)sc))
+    {
+     if(dissoc > 0.0)
+      syn->DissociationTC = dissoc;
+     if(secr > 0.0)
+      syn->SecretionTC = secr;
+     if(exc_rsyn > 0.0)
+      syn->Resistance = exc_rsyn;
+    }
+   }
+   for(int i = 0; i < ninh; ++i)
+   {
+    UEPtr<UContainer> sc = membr->GetComponent(std::string("InhSynapse")+sntoa(i+1), true);
+    if(NPulseSynapse *syn = dynamic_cast<NPulseSynapse*>((UContainer*)sc))
+    {
+     if(dissoc > 0.0)
+      syn->DissociationTC = dissoc;
+     if(secr > 0.0)
+      syn->SecretionTC = secr;
+     if(inh_rsyn > 0.0)
+      syn->Resistance = inh_rsyn;
+    }
+   }
+  }
+ }
+}
+
+// Восстановление настроек по умолчанию и сброс процесса счета
 bool NPulseNeuron::ADefault(void)
 {
  if(!NPulseNeuronCommon::ADefault())
@@ -736,13 +898,21 @@ bool NPulseNeuron::ADefault(void)
  TrainingPattern.Resize(0,0);
  TrainingDendIndexes.Resize(0,0);
  TrainingSynapsisNum.Resize(0,0);
+ UseElementDefaults = false;
+ MembraneCapacity = 0.0;
+ SynapseDissociationTC = 0.0;
+ ExcMembraneResistance = 0.0;
+ InhMembraneResistance = 0.0;
+ ExcSynapseResistance = 0.0;
+ InhSynapseResistance = 0.0;
+ SynapseSecretionTC = 0.0;
 
  return true;
 }
 
 // ќбеспечивает сборку внутренней структуры объекта
 // после настройки параметров
-// јвтоматически вызывает метод Reset() и выставл€ет Ready в true
+// Автоматически вызывает метод Reset() и выставляет Ready в true
 // в случае успешной сборки
 bool NPulseNeuron::ABuild(void)
 {
@@ -775,10 +945,11 @@ bool NPulseNeuron::ABuild(void)
  if(!NPulseNeuronCommon::ABuild())
   return false;
 
+ ApplyElementDefaults();
  return true;
 }
 
-// —брос процесса счета.
+// Сброс процесса счета.
 bool NPulseNeuron::AReset(void)
 {
  if(!NPulseNeuronCommon::AReset())
@@ -787,13 +958,13 @@ bool NPulseNeuron::AReset(void)
  return true;
 }
 
-// ¬ыполн€ет расчет этого объекта
+// Выполняет расчет этого объекта
 bool NPulseNeuron::ACalculate(void)
 {
  if(!NPulseNeuronCommon::ACalculate())
   return false;
 
- // —читаем суммарный выходной потеницал всех дендритов и участков сомы
+ // Считаем суммарный выходной потеницал всех дендритов и участков сомы
  DendriticSumPotential(0,0)=0;
  SomaSumPotential(0,0)=0;
 
@@ -829,7 +1000,7 @@ bool NPulseNeuron::ACalculate(void)
 }
 
 
-// ”станавливает компоненты в требуемый пор€док расчета
+// Устанавливает компоненты в требуемый порядок расчета
 void NPulseNeuron::UpdateComputationOrder(void)
 {
  // Build and XML import can replace every membrane while keeping the parent.
@@ -857,14 +1028,25 @@ void NPulseNeuron::UpdateComputationOrder(void)
   return;
  }
  int position = 0;
+ // The order is derived from the owning learner, including after loading
+ // XML, copying and growing a dendrite. Never rearrange a manual graph.
+ const auto learner = dynamic_pointer_cast<NNeuronLearner>(GetOwner());
+ const bool somaFirst = StructureBuildMode==2 && learner && learner->HistoricalCompatibility.GetData()!=0;
+ auto placeSomas = [&](){
+  for(int i=0;i<num_soma;++i)
+   SetComponentPosition(std::string("Soma")+sntoa(i+1),position++);
+ };
+ if(somaFirst) placeSomas();
  for(int i=0;i<num_soma;i++)
  {
   if(StructureBuildMode == 2)
   {
    if(static_cast<size_t>(i)>=NumDendriteMembranePartsVec.size())
     continue;
-   for(int j=NumDendriteMembranePartsVec[i];j>0;--j)
+   const int count=NumDendriteMembranePartsVec[i];
+   for(int k=0;k<count;++k)
    {
+    const int j=somaFirst ? k+1 : count-k;
     std::string dendrite_name=std::string("Dendrite")+sntoa(i+1)+std::string("_")+sntoa(j);
     SetComponentPosition(dendrite_name, position++);
    }
@@ -880,11 +1062,7 @@ void NPulseNeuron::UpdateComputationOrder(void)
   }
  }
 
- for(int i=0;i<num_soma;i++)
- {
-  std::string soma_name=std::string("Soma")+sntoa(i+1);
-  SetComponentPosition(soma_name, position++);
- }
+ if(!somaFirst) placeSomas();
 
  if(!LTMembraneClassName->empty())
   SetComponentPosition("LTMembrane", position++);

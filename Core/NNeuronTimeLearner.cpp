@@ -196,6 +196,24 @@ void NNeuronTimeLearner::UpdateNormTraces(void)
   const double initial = (i < int(InitialSomaPotential.size())) ? InitialSomaPotential[i] : 0.0;
   const double amp = (i < int(MaxIterSomaAmp.size())) ? MaxIterSomaAmp[i] : 0.0;
   amp_dt(0, i) = initial - amp;
+  if(EnableDebug.GetData() && RDK::GetLogger() && fabs(amp_dt(0, i)) > 5.0)
+  {
+   const double tip_r = (i < int(TipSynapseResistance.size())) ? TipSynapseResistance[i] : 0.0;
+   const int L = (i < int(DendriteLength.size())) ? DendriteLength[i] : -1;
+   const int peak_seen = (i < int(PeakSeen.size()) && PeakSeen[i]) ? 1 : 0;
+   const int peak_locked = (i < int(PeakLocked.size()) && PeakLocked[i]) ? 1 : 0;
+   std::ostringstream oss;
+   oss << "AmpDtAudit UpdateNormTraces: i=" << i
+       << " initial=" << initial
+       << " amp=" << amp
+       << " amp_dt=" << amp_dt(0, i)
+       << " TipR=" << tip_r
+       << " DendriteLength=" << L
+       << " PeakSeen=" << peak_seen
+       << " PeakLocked=" << peak_locked
+       << " CountIteration=" << CountIteration;
+   RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
+  }
  }
  AmpDtTrace = amp_dt;
 
@@ -641,6 +659,35 @@ bool NNeuronTimeLearner::ChangeSynapseResistanceStatus(int num)
  double dt = InitialSomaPotential[num] - MaxIterSomaAmp[num];
  const double eps = kAmpNormEps;
 
+ if(EnableDebug.GetData() && RDK::GetLogger() && fabs(dt) > 5.0)
+ {
+  const double amp = (num < int(MaxIterSomaAmp.size())) ? MaxIterSomaAmp[num] : 0.0;
+  const double initial = (num < int(InitialSomaPotential.size())) ? InitialSomaPotential[num] : 0.0;
+  double r_old_dbg = SynapseResistanceBase.GetData();
+  if(num < int(TipSynapseResistance.size()))
+   r_old_dbg = TipSynapseResistance[static_cast<size_t>(num)];
+  const bool length_settled_dbg = (num < int(DendLastAbsDt.size())
+   && DendLastAbsDt[static_cast<size_t>(num)] <= SyncTolerance.GetData())
+   || ((num < int(DendBestEffortSynced.size()))
+       && DendBestEffortSynced[static_cast<size_t>(num)]);
+  const bool ready_for_r_tune_dbg = length_settled_dbg
+   && (num < int(DendStatus.size())) && !DendStatus[num];
+  const bool same_pattern_dbg =
+   (fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001);
+  const int L = (num < int(DendriteLength.size())) ? DendriteLength[num] : -1;
+  std::ostringstream oss;
+  oss << "AmpDtAudit ChangeSynapseResistanceStatus: num=" << num
+      << " dt=" << dt
+      << " initial=" << initial
+      << " amp=" << amp
+      << " r_old=" << r_old_dbg
+      << " length_settled=" << (length_settled_dbg ? 1 : 0)
+      << " ready_for_r_tune=" << (ready_for_r_tune_dbg ? 1 : 0)
+      << " same_pattern=" << (same_pattern_dbg ? 1 : 0)
+      << " DendriteLength=" << L;
+  RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
+ }
+
  // Auto-estimate cable attenuation gamma from observed amp/Initial at L>1.
  if(MaxIterSomaAmp[num] > kMinMeasurableSomaAmp && InitialSomaPotential[num] > 0.0
     && num < int(DendriteLength.size()) && DendriteLength[num] > 1)
@@ -678,6 +725,22 @@ bool NNeuronTimeLearner::ChangeSynapseResistanceStatus(int num)
  else if(same_pattern && (fabs(dt) <= eps))
  {
   ResistanceStatus[num] = 0;
+ }
+ // Pathological peak/amp: |Initial-MaxAmp| huge — TipR damped-P drives R to Rmax.
+ // Skip TipR update; leave ResistanceStatus unchanged (AmpDtAudit evidence 2026-09-08).
+ else if(fabs(dt) > 5.0)
+ {
+  if(EnableDebug.GetData() && RDK::GetLogger())
+  {
+   std::ostringstream oss;
+   oss << "AmpDtAudit skip TipR update: num=" << num
+       << " dt=" << dt
+       << " initial=" << initial
+       << " amp=" << amp
+       << " r_old=" << r_old
+       << " ResistanceStatus=" << ResistanceStatus[num];
+   RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
+  }
  }
  // Do not stop on partial ampDt improvement: keep damped-P until |dt|<=eps
  // (or no-improve / Rmin escapes). The old "dt got smaller" settle left dend0
@@ -1834,8 +1897,9 @@ bool NNeuronTimeLearner::BuildStructure()
  Neuron->InvalidateActiveComponentsCache();
 
  NPulseGeneratorTransit *gen = GetDatasetGenerator();
- if(gen)
-  gen->DisconnectAll("Output");
+ // Keep non-synapse fan-out (e.g. PatternResponseAnalyzer stimulus tap).
+ // RelinkDendriteSynapsesToDataset() already detaches each target synapse input
+ // before rebuilding the Generator1 -> ExcSynapse links.
 
  for(int numdend = 0; numdend < NumInputDendrite; numdend++)
  {
@@ -1848,6 +1912,9 @@ bool NNeuronTimeLearner::BuildStructure()
    {
     tip->NumExcitatorySynapses = NumSynapse[numdend];
     tip->Build();
+    // tip->Build creates synapses from Membrane.SynapseClassName (Bio Dissoc);
+    // re-apply neuron UED Cap/Dissoc overrides.
+    Neuron->ApplyElementDefaults();
     if(!tip->GetActivity())
      tip->SetActivity(true);
     if(!tip->IsInit())
@@ -1865,8 +1932,7 @@ bool NNeuronTimeLearner::BuildStructure()
  // Cold-start: first Relink after Dataset Build often leaves L=1 tips with amp=0
  // (links report connected). A second cable Build+Relink matches the first
  // ApplyPending cycle that historically woke the tips.
- if(gen)
-  gen->DisconnectAll("Output");
+ // Preserve external listeners on Generator1.Output across the wake-pass.
  Neuron->NumDendriteMembranePartsVec = DendriteLength;
  Neuron->StructureBuildMode = 2;
  if(!Neuron->Build())
@@ -2301,6 +2367,14 @@ bool NNeuronTimeLearner::ApplyPendingDendriteLengthChanges(void)
 
  for(int i = 0; i < NumInputDendrite - 1; ++i)
  {
+  const bool peak_valid = (i < int(SomaPeakValid.size())) && SomaPeakValid[static_cast<size_t>(i)];
+  const bool length_settled = (i < int(DendLastAbsDt.size()))
+   && DendLastAbsDt[static_cast<size_t>(i)] <= SyncTolerance.GetData();
+  if(peak_valid && length_settled)
+  {
+   DendStatus[i] = 0;
+   continue;
+  }
   if(!DendStatus[i])
    continue;
   if((DendStatus[i] == -1) && (DendriteLength[i] < 2))
@@ -2411,8 +2485,7 @@ bool NNeuronTimeLearner::ApplyPendingDendriteLengthChanges(void)
   return false;
 
  NPulseGeneratorTransit *gen = GetDatasetGenerator();
- if(gen)
-  gen->DisconnectAll("Output");
+ // Preserve external listeners on Generator1.Output while retargeting synapses.
 
  Neuron->NumDendriteMembranePartsVec = DendriteLength;
  Neuron->StructureBuildMode = 2;
@@ -2442,6 +2515,7 @@ bool NNeuronTimeLearner::ApplyPendingDendriteLengthChanges(void)
   {
    tip->NumExcitatorySynapses = NumSynapse[i];
    tip->Build();
+   Neuron->ApplyElementDefaults();
   }
   if(!tip->GetActivity())
    tip->SetActivity(true);
@@ -2480,6 +2554,7 @@ bool NNeuronTimeLearner::ApplyPendingDendriteLengthChanges(void)
     {
      tip->NumExcitatorySynapses = NumSynapse[d];
      tip->Build();
+     Neuron->ApplyElementDefaults();
      if(!tip->GetActivity())
       tip->SetActivity(true);
      if(!tip->IsInit())
@@ -2528,6 +2603,7 @@ bool NNeuronTimeLearner::ChangeSynapseNumber(int num)
     {
      dendrite->NumExcitatorySynapses = 1;
      dendrite->Build();
+     Neuron->ApplyElementDefaults();
     }
    }
   }
@@ -2568,6 +2644,7 @@ bool NNeuronTimeLearner::ChangeSynapseNumber(int num)
 
  dendrite->NumExcitatorySynapses = NumSynapse[num];
  dendrite->Build();
+ Neuron->ApplyElementDefaults();
 
  if (SynapseStatus[num] == 1)
  {
@@ -2618,8 +2695,13 @@ bool NNeuronTimeLearner::MeasureMaxPotentialAndTime(void)
    (DendriteLength[i] > 1) ? (DendriteLength[i] - 1) * EstDelayPerSeg : 0.0);
   const double expected_i = (i < int(ExpectedPulseRelTimes.size()))
    ? ExpectedPulseRelTimes[static_cast<size_t>(i)] : 0.0;
-  const double margin = std::max(PeakMeasureMargin.GetData(),
-   0.5 * double(kMaxLengthStep) * EstDelayPerSeg);
+  // Short-span: honor XML PeakMeasureMargin when tighter than cable floor
+  // (otherwise 0.5*kMaxLengthStep*EstDelayPerSeg≈40ms overrides 25ms regimes).
+  const double cable_floor = 0.5 * double(kMaxLengthStep) * EstDelayPerSeg;
+  const double peak_xml = PeakMeasureMargin.GetData();
+  const double margin = (peak_xml > 1e-12 && peak_xml < cable_floor)
+   ? peak_xml
+   : std::max(peak_xml, cable_floor);
   double t_lo_rel = expected_i + delay_est - margin;
   double t_hi_rel = expected_i + delay_est + margin;
   if(t_lo_rel < 0.0)
@@ -2689,6 +2771,29 @@ bool NNeuronTimeLearner::MeasureMaxPotentialAndTime(void)
      if(i == 0 || SynapseResistanceBase.GetData() <= 0.0)
       SynapseResistanceBase = synapse->Resistance;
     }
+   }
+
+   if(EnableDebug.GetData() && RDK::GetLogger()
+      && (currentsomaamp > 10.0
+          || (InitialSomaPotential[i] > 1e-9
+              && currentsomaamp > 50.0 * InitialSomaPotential[i])))
+   {
+    const int L = (i < int(DendriteLength.size())) ? DendriteLength[i] : -1;
+    const double initial = (i < int(InitialSomaPotential.size()))
+     ? InitialSomaPotential[i] : 0.0;
+    std::ostringstream oss;
+    oss << "AmpDtAudit MeasureMaxPotentialAndTime: i=" << i
+        << " L=" << L
+        << " now=" << now
+        << " t_lo_rel=" << t_lo_rel
+        << " t_hi_rel=" << t_hi_rel
+        << " expected_i=" << expected_i
+        << " delay_est=" << delay_est
+        << " margin=" << margin
+        << " currentsomaamp=" << currentsomaamp
+        << " MaxIterSomaAmp=" << MaxIterSomaAmp[i]
+        << " InitialSomaPotential=" << initial;
+    RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
    }
   }
   else if(i < int(PeakSeen.size()) && PeakSeen[i]
@@ -2802,6 +2907,8 @@ bool NNeuronTimeLearner::ChangeDendriteStatus(int num)
  const double delay_len = DelayLenOf(num);
  const double delay_use = DelayUseOf(num, expected_k, delay_k);
  const bool meas_agrees = (fabs(delay_use - delay_k) < 1e-15);
+ const double measured_dt = needed - delay_k;
+ const bool peak_synced = num_valid && (fabs(measured_dt) <= SyncTolerance.GetData());
  const double dt = needed - delay_use;
  const double prev_dt = (num < int(PrevDissynchronization.size()))
   ? PrevDissynchronization[num] : 0.0;
@@ -2865,6 +2972,28 @@ bool NNeuronTimeLearner::ChangeDendriteStatus(int num)
        << " amp=" << MaxIterSomaAmp[num]
        << " init=" << InitialSomaPotential[num]
        << " syn=" << NumSynapse[num];
+   RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
+  }
+  return true;
+ }
+
+ // Measured peak already within SyncTolerance: do not grow/shrink on cable-model
+ // disagreement (prevents L oscillation between adjacent segment counts).
+ if(peak_synced)
+ {
+  DendStatus[num] = 0;
+  if(num < int(DendLastAbsDt.size()))
+   DendLastAbsDt[static_cast<size_t>(num)] = fabs(measured_dt);
+  Dissynchronization[num] = measured_dt;
+  if(num < int(NoImproveCount.size()))
+   NoImproveCount[static_cast<size_t>(num)] = 0;
+  if (EnableDebug.GetData() && RDK::GetLogger())
+  {
+   std::ostringstream oss;
+   oss << "ChangeDendriteStatus: num=" << num
+       << " peak_synced hold L measured_dt=" << measured_dt
+       << " cable_dt=" << dt << " delay_len=" << delay_len
+       << " delay_meas=" << delay_k;
    RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
   }
   return true;
@@ -2991,6 +3120,30 @@ bool NNeuronTimeLearner::ChangeSynapseStatus(int num)
 
 bool NNeuronTimeLearner::PatternRecognition(void)
 {
+ if(!Neuron)
+  return true;
+
+ if(TrainingPhase.GetData() != kPhaseDone)
+  return true;
+
+ const double ltz = ReadLTZonePotential();
+ if(ltz > IterMaxLTZPotential)
+  IterMaxLTZPotential = ltz;
+
+ if(InputPattern.GetRows() > 0 && Neuron->TrainingPattern.GetRows() > 0)
+ {
+  const bool order_match =
+   CompareInputPatterns(Neuron->TrainingPattern, InputPattern, 1e-5);
+  if(EnableDebug.GetData() && RDK::GetLogger())
+  {
+   std::ostringstream oss;
+   oss << "PatternRecognition: order_match=" << (order_match ? 1 : 0)
+       << " ltz_peak=" << IterMaxLTZPotential
+       << " FixedLTZ=" << FixedLTZThreshold.GetData();
+   RDK::GetLogger()->LogMessageEx(RDK_EX_DEBUG, "NNeuronTimeLearner", oss.str());
+  }
+ }
+
  return true;
 }
 
