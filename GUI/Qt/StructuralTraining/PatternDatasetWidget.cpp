@@ -1,4 +1,5 @@
 #include "PatternDatasetWidget.h"
+#include <QToolTip>
 #include <QKeyEvent>
 #include <QClipboard>
 #include <QFile>
@@ -253,7 +254,17 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     layout->addLayout(entry);
     connect(delay,&QLineEdit::returnPressed,applyDelay,&QPushButton::click);
     connect(applyDelay,&QPushButton::clicked,this,[this]{
-        if(delay->isModified())act([this]{changeSpike(spikeInput->currentIndex(),number(delay->text())*scale());});
+        if(!delay->isModified())return;
+        try{
+            changeSpike(spikeInput->currentIndex(),number(delay->text())*scale());
+        }catch(const std::exception& e){
+            const auto reason=QString::fromUtf8(e.what());
+            delay->setProperty("invalidDelay",true);
+            delay->setAccessibleDescription(reason);
+            delay->setToolTip(reason);
+            delay->setFocus();delay->selectAll();
+            QToolTip::showText(delay->mapToGlobal(QPoint(0,delay->height())),reason,delay);
+        }
     });
     status=new QLabel;
     status->setObjectName("datasetStatus");
@@ -420,13 +431,36 @@ bool PatternDatasetWidget::eventFilter(QObject* obj,QEvent* ev)
 }
 bool PatternDatasetWidget::detach(const SpikePattern& row)
 {
-    return row.features.empty() || QMessageBox::question(this,qs(row.id),
-        trText("Ручная правка удалит исходные признаки этой строки. Продолжить?",
-               "Manual editing will clear this row's source features. Continue?"),
-        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes;
+    if(row.features.empty())return true;
+    auto* modal=QApplication::activeModalWidget();
+    QDialog confirm(modal?modal:this);
+    confirm.setObjectName("detachPattern");
+    confirm.setProperty("helpTopic","training-data.html#spikes");
+    confirm.setWindowTitle(trText("Изменить задержки","Change delays"));
+    QVBoxLayout layout(&confirm);
+    auto* note=new QLabel(trText(
+        "Паттерн %1. При ручном изменении задержек исходные признаки этой строки будут удалены. Ctrl+Z в таблице восстановит их.",
+        "Pattern %1. Editing delays manually removes the source features from this row. Ctrl+Z in the table restores them.").arg(qs(row.id)));
+    note->setTextFormat(Qt::PlainText);
+    note->setWordWrap(true);
+    layout.addWidget(note);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText(trText("Изменить","Change"));
+    auto* cancel=buttons->button(QDialogButtonBox::Cancel);
+    cancel->setText(trText("Отмена","Cancel"));
+    layout.addWidget(buttons);
+    // Set the default after reparenting the button box into the dialog.
+    auto* apply=buttons->button(QDialogButtonBox::Ok);
+    apply->setAutoDefault(false);apply->setDefault(false);
+    cancel->setDefault(true);cancel->setFocus();
+    connect(buttons,&QDialogButtonBox::accepted,&confirm,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
+    return confirm.exec()==QDialog::Accepted;
 }
 void PatternDatasetWidget::syncSpike()
 {
+    delay->setProperty("invalidDelay",false);
+    delay->setAccessibleDescription({});
     const int i=spikeInput->currentIndex();
     const bool ok=i>=0 && spikeRow->currentIndex()>=0;
     delay->setEnabled(ok);applyDelay->setEnabled(ok);
