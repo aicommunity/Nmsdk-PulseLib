@@ -1,3 +1,4 @@
+#include "UContextHelp.h"
 #include "StructuralTrainingMainWindow.h"
 #include <QCloseEvent>
 #include <QDir>
@@ -146,10 +147,19 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     view->addAction(toolbar->toggleViewAction());
     toolbar->addSeparator();
     toolbar->addAction(add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");}));
-    add(menuBar()->addMenu(trText("Справка","Help")),trText("Работа со структурным обучением","Training guide"),"trainingHelp",[this]{
-        QMessageBox::information(this,trainingScenario().title,trText(
-            "Создай эксперимент или открой пример Iris. На вкладке параметров выбери начальную структуру. Выдели обучающий паттерн и нажми «Обучить». Для сети используются все основные строки обучения.\n\nДля подбора порога используй калибровочные строки, затем проверь на тестовых. «Отчёт» сохраняет результаты. Команда «Открыть в проектировании» приостанавливает расчёт и показывает схему.\n\nF10 — итерация, F8 — пауза или продолжение, Shift+F8 — остановка, Ctrl+Enter — обучение.",
-            "Create an experiment or open Iris. Choose the initial structure, select training rows and click Train. Networks use all target training rows. Calibrate on a separate split and evaluate the test set. Report saves the run. Open in Design pauses the experiment.\n\nF10 steps once, F8 pauses or resumes, Shift+F8 stops, Ctrl+Enter trains."));});
+    auto* manual=new UContextHelp(this,&app,"training.html",trText("ru","en"));
+    home->setProperty("helpTopic","training.html#catalog");
+    auto* help=menuBar()->addMenu(trText("Справка","Help"));
+    add(help,trText("Руководство по структурному обучению","Structural training guide"),"trainingHelp",
+        [manual]{manual->open();});
+    add(help,trText("Клавиши и команды","Commands and shortcuts"),"trainingKeys",
+        [manual]{manual->open("training-controls.html#keys");});
+    add(help,trText("Справка по текущему элементу (F1)","Context help (F1)"),"trainingContext",
+        [this,manual]{
+            auto* active=focusWidget();
+            while(active && active->property("helpTopic").toString().isEmpty())active=active->parentWidget();
+            manual->open(active?active->property("helpTopic").toString():QString{});
+        });
 }
 void StructuralTrainingMainWindow::run(std::function<void()> fn)
 {
@@ -183,7 +193,7 @@ void StructuralTrainingMainWindow::remember(QString file)
 }
 void StructuralTrainingMainWindow::wizard(QString key)
 {
-    QDialog dialog(this);dialog.setObjectName("newExperiment");dialog.setWindowTitle(trText("Новый эксперимент","New experiment"));
+    QDialog dialog(this);dialog.setObjectName("newExperiment");dialog.setProperty("helpTopic","training.html#create");dialog.setWindowTitle(trText("Новый эксперимент","New experiment"));
     QFormLayout form(&dialog);
     form.setRowWrapPolicy(QFormLayout::WrapLongRows);
     TrainingChoice backend;backend.addItems({"NNeuronLearner","NNeuronTrainer"});

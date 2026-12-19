@@ -21,7 +21,8 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     auto field=[&](QFormLayout* form,QString key,QString title) {
         auto* edit=new QLineEdit;
         edit->setObjectName(key);
-        edit->setToolTip(key);
+        edit->setProperty("helpTopic","training-parameters.html#"+key);
+        edit->setToolTip(title+" · "+key+trText("\nF1 — назначение и условия применения","\nF1 — meaning and constraints"));
         edit->setMinimumWidth(94);
         edit->setMaximumWidth(360);
         fields.insert(key,edit);
@@ -39,13 +40,25 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     form=group(trText("Начальная структура","Initial structure"));
     start=choice("initialStructure",{trText("Единичная","Unit"),trText("Задать вручную","Manual"),
         trText("Начальное приближение","Analytical preset"),trText("Текущая структура","Existing graph")});
-    start->setToolTip("UseAutoPreset · DendriteLength · NumSynapse");
+    start->setProperty("helpTopic","training-parameters.html#initialStructure");
+    auto startHint=[this](int index){
+        const QStringList hints{
+            trText("Единичные ветви для обучения с нуля.","Unit branches for training from scratch."),
+            trText("Задай число сегментов и синапсов для каждого входа.","Enter segment and synapse counts for each input."),
+            trText("Рассчитать начальную структуру по задержкам паттерна.","Estimate the initial structure from the pattern delays."),
+            trText("Сохранить параметры уже настроенных сегментов и синапсов.","Keep the configured segments and synapses.")};
+        for(int i=0;i<hints.size();++i)start->setItemData(i,hints[i],Qt::ToolTipRole);
+        start->setToolTip(hints.value(index));
+    };
+    connect(start,&QComboBox::currentTextChanged,this,[this,startHint]{startHint(start->currentIndex());});
+    startHint(start->currentIndex());
     form->addRow(trText("Начать с","Start from"),start);
     compatibilityBox=new QWidget;
     auto* profileLayout=new QVBoxLayout(compatibilityBox);
     profileLayout->setContentsMargins(0,0,0,0);
     compatibility=choice("HistoricalCompatibility",{trText("Современный","Current"),
         trText("Сомы первыми","Somas first"),trText("Реконструкция 2022","2022 reconstruction")});
+    compatibility->setProperty("helpTopic","training-parameters.html#HistoricalCompatibility");
     compatibility->setAccessibleName(trText("Режим расчёта Learner","Learner computation mode"));
     auto* explanation=new QLabel;
     explanation->setWordWrap(true);
@@ -57,6 +70,7 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
             trText("Сомы первыми. Задержки округляются до 0,1 мс. Число тактов в периоде округляется вниз.",
                    "Somas first. Delays rounded to 0.1 ms. Whole steps per presentation, rounded down.");
         explanation->setText(text);
+        compatibility->setProperty("profileHint",text);
         compatibility->setToolTip(text);
     };
     connect(compatibility,qOverload<int>(&QComboBox::currentIndexChanged),this,describe);
