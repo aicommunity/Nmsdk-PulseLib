@@ -105,9 +105,10 @@ inline Fit resistive(Packet t) {
     return result;
 }
 
-// In this receiver the four starts produce a train of fixed-width pulses.
-// Loss of a start difference rules out all fixed downstream relays if
-// the entire vector of starts coincides. The converse is not true.
+// Stem pulse widths can differ. The pinned 25 pF receiver uses
+// NPulseSynapse::UsePulseSignal on all four paths. Equal starts drive
+// identical synaptic timers after any fixed relays. Different starts do
+// not guarantee separation. This test is invalid for level-driven inputs.
 inline int collision(Packet t,Packet& goal,Packet& foil) {
     const auto p=stabilityPanel(t);
     goal=stem(t,Axon{}).rise;
