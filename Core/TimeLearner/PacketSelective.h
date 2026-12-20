@@ -76,17 +76,26 @@ inline Fit separatedBranch(Packet t) {
 
 // C17R. Decisions use the known, reset training panel only. Recognition
 // sees a static graph and a calibrated threshold, never a future state.
-inline Fit joint(Packet t) {
+inline Fit joint(Packet t,bool coupledLast=false) {
     auto fit=synchronous(t);
     auto& m=fit.proposal.model;
     auto& s=fit.proposal.quality;
     if(s.initial.high-s.initial.low>2*Reserve || !s.initial.worst)return fit;
     const auto ref=stem(t,m.a).rise;
     const auto other=stem(stabilityPanel(t)[s.initial.worst],m.a).rise;
-    if(other==ref || other[0]!=ref[0] || other[3]!=ref[3])return fit;
-    // The existing one-step rule moves both paths only for a common
-    // one-tick offset. Otherwise retain its single-path direction.
-    const auto step=onsetCorrection(ref,other,true);
+    if(other==ref || other[0]!=ref[0])return fit;
+    Packet step{};
+    if(other[3]==ref[3]) {
+        step=onsetCorrection(ref,other,true);
+    } else {
+        // A295. The last two stem onsets can follow the same one-tick
+        // shift. Use the existing trainAxon direction on physical links,
+        // keeping the last path and the stem parameters fixed.
+        const int delta=other[2]-ref[2];
+        if(!coupledLast || other[1]!=ref[1] || std::abs(delta)!=1 ||
+           other[3]-ref[3]!=delta)return fit;
+        step[2]=delta;
+    }
     auto q=m;
     for(int i:{1,2})q.a.delays[i]+=step[i];
     const auto& d=q.a.delays;

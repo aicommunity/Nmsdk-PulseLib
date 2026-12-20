@@ -67,14 +67,15 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     Baseline::Proposal proposal;
     int fallbackStep=0;
     Selective::Banks banks{};
-    if(family==11) {
+    if(axon && family==8) {
+        proposal=Selective::joint(t,true).proposal;
+    } else if(family==11) {
         check(!axon,"packet_baseline");
         proposal=balanceScales(t);
     } else if(family==9) {
         check(!axon,"packet_baseline");
         proposal=Selective::splitContacts(t,banks);
     } else if(family>=6 && family<=8) {
-        check(family!=8 || !axon,"packet_baseline");
         if(axon) {
             extra=family==7 ? Selective::routedStem(t) : Selective::coupledStem(t);
             proposal={extra.model,extra.quality};
