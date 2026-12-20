@@ -1,5 +1,5 @@
 #pragma once
-#include "PacketBaselines.h"
+#include "PacketRestricted.h"
 
 // C16R. No calibration or recognition stimuli are inputs to either procedure.
 namespace NMSDK::TimeLearner::ShortPacket::Selective {
@@ -115,5 +115,84 @@ inline Fit protectedBranch(Packet t) {
     }
     b.threshold=s.final.threshold();
     return fit;
+}
+
+// D331. Keep the two original projection steps in the audit. On opposite
+// saturated scales the remaining budget can be spent on a paired design.
+inline Fit coupledBranch(Packet t) {
+    Fit f;
+    auto& m=f.proposal.model;
+    m.dendrite=true;
+    std::vector<Projection> history;
+    m.b=trainBranch(t,&history,true,true);
+    f.fallbackStep=m.b.paired && history.size()==2 ? 2 : 0;
+    f.proposal.quality=refineBranch(t,m.b);
+    return f;
+}
+
+// A272. Resolve a transferred collision. Constrain both second-onset
+// neighbours as well as both third-onset neighbours in the same polygon.
+// The suffix beyond the constrained prefix is always checked by simulation.
+inline StemRegion jointRegion(const Panel& p,const std::array<Spikes,7>& lines) {
+    StemRegion region={{1.6,.016},{2.4,.016},{2.4,.024},{1.6,.024}};
+    for(int i:{0,1,3,2,4}) {
+        const bool second=i==1 || i==3;
+        const int j=second?1:2;
+        preservePrefix(region,p[i],lines[i],lines[0].rise[j]+p[i][j]-p[0][j],second);
+        if(region.empty())break;
+    }
+    return region;
+}
+
+inline Restricted::Fit coupledStem(Packet t) {
+    Restricted::Fit f;
+    f.collision=Restricted::collision(t,f.original,f.competing);
+    if(!f.collision || f.collision==7 || std::abs(f.competing[1]-t[1])!=1)
+        return Restricted::conditional(t);
+    const auto p=panel(t);
+    auto& a=f.model.a;
+    const double edge=stem(f.competing[1]>t[1]?f.competing:t,a).secondLimit;
+    double upper=.024;
+    for(const auto& row:p)upper=std::min(upper,stem(row,a,edge).nextLimit);
+    if(!(a.turnOn<edge && edge<upper))return Restricted::conditional(t);
+    a.turnOn=(edge+upper)/2;
+    std::array<Spikes,7> lines;
+    for(int i=0;i<7;++i)lines[i]=stem(p[i],a);
+    const bool early=lines[4].rise==lines[0].rise, late=lines[2].rise==lines[0].rise;
+    if(early==late)return Restricted::conditional(t);
+    auto region=jointRegion(p,lines);
+    if(region.empty()) {
+        // Less time under feedback advances the early neighbour. Apply
+        // the opposite change for the late neighbour, once only.
+        for(int i:{0,2,4}) {
+            lines[i].fall[1]+=early?-1:1;
+            check(lines[i].fall[1]>lines[i].rise[1],"empty second pulse");
+        }
+        region=jointRegion(p,lines);
+    }
+    check(!region.empty(),"incompatible joint stem history");
+    StemSetting center{};
+    for(auto v:region) {
+        center.gain+=v.gain/region.size();
+        center.threshold+=v.threshold/region.size();
+    }
+    const auto best=robustStemCenter(region,center);
+    a.gain=best.gain;
+    a.turnOn=best.threshold;
+    for(int i:{0,1,3,2,4}) {
+        const auto v=stem(p[i],a);
+        const auto& ref=lines[i];
+        check(v.rise[0]==ref.rise[0] && v.fall[0]==ref.fall[0] &&
+              v.rise[1]==lines[0].rise[1]+p[i][1]-t[1],"joint second onset");
+        if(i!=1 && i!=3)
+            check(v.fall[1]==ref.fall[1] && v.rise[2]==lines[0].rise[2]+p[i][2]-t[2],
+                  "joint third onset");
+    }
+    const auto goal=stem(t,a).rise;
+    for(int j=0;j<4;++j)a.delays[j]=40+goal[3]-goal[j];
+    const auto initial=a.delays;
+    f.quality=refineAxon(t,a);
+    f.model.acceptedEdits=a.delays!=initial;
+    return f;
 }
 }

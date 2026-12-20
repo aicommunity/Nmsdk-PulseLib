@@ -682,13 +682,14 @@ struct Projection {
     int site, peakTick, limitingPanel, limitingTick, projectedTick, isolatedOffset;
     double gap, amplitudeError;
     Point position, step;
+    double thirdGap=0;
 };
 
 struct ProjectionBudget : std::invalid_argument {
     ProjectionBudget():std::invalid_argument("branch projection budget"){}
 };
 
-inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,bool recover=false) {
+inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,bool recover=false,bool coupled=false) {
     auto p=panel(t);
     const auto src=transmitter(t,1400);
     Design base=initial(t,src,recover);
@@ -732,8 +733,19 @@ inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,boo
         if(history) {
             const int k=peak(solo,base.anchor-6,base.anchor+7);
             history->push_back({m,natural,s.worst,peak(values[s.worst],0,s.worst?1400:520),
-                s.tick,k-base.anchor,values[0][natural]-s.low,solo[k]-base.reference,x,{}});
+                s.tick,k-base.anchor,values[0][natural]-s.low,solo[k]-base.reference,x,{},
+                values[0][natural]-values[4][peak(values[4])]});
         }
+        // D331. Neither endpoint of this correction separates the early
+        // third neighbour. Both scale limits are active and the isolated
+        // peak has left tolerance. Relocate the pair instead of cycling.
+        if(coupled && pass==1 && history && history->size()==2 &&
+           b.contacts==2 && !b.extension && t[2]-t[1]>60 &&
+           history->front().limitingPanel>=6 && history->front().gap<=0 &&
+           history->front().thirdGap<=0 && s.worst==4 && s.high<=s.low &&
+           x[0]<=-.02498*(m-1) && x[1]>=.04998*(length-m) &&
+           std::abs(history->back().isolatedOffset)>2)
+            return balanceInnerContacts(t,base.anchor,base.thirdTick,base.reference);
         const int center=peak(solo,base.anchor-2,base.anchor+3);
         double violation=0;
         int outside=0;

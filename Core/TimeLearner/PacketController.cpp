@@ -501,7 +501,7 @@ struct PacketController::Session {
                 dataset=arbor.dataset;
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
-            },baseline==3 && fitted["collision"].toInt()>0);
+            },(baseline==3 || baseline==6) && fitted["collision"].toInt()>0);
     }
     void branchGraph(const QJsonObject& proposal) {
         const auto document=PacketGraphs::InitialBranch(Array(proposal["ticks"]));
@@ -716,7 +716,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=5,"packet_baseline");
+            Require(baseline>=0 && baseline<=6,"packet_baseline");
             s.baseline=baseline;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
@@ -778,7 +778,12 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
                         "packet_branch_timing");
-            } else if(baseline==3 && axon) {
+            } else if(baseline==6 && !axon) {
+                const int step=int(Count(s.fitted["fallback_step"],0,2));
+                const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
+                Require((!step || (step==2 && s.fitted["paired_contacts"].toBool())) &&
+                        s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),"packet_coupled_branch");
+            } else if((baseline==3 || baseline==6) && axon) {
                 Ticks nominal{},other{};
                 const int collision=ShortPacket::Restricted::collision(ticks,nominal,other);
                 QJsonArray starts;
