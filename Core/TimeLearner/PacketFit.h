@@ -23,12 +23,14 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
-    if(family==6 || family==7) {
+    if(family>=6 && family<=8) {
+        check(family!=8 || !axon,"packet_baseline");
         if(axon) {
             extra=family==7 ? Selective::routedStem(t) : Selective::coupledStem(t);
             proposal={extra.model,extra.quality};
         } else {
-            const auto fit=Selective::coupledBranch(t,family==7 ? Coupling::Early : Coupling::Saturated);
+            const auto mode=family==6 ? Coupling::Saturated : Coupling::Early;
+            const auto fit=Selective::coupledBranch(t,mode,family==8);
             proposal=fit.proposal;
             fallbackStep=fit.fallbackStep;
         }
@@ -47,13 +49,13 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     const bool separated=s.final.high-s.final.low>2*Reserve;
     QJsonObject result{{"baseline",family},{"stability",stabilityRecord(s)},
                        {"edits",m.acceptedEdits},{"separated",separated}};
-    if((family>=4 && family<=7) && !axon) {
+    if((family>=4 && family<=8) && !axon) {
         result["fallback_step"]=fallbackStep;
         result["isolated_offset_ticks"]=m.b.isolatedOffset;
         result["isolated_amplitude_error"]=m.b.amplitudeError;
         result["isolated_timing_ok"]=std::abs(m.b.isolatedOffset)<=2;
     }
-    if((family==6 || family==7) && !axon)result["paired_contacts"]=m.b.paired;
+    if(family>=6 && family<=8 && !axon)result["paired_contacts"]=m.b.paired;
     if((family==3 || family==6 || family==7) && axon) {
         result["collision"]=extra.collision;
         QJsonArray original,other;
