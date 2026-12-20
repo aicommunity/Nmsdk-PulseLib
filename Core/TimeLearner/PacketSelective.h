@@ -68,4 +68,52 @@ inline Fit separatedBranch(Packet t) {
     m.b.threshold=s.final.threshold();
     return result;
 }
+
+// C17R. Decisions use the known, reset training panel only. Recognition
+// sees a static graph and a calibrated threshold, never a future state.
+inline Fit joint(Packet t) {
+    auto fit=synchronous(t);
+    auto& m=fit.proposal.model;
+    auto& s=fit.proposal.quality;
+    if(s.initial.high-s.initial.low>2*Reserve || !s.initial.worst)return fit;
+    const auto ref=stem(t,m.a).rise;
+    const auto other=stem(stabilityPanel(t)[s.initial.worst],m.a).rise;
+    if(other==ref || other[0]!=ref[0] || other[3]!=ref[3])return fit;
+    // The existing one-step rule moves both paths only for a common
+    // one-tick offset. Otherwise retain its single-path direction.
+    const auto step=onsetCorrection(ref,other,true);
+    auto q=m;
+    for(int i:{1,2})q.a.delays[i]+=step[i];
+    const auto& d=q.a.delays;
+    if(!(d[0]>d[1] && d[1]>d[2] && d[2]>d[3]))return fit;
+    ++s.proposals;
+    const auto next=Baseline::measure(q,t,Samples);
+    if(next.high-next.low>2*Reserve) {
+        q.acceptedEdits=1;
+        s.final=next;
+        m=q;
+    }
+    return fit;
+}
+
+// D327. Use the same slope and conductance cap as the full algorithm.
+// Once the branch has been constructed, keep both cable scales fixed.
+inline Fit protectedBranch(Packet t) {
+    auto fit=separatedBranch(t);
+    auto& m=fit.proposal.model;
+    auto& s=fit.proposal.quality;
+    if(s.final.high-s.final.low<=2*Reserve)return fit;
+    auto& b=m.b;
+    const auto previous=b.sharedResistance;
+    protectMiddlePair(t,b,s,false);
+    if(b.sharedResistance!=previous) {
+        ++m.acceptedEdits;
+        const double omitted=prefixFit(t,b).omitted;
+        if(omitted>s.final.low){s.final.low=omitted;s.final.worst=11;}
+        s.finish();
+        check(Stability::margin(s.final)>=Stability::margin(s.initial),"protected branch margin");
+    }
+    b.threshold=s.final.threshold();
+    return fit;
+}
 }

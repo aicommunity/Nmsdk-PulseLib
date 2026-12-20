@@ -223,7 +223,7 @@ inline PrefixFit prefixFit(Packet target,const Branch& b) {
 inline Packet middlePair(Packet t) {
     return {t[0],t[2]-20,t[2]+20,t[3]};
 }
-inline void protectMiddlePair(Packet t, Branch& b, Stability& r) {
+inline void protectMiddlePair(Packet t, Branch& b, Stability& r, bool rebalance=true) {
     if(b.extension || b.paired || t[1]-t[0]>=t[2]-t[1])return;
     const auto probe=middlePair(t);
     if(!valid(probe) || probe[1]-t[1]<=20)return;
@@ -253,7 +253,7 @@ inline void protectMiddlePair(Packet t, Branch& b, Stability& r) {
             const auto right=response(model,transmitter(p[3],1400));
             return left[peak(left)]-right[peak(right)];
         };
-        for(int pass=0;pass<3;++pass) {
+        for(int pass=0;rebalance && pass<3;++pass) {
             double diff=balance(q);
             if(std::abs(diff)<1.e-8)break;
             auto next=q;

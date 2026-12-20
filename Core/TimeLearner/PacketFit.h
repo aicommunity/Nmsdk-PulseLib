@@ -23,8 +23,10 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
-    if(family==4) {
-        auto fit=axon ? Selective::synchronous(t) : Selective::separatedBranch(t);
+    if(family==4 || family==5) {
+        const auto fit=family==5 ?
+            (axon ? Selective::joint(t) : Selective::protectedBranch(t)) :
+            (axon ? Selective::synchronous(t) : Selective::separatedBranch(t));
         proposal=fit.proposal;
         fallbackStep=fit.fallbackStep;
     } else if(family==3) {
@@ -36,7 +38,7 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     const bool separated=s.final.high-s.final.low>2*Reserve;
     QJsonObject result{{"baseline",family},{"stability",stabilityRecord(s)},
                        {"edits",m.acceptedEdits},{"separated",separated}};
-    if(family==4 && !axon) {
+    if((family==4 || family==5) && !axon) {
         result["fallback_step"]=fallbackStep;
         result["isolated_offset_ticks"]=m.b.isolatedOffset;
         result["isolated_amplitude_error"]=m.b.amplitudeError;
