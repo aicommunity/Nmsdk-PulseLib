@@ -19,12 +19,57 @@ inline QJsonObject stabilityRecord(const Stability& s) {
             {"proposals",s.proposals}};
 }
 
+// D355. One structural fit, then a single balance of the two opposite
+// one-tick shifts at each interior pulse. Keep every contact and resistance.
+inline Baseline::Proposal balanceScales(Packet t) {
+    auto f=Baseline::fit(t,false,1);
+    auto& q=f.quality;
+    const auto& b=f.model.b;
+    if(q.final.high-q.final.low>2*Reserve || !b.extension || b.contacts!=1)return f;
+    const auto panel=stabilityPanel(t);
+    const auto gaps=[&](double x,double y){
+        auto a=b;
+        a.middle+=x;
+        a.distal+=y;
+        return Restricted::gaps(a,panel);
+    };
+    constexpr double eps=1.e-5;
+    const auto initial=gaps(0,0),u=gaps(eps,0),v=gaps(0,eps);
+    const auto second=[](const Restricted::Losses& a){return a[1]-a[3];};
+    const auto third=[](const Restricted::Losses& a){return a[4]-a[2];};
+    const double s=second(initial),h=third(initial);
+    const double j11=(second(u)-s)/eps,j12=(second(v)-s)/eps;
+    const double j21=(third(u)-h)/eps,j22=(third(v)-h)/eps;
+    const double det=j11*j22-j12*j21;
+    if(!(std::abs(det)>1.e-16))return f;
+    const double x=(j12*h-j22*s)/det,y=(j21*s-j11*h)/det;
+    if(!(std::abs(x)<=.02 && std::abs(y)<=.04))return f;
+    auto trial=f.model;
+    trial.b.middle+=x;
+    trial.b.distal+=y;
+    ++q.proposals;
+    auto measured=Baseline::measure(trial,t,Samples);
+    if(measured.high-measured.low<=2*Reserve)return f;
+    const auto guard=earlyMaximum(panel[6],trial.b);
+    measured.observe(Baseline::signal(trial,guard),8);
+    const double omitted=prefixFit(t,trial.b).omitted;
+    if(omitted>measured.low){measured.low=omitted;measured.worst=11;}
+    if(measured.high-measured.low<=2*Reserve)return f;
+    trial.b.threshold=measured.threshold();
+    f.model=trial;
+    q.final=measured;
+    return f;
+}
+
 inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
     Selective::Banks banks{};
-    if(family==9) {
+    if(family==11) {
+        check(!axon,"packet_baseline");
+        proposal=balanceScales(t);
+    } else if(family==9) {
         check(!axon,"packet_baseline");
         proposal=Selective::splitContacts(t,banks);
     } else if(family>=6 && family<=8) {
