@@ -748,7 +748,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 7 : 11),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 8 : 11),"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -812,7 +812,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                     Require(Number(proposal["resistance"])==86e6 &&
                             (!proposal.contains("shared_resistance") || Number(proposal["shared_resistance"])==86e6),
                             "packet_structural_nominal");
-            } else if((baseline==4 || baseline==5) && axon) {
+            } else if((baseline==4 || baseline==5 || baseline==8) && axon) {
                 const ShortPacket::Axon fixed;
                 const auto rise=ShortPacket::stem(ticks,fixed).rise;
                 const auto links=Array(proposal["unit_links"]);
@@ -820,7 +820,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 Require(links.size()==4 && resistors.size()==4 &&
                         Number(proposal["gain"])==fixed.gain && Number(proposal["turn_on"])==fixed.turnOn,
                         "packet_sync_stem");
-                const int edits=baseline==5 ? int(Count(s.fitted["edits"],0,1)) : 0;
+                const int edits=baseline!=4 ? int(Count(s.fitted["edits"],0,1)) : 0;
                 int changed=0,previous=0;
                 for(int j=0;j<4;++j) {
                     const int length=int(Count(links[j],1,1023));
@@ -829,7 +829,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                             (!delta || (edits && (j==1 || j==2) && std::abs(delta)==1 &&
                                         (!changed || changed==delta))),"packet_sync_path");
                     if(delta)changed=delta;
-                    if(baseline==5 && j)Require(length<previous,"packet_joint_order");
+                    if(baseline!=4 && j)Require(length<previous,"packet_joint_order");
                     previous=length;
                 }
                 Require(bool(edits)==bool(changed),"packet_joint_edit");
