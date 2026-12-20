@@ -19,7 +19,7 @@ inline QJsonObject stabilityRecord(const Stability& s) {
             {"proposals",s.proposals}};
 }
 
-inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
+inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
@@ -99,6 +99,21 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
         else request["shared_resistance"]=b.sharedResistance;
     }
     result["request"]=request;
+    return result;
+}
+
+// D349. Make the choice once, using only the training panel. The
+// calibration and test stages are never a reason to try another family.
+inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
+    if(family!=10)return trainSingle(axon,t,family);
+    check(!axon,"packet_baseline");
+    auto simple=trainSingle(false,t,9);
+    const bool structural=simple["separated"].toBool();
+    auto result=structural?simple:trainSingle(false,t,8);
+    result["selected_baseline"]=structural?9:8;
+    result["baseline"]=10;
+    result["structural_trial"]=simple["stability"].toObject();
+    result["structural_edits"]=simple["edits"].toInt();
     return result;
 }
 

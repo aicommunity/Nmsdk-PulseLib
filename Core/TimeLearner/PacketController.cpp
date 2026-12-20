@@ -748,7 +748,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 7 : 9),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 7 : 10),"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -786,9 +786,18 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
-            Require(!proposal.contains("branch_counts") || (baseline==9 && !axon),
+            int selected=baseline;
+            if(baseline==10) {
+                selected=int(Count(s.fitted["selected_baseline"],8,9));
+                const auto trial=Object(s.fitted["structural_trial"]);
+                const bool accepts=Number(trial["high"])-Number(trial["low"])>2*ShortPacket::Reserve;
+                Require(accepts==(selected==9) &&
+                        (!accepts || (trial==Object(s.fitted["stability"]) &&
+                         s.fitted["edits"]==s.fitted["structural_edits"])),"packet_stage_choice");
+            }
+            Require(!proposal.contains("branch_counts") || (selected==9 && !axon),
                     "packet_structural_mode");
-            if(baseline==9) {
+            if(selected==9) {
                 Require(Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1,
                         "packet_structural_capacity");
                 if(!proposal.contains("branch_counts"))
@@ -822,10 +831,10 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
                         "packet_branch_timing");
             } else if(baseline>=6 && !axon) {
-                const int step=int(Count(s.fitted["fallback_step"],0,baseline==8 ? 14 : 2));
+                const int step=int(Count(s.fitted["fallback_step"],0,selected==8 ? 14 : 2));
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 const bool paired=s.fitted["paired_contacts"].toBool();
-                const bool restored=baseline==8 && !paired && step && lag==3 &&
+                const bool restored=selected==8 && !paired && step && lag==3 &&
                     std::abs(Number(s.fitted["isolated_amplitude_error"]))<=1.e-5;
                 Require((!step || (step==2 && paired) || restored) &&
                         s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),"packet_coupled_branch");
