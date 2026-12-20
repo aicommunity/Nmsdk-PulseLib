@@ -585,7 +585,7 @@ struct PacketController::Session {
         high=out>0;
         r.output=pass==3?out:0.;
         if(!pass && !index && !paths.empty() && tick<1600)recordEdges();
-        if(pass==3 && baseline==3 && !paths.empty()) {
+        if(pass==3 && baseline>=3 && !paths.empty()) {
             const double level=Scalar(stem->Output.GetData());
             if(!tick){transitions=QJsonArray{};previousLevel=0;}
             if(previousLevel!=level)transitions.append(QJsonArray{tick,level});
@@ -606,7 +606,7 @@ struct PacketController::Session {
                 prefixTicks.append(matchTick);
                 r.prefixTicks=QJsonDocument(prefixTicks).toJson(QJsonDocument::Compact).toStdString();
             }
-            if(baseline==3 && !paths.empty()) {
+            if(baseline>=3 && !paths.empty()) {
                 stemTrains.append(transitions);
                 QJsonObject observation{{"stem_trains",stemTrains}};
                 r.evidence=QJsonDocument(observation).toJson(QJsonDocument::Compact).toStdString();
@@ -716,7 +716,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=3,"packet_baseline");
+            Require(baseline>=0 && baseline<=4,"packet_baseline");
             s.baseline=baseline;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
@@ -752,7 +752,23 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
-            if(baseline==3 && axon) {
+            if(baseline==4 && axon) {
+                const ShortPacket::Axon fixed;
+                const auto rise=ShortPacket::stem(ticks,fixed).rise;
+                const auto links=Array(proposal["unit_links"]);
+                const auto resistors=Array(proposal["synapse_ohms"]);
+                Require(links.size()==4 && resistors.size()==4 &&
+                        Number(proposal["gain"])==fixed.gain && Number(proposal["turn_on"])==fixed.turnOn,
+                        "packet_sync_stem");
+                for(int j=0;j<4;++j)
+                    Require(Number(links[j])==40+rise[3]-rise[j] && Number(resistors[j])==86e6,
+                            "packet_sync_path");
+            } else if(baseline==4) {
+                const int step=int(Count(s.fitted["fallback_step"],0,14));
+                const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
+                Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
+                        "packet_branch_timing");
+            } else if(baseline==3 && axon) {
                 Ticks nominal{},other{};
                 const int collision=ShortPacket::Restricted::collision(ticks,nominal,other);
                 QJsonArray starts;

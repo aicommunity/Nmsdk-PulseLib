@@ -7,6 +7,7 @@
 #include <cstdio>
 #include "PacketStability.h"
 #include "PacketRestricted.h"
+#include "PacketSelective.h"
 
 namespace NMSDK::TimeLearner::PacketFit {
 using namespace NMSDK::TimeLearner::ShortPacket;
@@ -21,7 +22,12 @@ inline QJsonObject stabilityRecord(const Stability& s) {
 inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
-    if(family==3) {
+    int fallbackStep=0;
+    if(family==4) {
+        auto fit=axon ? Selective::synchronous(t) : Selective::separatedBranch(t);
+        proposal=fit.proposal;
+        fallbackStep=fit.fallbackStep;
+    } else if(family==3) {
         extra=axon ? Restricted::conditional(t) : Restricted::resistive(t);
         proposal={extra.model,extra.quality};
     } else proposal=Baseline::fit(t,axon,family);
@@ -30,6 +36,12 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     const bool separated=s.final.high-s.final.low>2*Reserve;
     QJsonObject result{{"baseline",family},{"stability",stabilityRecord(s)},
                        {"edits",m.acceptedEdits},{"separated",separated}};
+    if(family==4 && !axon) {
+        result["fallback_step"]=fallbackStep;
+        result["isolated_offset_ticks"]=m.b.isolatedOffset;
+        result["isolated_amplitude_error"]=m.b.amplitudeError;
+        result["isolated_timing_ok"]=std::abs(m.b.isolatedOffset)<=2;
+    }
     if(family==3 && axon) {
         result["collision"]=extra.collision;
         QJsonArray original,other;

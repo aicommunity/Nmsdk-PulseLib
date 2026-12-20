@@ -684,6 +684,10 @@ struct Projection {
     Point position, step;
 };
 
+struct ProjectionBudget : std::invalid_argument {
+    ProjectionBudget():std::invalid_argument("branch projection budget"){}
+};
+
 inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,bool recover=false) {
     auto p=panel(t);
     const auto src=transmitter(t,1400);
@@ -819,7 +823,7 @@ inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,boo
     if(base.corrected && base.start.contacts==2 && !base.start.extension &&
        !moved && t[2]-t[1]>60)
         return balanceInnerContacts(t,base.anchor,base.thirdTick,base.reference);
-    throw std::invalid_argument("branch projection budget");
+    throw ProjectionBudget();
 }
 
 }}} // NMSDK::TimeLearner::ShortPacket
