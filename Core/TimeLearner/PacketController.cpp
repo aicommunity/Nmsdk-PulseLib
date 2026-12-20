@@ -802,9 +802,9 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                         (!proposal.contains("shared_resistance") || Number(proposal["shared_resistance"])==86e6) &&
                         std::abs(Number(proposal["middle_scale"])-1)<=.020000001 &&
                         std::abs(Number(proposal["distal_scale"])-1)<=.040000001,"packet_two_scales");
-                if(Number(proposal["middle_scale"])!=1 || Number(proposal["distal_scale"])!=1)
-                    Require(proposal.contains("tip") && !proposal.contains("shared_resistance") &&
-                            Number(proposal["middle_contacts"])==1,"packet_tip_geometry");
+                Require(proposal.contains("tip")!=proposal.contains("shared_resistance") &&
+                        (!proposal.contains("middle_contacts") || Number(proposal["middle_contacts"])==1),
+                        "packet_scale_geometry");
             } else if(selected==9) {
                 Require(Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1,
                         "packet_structural_capacity");

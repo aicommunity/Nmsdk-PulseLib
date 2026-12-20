@@ -25,7 +25,8 @@ inline Baseline::Proposal balanceScales(Packet t) {
     auto f=Baseline::fit(t,false,1);
     auto& q=f.quality;
     const auto& b=f.model.b;
-    if(q.final.high-q.final.low>2*Reserve || !b.extension || b.contacts!=1)return f;
+    // D358. Shared terminal sites obey the same fixed-geometry equations.
+    if(q.final.high-q.final.low>2*Reserve)return f;
     const auto panel=stabilityPanel(t);
     const auto gaps=[&](double x,double y){
         auto a=b;
