@@ -716,7 +716,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=4,"packet_baseline");
+            Require(baseline>=0 && baseline<=5,"packet_baseline");
             s.baseline=baseline;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
@@ -752,7 +752,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
-            if(baseline==4 && axon) {
+            if((baseline==4 || baseline==5) && axon) {
                 const ShortPacket::Axon fixed;
                 const auto rise=ShortPacket::stem(ticks,fixed).rise;
                 const auto links=Array(proposal["unit_links"]);
@@ -760,10 +760,20 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 Require(links.size()==4 && resistors.size()==4 &&
                         Number(proposal["gain"])==fixed.gain && Number(proposal["turn_on"])==fixed.turnOn,
                         "packet_sync_stem");
-                for(int j=0;j<4;++j)
-                    Require(Number(links[j])==40+rise[3]-rise[j] && Number(resistors[j])==86e6,
-                            "packet_sync_path");
-            } else if(baseline==4) {
+                const int edits=baseline==5 ? int(Count(s.fitted["edits"],0,1)) : 0;
+                int changed=0,previous=0;
+                for(int j=0;j<4;++j) {
+                    const int length=int(Count(links[j],1,1023));
+                    const int delta=length-(40+rise[3]-rise[j]);
+                    Require(Number(resistors[j])==86e6 &&
+                            (!delta || (edits && (j==1 || j==2) && std::abs(delta)==1 &&
+                                        (!changed || changed==delta))),"packet_sync_path");
+                    if(delta)changed=delta;
+                    if(baseline==5 && j)Require(length<previous,"packet_joint_order");
+                    previous=length;
+                }
+                Require(bool(edits)==bool(changed),"packet_joint_edit");
+            } else if(baseline==4 || baseline==5) {
                 const int step=int(Count(s.fitted["fallback_step"],0,14));
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
