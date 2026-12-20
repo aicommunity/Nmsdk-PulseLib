@@ -461,7 +461,9 @@ struct PacketController::Session {
     QJsonArray responses,events,prefixTicks;
     ShortPacket::PrefixFit cue;
     int origin=-1,matchTick=-1;
-    double firstPotential=0;
+    // D320. Compare only simultaneous offsets. Never feed this diagnostic to the neuron.
+    bool prefixWindow=false,matched=false;
+    std::array<double,3> firstPotentials{};
     std::vector<Ticks> panel;
     std::array<double,16> foils{};
     double early=0,late=0,maximum=0;
@@ -569,7 +571,7 @@ struct PacketController::Session {
             for(int i=0;i<4;++i)*samples << data(i,0);
         }
         maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
-        origin=matchTick=-1;firstPotential=0;
+        origin=matchTick=-1;firstPotentials={};matched=false;
     }
 
     void evaluate(Result& r){
@@ -591,9 +593,14 @@ struct PacketController::Session {
         // fourth input. This one-tick flag does not drive the receiver.
         if(pass==3 && cue.radius>0 && origin>=0) {
             const int relative=tick-origin;
-            if(relative==ShortPacket::PrefixFit::first-20)firstPotential=r.potential;
-            if(relative==ShortPacket::PrefixFit::second-20 &&
-               cue.matches(firstPotential,r.potential)) {
+            const int width=prefixWindow?1:0;
+            const int first=relative-(ShortPacket::PrefixFit::first-20);
+            const int second=relative-(ShortPacket::PrefixFit::second-20);
+            if(std::abs(first)<=width)firstPotentials[1+first]=r.potential;
+            if(std::abs(second)<=width && cue.matches(firstPotentials[1+second],r.potential))
+                matched=true;
+            // Do not signal a hit until the last permitted sample is observed.
+            if(second==width && matched) {
                 matchTick=tick;
                 r.prefixMatch=true;
             }
@@ -699,6 +706,7 @@ struct PacketController::Session {
         const auto request=Object(fitted["request"]);
         Ticks center{};
         const bool diagnostic=request.contains("ticks") && fitted.contains("prefix");
+        Require(!prefixWindow || diagnostic,"packet_prefix_window_missing");
         if(diagnostic) {
             center=ReadTicks(Array(request["ticks"]));
             const auto data=Object(fitted["prefix"]);
@@ -722,7 +730,7 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
-                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline){
+                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline,bool prefixWindow){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     r.prefixMatch=false;
@@ -742,6 +750,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 {"calibration",QString::fromStdString(calibration)}};
             Require(baseline>=0 && baseline<=(axon ? 7 : 9),"packet_baseline");
             s.baseline=baseline;
+            Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
+            s.prefixWindow=prefixWindow;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
@@ -843,6 +853,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
         auto& s=*session;
         if(!request && !r.calibrated){reset();return;}
         Require(s.baseline==baseline,"packet_baseline_changed");
+        Require(s.prefixWindow==prefixWindow,"packet_prefix_window_changed");
         Require(s.fitted.contains("stability")== (robust || baseline!=0),"packet_robustness_changed");
         Require(s.target==target && s.calibration==calibration && owner.GetTimeStep()==20000,
                 "packet_settings_changed");
