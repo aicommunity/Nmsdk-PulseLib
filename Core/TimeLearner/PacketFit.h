@@ -23,7 +23,11 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
-    if(family>=6 && family<=8) {
+    Selective::Banks banks{};
+    if(family==9) {
+        check(!axon,"packet_baseline");
+        proposal=Selective::splitContacts(t,banks);
+    } else if(family>=6 && family<=8) {
         check(family!=8 || !axon,"packet_baseline");
         if(axon) {
             extra=family==7 ? Selective::routedStem(t) : Selective::coupledStem(t);
@@ -86,7 +90,11 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
         request["resistance"]=b.resistance;
         request["middle_scale"]=b.middle;
         request["distal_scale"]=b.distal;
-        if(b.contacts==1)request["middle_contacts"]=1;
+        if(banks[0]) {
+            QJsonArray counts;
+            for(int n:banks)counts.append(n);
+            request["branch_counts"]=counts;
+        } else if(b.contacts==1)request["middle_contacts"]=1;
         if(b.extension)request["tip"]=b.extension;
         else request["shared_resistance"]=b.sharedResistance;
     }
