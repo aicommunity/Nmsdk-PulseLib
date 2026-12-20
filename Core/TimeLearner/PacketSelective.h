@@ -46,16 +46,8 @@ inline Branch recoverState(Packet t,const std::vector<Projection>& history,int& 
     throw ProjectionBudget();
 }
 
-inline Fit separatedBranch(Packet t) {
-    Fit result;
+inline Fit finishSeparated(Packet t,Fit result) {
     auto& m=result.proposal.model;
-    m.dendrite=true;
-    std::vector<Projection> history;
-    try {
-        m.b=trainBranch(t,&history,true);
-    } catch(const ProjectionBudget&) {
-        m.b=recoverState(t,history,result.fallbackStep);
-    }
     auto& s=result.proposal.quality;
     s.initial=s.final=Baseline::measure(m,t,Samples);
     if(s.final.high-s.final.low<=2*Reserve)return result; // native limiting pair
@@ -67,6 +59,19 @@ inline Fit separatedBranch(Packet t) {
     s.finish();
     m.b.threshold=s.final.threshold();
     return result;
+}
+
+inline Fit separatedBranch(Packet t) {
+    Fit result;
+    auto& m=result.proposal.model;
+    m.dendrite=true;
+    std::vector<Projection> history;
+    try {
+        m.b=trainBranch(t,&history,true);
+    } catch(const ProjectionBudget&) {
+        m.b=recoverState(t,history,result.fallbackStep);
+    }
+    return finishSeparated(t,result);
 }
 
 // C17R. Decisions use the known, reset training panel only. Recognition
@@ -119,12 +124,20 @@ inline Fit protectedBranch(Packet t) {
 
 // D331. Keep the two original projection steps in the audit. On opposite
 // saturated scales the remaining budget can be spent on a paired design.
-inline Fit coupledBranch(Packet t) {
+inline Fit coupledBranch(Packet t,Coupling mode=Coupling::Saturated,bool restore=false) {
     Fit f;
     auto& m=f.proposal.model;
     m.dendrite=true;
     std::vector<Projection> history;
-    m.b=trainBranch(t,&history,true,true);
+    try {
+        m.b=trainBranch(t,&history,true,mode);
+    } catch (const ProjectionBudget&) {
+        // D336. Only reuse the existing history on exhaustion. Never replace
+        // a completed fit or repeat the projection with a different policy.
+        if(!restore || history.size()!=14)throw;
+        m.b=recoverState(t,history,f.fallbackStep);
+        return finishSeparated(t,f);
+    }
     f.fallbackStep=m.b.paired && history.size()==2 ? 2 : 0;
     f.proposal.quality=refineBranch(t,m.b);
     return f;
@@ -193,6 +206,18 @@ inline Restricted::Fit coupledStem(Packet t) {
     const auto initial=a.delays;
     f.quality=refineAxon(t,a);
     f.model.acceptedEdits=a.delays!=initial;
+    return f;
+}
+
+// A273. Choose once from the unmodified training signals. An onset
+// collision cannot be removed by editing the downstream paths alone.
+inline Restricted::Fit routedStem(Packet t) {
+    Restricted::Fit f;
+    if(Restricted::collision(t,f.original,f.competing))
+        return coupledStem(t);
+    const auto fixed=joint(t);
+    f.model=fixed.proposal.model;
+    f.quality=fixed.proposal.quality;
     return f;
 }
 }
