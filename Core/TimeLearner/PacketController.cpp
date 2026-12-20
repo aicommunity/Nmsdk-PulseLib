@@ -114,14 +114,14 @@ QJsonObject InitialBranch(const QJsonArray& numbers) {
     recipe["configuration"]=cfg;
     return Signed(recipe);
 }
-void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request,
-              double threshold,const Visitor& visit) {
+static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request,
+              double threshold,const Visitor& visit,bool adjustStem) {
     const bool structural=request.contains("unit_links");
     const auto delays=Array(request[structural?"unit_links":"delays"]);
     const auto resistances=structural?Array(request["synapse_ohms"]):QJsonArray{};
     if(structural) Require(resistances.size()==4 && !request.contains("delays") &&
-        Number(request["gain"])==ShortPacket::Axon{}.gain &&
-        Number(request["turn_on"])==ShortPacket::Axon{}.turnOn,"packet_fixed_stem");
+        (adjustStem || (Number(request["gain"])==ShortPacket::Axon{}.gain &&
+        Number(request["turn_on"])==ShortPacket::Axon{}.turnOn)),"packet_fixed_stem");
     const double gain=Number(request["gain"]),turnOn=Number(request["turn_on"]);
     Require(delays.size()==4 && delays[3].toInt()==40 && gain>=1.6 && gain<=2.4 &&
             turnOn>=.016 && turnOn<=.024,"packet_settings");
@@ -216,6 +216,10 @@ void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request
     visit(arbor,stem,lines,check);
 }
 
+void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request,
+              double threshold,const Visitor& visit) {
+    ConfigureStem(model,raw,request,threshold,visit,false);
+}
 QJsonObject BuildBranch(const QJsonObject& document,ConfiguredNativeTraining config,
     const QJsonObject& proposal,UEPtr<UStorage> storage,UEPtr<UEnvironment> environment,
     UEPtr<UNet> model,const Recorder& record) {
@@ -410,6 +414,10 @@ struct PacketController::Session {
     QJsonObject fitted;
     int baseline=0;
     bool rejectPair=false;
+    // The trigger zone can have a different falling edge from the emitted
+    // pulse. Instrument the actual common output over the entire input.
+    QJsonArray stemTrains,transitions;
+    double previousLevel=0;
     // Watch the existing active segment in parallel. Its output does not
     // enter the relay chain or the learned decision.
     UEPtr<NAxoneSegment> stem,active;
@@ -485,7 +493,7 @@ struct PacketController::Session {
         environment->GetTime().SetTime(0);
     }
     void stemGraph(const QJsonObject& request) {
-        PacketGraphs::WithStem(model,PacketGraphs::Profile("stem"),request,.99,
+        PacketGraphs::ConfigureStem(model,PacketGraphs::Profile("stem"),request,.99,
             [&](AxoneArborBindings& arbor,auto common,const auto& lines,const auto&){
                 if(baseline) {
                     stem=common;paths=lines;active=paths.at(0).first;
@@ -493,7 +501,7 @@ struct PacketController::Session {
                 dataset=arbor.dataset;
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
-            });
+            },baseline==3 && fitted["collision"].toInt()>0);
     }
     void branchGraph(const QJsonObject& proposal) {
         const auto document=PacketGraphs::InitialBranch(Array(proposal["ticks"]));
@@ -577,6 +585,12 @@ struct PacketController::Session {
         high=out>0;
         r.output=pass==3?out:0.;
         if(!pass && !index && !paths.empty() && tick<1600)recordEdges();
+        if(pass==3 && baseline==3 && !paths.empty()) {
+            const double level=Scalar(stem->Output.GetData());
+            if(!tick){transitions=QJsonArray{};previousLevel=0;}
+            if(previousLevel!=level)transitions.append(QJsonArray{tick,level});
+            previousLevel=level;
+        }
         if(!pass){
             if(index)maximum=std::max(maximum,r.potential);
             else if(tick<520)early=std::max(early,r.potential);
@@ -591,6 +605,11 @@ struct PacketController::Session {
             if(cue.radius>0) {
                 prefixTicks.append(matchTick);
                 r.prefixTicks=QJsonDocument(prefixTicks).toJson(QJsonDocument::Compact).toStdString();
+            }
+            if(baseline==3 && !paths.empty()) {
+                stemTrains.append(transitions);
+                QJsonObject observation{{"stem_trains",stemTrains}};
+                r.evidence=QJsonDocument(observation).toJson(QJsonDocument::Compact).toStdString();
             }
             responses.append(events);
             r.spikes+=events.size();
@@ -652,6 +671,7 @@ struct PacketController::Session {
 
     void recognize(Result& r){
         pass=3;index=tick=0;
+        stemTrains=QJsonArray{};
         const auto request=Object(fitted["request"]);
         Ticks center{};
         const bool diagnostic=request.contains("ticks") && fitted.contains("prefix");
@@ -696,7 +716,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=2,"packet_baseline");
+            Require(baseline>=0 && baseline<=3,"packet_baseline");
             s.baseline=baseline;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
@@ -732,6 +752,22 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
+            if(baseline==3 && axon) {
+                Ticks nominal{},other{};
+                const int collision=ShortPacket::Restricted::collision(ticks,nominal,other);
+                QJsonArray starts;
+                for(int k:nominal)starts.append(k);
+                Require(s.fitted["collision"].toInt(-1)==collision &&
+                        Array(s.fitted["nominal_starts"])==starts,"packet_collision_mismatch");
+                if(collision) Require(ReadTicks(Array(s.fitted["collision_input"]))==other,
+                                      "packet_collision_input");
+                Require(proposal.contains("unit_links"),"packet_requires_links");
+                for(const auto& v:Array(proposal["synapse_ohms"]))
+                    Require(Number(v)==86e6,"packet_synapse_nominal");
+            } else if(baseline==3) {
+                Require(Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1 &&
+                        !proposal.contains("tip"),"packet_fixed_capacity");
+            }
             if(axon)s.stemGraph(proposal);else s.branchGraph(proposal);
             s.startTrace(traceDirectory,proposal);
             s.marker=s.model->OperationFailureSequence();
