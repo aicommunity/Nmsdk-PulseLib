@@ -259,7 +259,10 @@ bool NStatePredictor::AAddComponent(UEPtr<UContainer> comp, UEPtr<UIPointer> poi
 // существует в списке компонент
 bool NStatePredictor::ADelComponent(UEPtr<UContainer> comp)
 {
-
+ if(comp.Get() == LogicalNot.Get())
+  LogicalNot = 0;
+ if(comp.Get() == Predictor.Get())
+  Predictor = 0;
  return true;
 }
 // --------------------------
@@ -298,7 +301,7 @@ bool NStatePredictor::BuildStructure()
         }
         LogicalNot->SetCoord(MVector<double,3>(5, 5, 0));
         LogicalNot->InputPattern.Resize(FeaturesNumber, 1);
-        LogicalNot->NeuronTrainer->NumInputDendrite = FeaturesNumber;
+        LogicalNot->NumInputDendrite = FeaturesNumber;
         LogicalNot->Reset();
 
 //      //Создаем выходной нейрон
@@ -320,6 +323,8 @@ bool NStatePredictor::BuildStructure()
 // Сброс процесса счета.
 bool NStatePredictor::AReset(void)
 {
+     if(!LogicalNot)
+         return false;
      InputMatrix.Resize(FeaturesNumber, StatesNumber);
      //OutputNeuron->InputPattern.Resize(FeaturesNumber, 1);
      LogicalNot->InputPattern.Resize(FeaturesNumber, 1);
@@ -352,7 +357,6 @@ bool NStatePredictor::ADefault(void)
     if (LogicalNot)
     {
          LogicalNot->NumInputDendrite = FeaturesNumber;
-         LogicalNot->NeuronTrainer->NumInputDendrite = FeaturesNumber;
     }
 
     return true;
@@ -365,19 +369,21 @@ bool NStatePredictor::ADefault(void)
 // в случае успешной сборки
 bool NStatePredictor::ABuild(void)
 {
-    if(StructureBuildMode>0)
+    if(StructureBuildMode != 1)
     {
-        bool res=BuildStructure();
-        if(!res)
-         return false;
+        // A saved graph can supply the children without rebuilding them.
+        LogicalNot = GetComponentL<NLogicalNot>(std::string("LogicalNot"), true);
+        Predictor = GetComponentL<NPredictor>(std::string("Predictor"), true);
+        return LogicalNot && Predictor;
     }
-
- return true;
+    return BuildStructure();
 }
 
 // Выполняет расчет этого объекта
 bool NStatePredictor::ACalculate(void)
 {
+    if(!LogicalNot || !Predictor || !LogicalNot->OutputNeuron || !LogicalNot->OutputNeuron->LTZone)
+        return false;
     IsNeedToTrain = LogicalNot->IsNeedToTrain;
     InputPattern =  LogicalNot->InputPattern;
 
