@@ -143,6 +143,68 @@ inline Fit coupledBranch(Packet t,Coupling mode=Coupling::Saturated,bool restore
     return f;
 }
 
+// D341: subdivide each structural contact into four identical synapses.
+// A transferred synapse changes attachment only. Group size is fixed by
+// the four-tick nominal lag of one cable section at 20 kHz.
+using Banks=std::array<int,4>;
+constexpr double UnitResistance=344e6;
+
+inline Curve bankResponse(const Branch& b,const Banks& banks,Packet input) {
+    auto signal=transmitter(input,Samples);
+    Curve y(signal.size());
+    const Banks sites{b.extension,b.length,b.site,1};
+    for(int j=b.extension;j>=0;--j) {
+        double g=0.;
+        for(int i=0;i<4;i++)if(j==sites[i])g=banks[i]*1.e7/UnitResistance;
+        double v=0;
+        for(size_t k=0;k<signal.size();++k) {
+            const double z=g*signal[k], h=1.+z;
+            v+=.2*h*(y[k]+z-h*v);
+            y[k]=v;
+        }
+    }
+    return y;
+}
+
+inline Baseline::Proposal splitContacts(Packet t,Banks& banks) {
+    auto f=Baseline::fit(t,false,1);
+    auto& q=f.quality;
+    auto& b=f.model.b;
+    const auto p=stabilityPanel(t);
+    const int index=q.initial.worst;
+    banks={};
+    // Four distinct banks can represent at most one split group.
+    if(q.initial.high-q.initial.low>2*Reserve || index<1 || index>4 ||
+       b.contacts!=1 || b.extension)return f;
+    const int dx=p[index][1]-t[1],dy=p[index][2]-t[2];
+    if(std::abs(dx)+std::abs(dy)!=1)return f;
+    Branch trial=b;
+    Banks counts{};
+    if(dx) {
+        trial.extension=b.length+std::max(dx,0);
+        trial.length=b.length+std::min(dx,0);
+        counts=dx>0 ? Banks{1,3,4,4} : Banks{3,1,4,4};
+    } else {
+        trial.extension=b.length;
+        trial.length=b.site+std::max(dy,0);
+        trial.site=b.site+std::min(dy,0);
+        counts=dy>0 ? Banks{4,1,3,4} : Banks{4,3,1,4};
+    }
+    if(trial.site<=1 || trial.site>=trial.length || trial.length>=trial.extension ||
+       trial.extension>512)return f;
+    trial.resistance=trial.sharedResistance=int(UnitResistance);
+    ++q.proposals;
+    Separation measured;
+    for(int i=0;i<8;i++)measured.observe(bankResponse(trial,counts,p[i]),i);
+    if(measured.high-measured.low>2*Reserve) {
+        b=trial;
+        banks=counts;
+        q.final=measured;
+        ++f.model.acceptedEdits;
+    }
+    return f;
+}
+
 // A272. Resolve a transferred collision. Constrain both second-onset
 // neighbours as well as both third-onset neighbours in the same polygon.
 // The suffix beyond the constrained prefix is always checked by simulation.

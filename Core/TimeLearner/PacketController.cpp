@@ -253,7 +253,31 @@ QJsonObject BuildBranch(const QJsonObject& document,ConfiguredNativeTraining con
     if(!single)config.model.inputs[2].synapses=2;
     config.model.inputs[2].resistance=resistance;
     bounds.minimumResistance=bounds.maximumResistance=resistance;
-    const std::vector<InputParameters> expected={{firstSite,1,tipResistance},{distal,1,shared ? tipResistance : 86e6},{middleSite,single ? 1 : 2,resistance},{1,1,86e6}};
+    std::vector<InputParameters> expected={{firstSite,1,tipResistance},{distal,1,shared ? tipResistance : 86e6},{middleSite,single ? 1 : 2,resistance},{1,1,86e6}};
+    if(proposal.contains("branch_counts")) {
+        const auto counts=Array(proposal["branch_counts"]);
+        constexpr double nominal=ShortPacket::Selective::UnitResistance;
+        Require(!shared && !single && counts.size()==4 && firstSite>distal &&
+                middle==1. && scale==1. && resistance==nominal,"packet_structural_groups");
+        ShortPacket::Selective::Banks sizes{};
+        for(int i=0;i<4;++i) {
+            const int size=int(Count(counts[i],1,4));
+            sizes[i]=size;
+            auto& in=config.model.inputs.at(i);
+            in.synapses=size;
+            in.resistance=nominal;
+            auto& range=config.search.bounds.at(i);
+            range.minimumResistance=range.maximumResistance=nominal;
+            range.minimumSynapses=range.maximumSynapses=size;
+            expected[i].synapses=size;
+            expected[i].resistance=nominal;
+        }
+        const bool tip=firstSite==distal+1 && sizes[2]==4 &&
+            ((sizes[0]==1 && sizes[1]==3) || (sizes[0]==3 && sizes[1]==1));
+        const bool mid=distal==middleSite+1 && sizes[0]==4 &&
+            ((sizes[1]==1 && sizes[2]==3) || (sizes[1]==3 && sizes[2]==1));
+        Require(sizes[3]==4 && (tip || mid),"packet_structural_geometry");
+    }
     const auto region=SelectCapacitanceRegion(ProbeRouting::BranchSoloBurst,expected,1);
     Require(region.first==middleSite+1 && region.last==distal,"branch_region");
     std::map<std::string,double> scales;
@@ -437,7 +461,9 @@ struct PacketController::Session {
     QJsonArray responses,events,prefixTicks;
     ShortPacket::PrefixFit cue;
     int origin=-1,matchTick=-1;
-    double firstPotential=0;
+    // D320. Compare only simultaneous offsets. Never feed this diagnostic to the neuron.
+    bool prefixWindow=false,matched=false;
+    std::array<double,3> firstPotentials{};
     std::vector<Ticks> panel;
     std::array<double,16> foils{};
     double early=0,late=0,maximum=0;
@@ -545,7 +571,7 @@ struct PacketController::Session {
             for(int i=0;i<4;++i)*samples << data(i,0);
         }
         maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
-        origin=matchTick=-1;firstPotential=0;
+        origin=matchTick=-1;firstPotentials={};matched=false;
     }
 
     void evaluate(Result& r){
@@ -567,9 +593,14 @@ struct PacketController::Session {
         // fourth input. This one-tick flag does not drive the receiver.
         if(pass==3 && cue.radius>0 && origin>=0) {
             const int relative=tick-origin;
-            if(relative==ShortPacket::PrefixFit::first-20)firstPotential=r.potential;
-            if(relative==ShortPacket::PrefixFit::second-20 &&
-               cue.matches(firstPotential,r.potential)) {
+            const int width=prefixWindow?1:0;
+            const int first=relative-(ShortPacket::PrefixFit::first-20);
+            const int second=relative-(ShortPacket::PrefixFit::second-20);
+            if(std::abs(first)<=width)firstPotentials[1+first]=r.potential;
+            if(std::abs(second)<=width && cue.matches(firstPotentials[1+second],r.potential))
+                matched=true;
+            // Do not signal a hit until the last permitted sample is observed.
+            if(second==width && matched) {
                 matchTick=tick;
                 r.prefixMatch=true;
             }
@@ -675,6 +706,7 @@ struct PacketController::Session {
         const auto request=Object(fitted["request"]);
         Ticks center{};
         const bool diagnostic=request.contains("ticks") && fitted.contains("prefix");
+        Require(!prefixWindow || diagnostic,"packet_prefix_window_missing");
         if(diagnostic) {
             center=ReadTicks(Array(request["ticks"]));
             const auto data=Object(fitted["prefix"]);
@@ -698,7 +730,7 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
-                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline){
+                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline,bool prefixWindow){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     r.prefixMatch=false;
@@ -716,8 +748,10 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 7 : 8),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 7 : 9),"packet_baseline");
             s.baseline=baseline;
+            Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
+            s.prefixWindow=prefixWindow;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
@@ -752,7 +786,16 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
-            if((baseline==4 || baseline==5) && axon) {
+            Require(!proposal.contains("branch_counts") || (baseline==9 && !axon),
+                    "packet_structural_mode");
+            if(baseline==9) {
+                Require(Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1,
+                        "packet_structural_capacity");
+                if(!proposal.contains("branch_counts"))
+                    Require(Number(proposal["resistance"])==86e6 &&
+                            (!proposal.contains("shared_resistance") || Number(proposal["shared_resistance"])==86e6),
+                            "packet_structural_nominal");
+            } else if((baseline==4 || baseline==5) && axon) {
                 const ShortPacket::Axon fixed;
                 const auto rise=ShortPacket::stem(ticks,fixed).rise;
                 const auto links=Array(proposal["unit_links"]);
@@ -810,6 +853,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
         auto& s=*session;
         if(!request && !r.calibrated){reset();return;}
         Require(s.baseline==baseline,"packet_baseline_changed");
+        Require(s.prefixWindow==prefixWindow,"packet_prefix_window_changed");
         Require(s.fitted.contains("stability")== (robust || baseline!=0),"packet_robustness_changed");
         Require(s.target==target && s.calibration==calibration && owner.GetTimeStep()==20000,
                 "packet_settings_changed");
