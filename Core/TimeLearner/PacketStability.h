@@ -217,6 +217,64 @@ inline PrefixFit prefixFit(Packet target,const Branch& b) {
     if(nearest>2.e-10)f.radius=nearest/2;
     return f;
 }
+// A pair of pulses straddling the normal third input can concentrate
+// excitation at the middle contact, replacing the lost second tip response.
+// Use the shortest admissible pair centred there, independent of test data.
+inline Packet middlePair(Packet t) {
+    return {t[0],t[2]-20,t[2]+20,t[3]};
+}
+inline void protectMiddlePair(Packet t, Branch& b, Stability& r) {
+    if(b.extension || b.paired || t[1]-t[0]>=t[2]-t[1])return;
+    const auto probe=middlePair(t);
+    if(!valid(probe) || probe[1]-t[1]<=20)return;
+    const auto p=stabilityPanel(t);
+    const auto guard=earlyMaximum(p[6],b);
+    const auto pair=transmitter(probe,1400);
+    const auto target=transmitter(t,1400);
+    const auto gap=[&](const Branch& q){
+        const auto v=response(q,target),w=response(q,pair);
+        return v[peak(v,520)]-w[peak(w)];
+    };
+    const double separation=gap(b);
+    if(separation>=r.final.high-r.final.low && separation>2*Reserve)return;
+    Branch q=b;
+    if(separation<=2*Reserve) {
+        // Estimate the increase in shared tip conductance required to
+        // reject the pair. Keep the original threefold conductance limit.
+        q.sharedResistance=int(std::round(b.sharedResistance/1.001));
+        const double slope=(gap(q)-separation)/.001;
+        check(slope>0,"middle pair sensitivity");
+        const double change=1.15*(r.final.high-r.final.low-separation)/slope;
+        q.sharedResistance=std::max(int(std::ceil(86e6/3)),int(std::round(b.sharedResistance/(1+change))));
+        // The extra tip current changes the relative gains for a one-tick
+        // shift of pulse two. Re-centre the distal delay on the two neighbours.
+        auto balance=[&](const Branch& model){
+            const auto left=response(model,transmitter(p[1],1400));
+            const auto right=response(model,transmitter(p[3],1400));
+            return left[peak(left)]-right[peak(right)];
+        };
+        for(int pass=0;pass<3;++pass) {
+            double diff=balance(q);
+            if(std::abs(diff)<1.e-8)break;
+            auto next=q;
+            next.distal+=.0001;
+            const double rate=(balance(next)-diff)/.0001;
+            check(std::abs(rate)>1.e-10,"middle pair delay");
+            q.distal=std::clamp(q.distal-diff/rate,.96,1.04);
+        }
+        ++r.proposals;
+    }
+    Separation full;
+    for(int i=0;i<8;++i)full.observe(response(q,transmitter(p[i],Samples)),i);
+    full.observe(response(q,transmitter(guard,Samples)),8);
+    const auto moved=earlyMaximum(p[6],q);
+    if(moved!=guard)full.observe(response(q,transmitter(moved,Samples)),9);
+    full.observe(response(q,transmitter(probe,Samples)),12);
+    check(full.high-full.low>2*Reserve && Stability::margin(full)>=Stability::margin(r.initial),
+          "middle pair constraints");
+    r.final=full;
+    b=q;
+}
 inline Stability refineBranch(Packet target,Branch& b,PrefixFit* cue=nullptr) {
     auto p=stabilityPanel(target);
     // Keep an extra early maximum from the original learner as a constraint.
@@ -276,6 +334,7 @@ inline Stability refineBranch(Packet target,Branch& b,PrefixFit* cue=nullptr) {
     }
     r.final=full;
     reduceIsolatedOffset(target,b,r,guard);
+    protectMiddlePair(target,b,r);
     // A trained receptor must remain silent also after an omitted fourth
     // input. Include the peak over the complete omission window in the
     // floor inherited by automatic calibration, not just the first 520 ticks.
