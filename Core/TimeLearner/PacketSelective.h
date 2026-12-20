@@ -195,4 +195,16 @@ inline Restricted::Fit coupledStem(Packet t) {
     f.model.acceptedEdits=a.delays!=initial;
     return f;
 }
+
+// A273. Choose once from the unmodified training signals. An onset
+// collision cannot be removed by editing the downstream paths alone.
+inline Restricted::Fit routedStem(Packet t) {
+    Restricted::Fit f;
+    if(Restricted::collision(t,f.original,f.competing))
+        return coupledStem(t);
+    const auto fixed=joint(t);
+    f.model=fixed.proposal.model;
+    f.quality=fixed.proposal.quality;
+    return f;
+}
 }

@@ -23,7 +23,11 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
-    if(family==6) {
+    if(family==7) {
+        check(axon,"packet_baseline");
+        extra=Selective::routedStem(t);
+        proposal={extra.model,extra.quality};
+    } else if(family==6) {
         if(axon) {
             extra=Selective::coupledStem(t);
             proposal={extra.model,extra.quality};
@@ -54,7 +58,7 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
         result["isolated_timing_ok"]=std::abs(m.b.isolatedOffset)<=2;
     }
     if(family==6 && !axon)result["paired_contacts"]=m.b.paired;
-    if((family==3 || family==6) && axon) {
+    if((family==3 || family==6 || family==7) && axon) {
         result["collision"]=extra.collision;
         QJsonArray original,other;
         for(int k:extra.original)original.append(k);
