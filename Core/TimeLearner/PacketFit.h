@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <cstdio>
 #include "PacketStability.h"
+#include "PacketBaselines.h"
 
 namespace NMSDK::TimeLearner::PacketFit {
 using namespace NMSDK::TimeLearner::ShortPacket;
@@ -15,6 +16,43 @@ inline QJsonObject stabilityRecord(const Stability& s) {
             {"low",s.final.low},{"high",s.final.high},{"limiter",s.final.worst},
             {"initial_margin",Stability::margin(s.initial)},{"margin",Stability::margin(s.final)},
             {"proposals",s.proposals}};
+}
+
+inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
+    auto proposal=Baseline::fit(t,axon,family);
+    auto& m=proposal.model;
+    const auto& s=proposal.quality;
+    const bool separated=s.final.high-s.final.low>2*Reserve;
+    QJsonObject result{{"baseline",family},{"stability",stabilityRecord(s)},
+                       {"edits",m.acceptedEdits},{"separated",separated}};
+    QJsonArray ticks;
+    for(int k:t)ticks.append(k);
+    QJsonObject request{{"threshold",separated?s.final.threshold():.99}};
+    if(axon) {
+        QJsonArray links,resistances;
+        for(int i=0;i<4;i++) {
+            links.append(m.a.delays[i]);
+            resistances.append(m.resistance[i]);
+        }
+        request["center"]=ticks;
+        request["gain"]=m.a.gain;
+        request["turn_on"]=m.a.turnOn;
+        request["unit_links"]=links;
+        request["synapse_ohms"]=resistances;
+    } else {
+        const auto& b=m.b;
+        request["ticks"]=ticks;
+        request["site"]=b.site;
+        request["length"]=b.length;
+        request["resistance"]=b.resistance;
+        request["middle_scale"]=b.middle;
+        request["distal_scale"]=b.distal;
+        if(b.contacts==1)request["middle_contacts"]=1;
+        if(b.extension)request["tip"]=b.extension;
+        else request["shared_resistance"]=b.sharedResistance;
+    }
+    result["request"]=request;
+    return result;
 }
 
 inline QJsonObject train(const QString& method, Packet t, std::vector<Projection>* history=nullptr,
