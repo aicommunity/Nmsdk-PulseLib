@@ -716,7 +716,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 7 : 6),"packet_baseline");
+            Require(baseline>=0 && baseline<=7,"packet_baseline");
             s.baseline=baseline;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
@@ -778,7 +778,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
                         "packet_branch_timing");
-            } else if(baseline==6 && !axon) {
+            } else if((baseline==6 || baseline==7) && !axon) {
                 const int step=int(Count(s.fitted["fallback_step"],0,2));
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 Require((!step || (step==2 && s.fitted["paired_contacts"].toBool())) &&

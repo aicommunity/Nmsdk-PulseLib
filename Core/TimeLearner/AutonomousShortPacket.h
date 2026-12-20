@@ -689,7 +689,9 @@ struct ProjectionBudget : std::invalid_argument {
     ProjectionBudget():std::invalid_argument("branch projection budget"){}
 };
 
-inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,bool recover=false,bool coupled=false) {
+enum class Coupling { Off, Saturated, Early };
+inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,bool recover=false,
+                          Coupling mode=Coupling::Off) {
     auto p=panel(t);
     const auto src=transmitter(t,1400);
     Design base=initial(t,src,recover);
@@ -739,13 +741,19 @@ inline Branch trainBranch(Packet t, std::vector<Projection>* history=nullptr,boo
         // D331. Neither endpoint of this correction separates the early
         // third neighbour. Both scale limits are active and the isolated
         // peak has left tolerance. Relocate the pair instead of cycling.
-        if(coupled && pass==1 && history && history->size()==2 &&
+        if(mode!=Coupling::Off && pass==1 && history && history->size()==2 &&
            b.contacts==2 && !b.extension && t[2]-t[1]>60 &&
            history->front().limitingPanel>=6 && history->front().gap<=0 &&
-           history->front().thirdGap<=0 && s.worst==4 && s.high<=s.low &&
-           x[0]<=-.02498*(m-1) && x[1]>=.04998*(length-m) &&
-           std::abs(history->back().isolatedOffset)>2)
-            return balanceInnerContacts(t,base.anchor,base.thirdTick,base.reference);
+           history->front().thirdGap<=0 && x[1]>=.04998*(length-m)) {
+            const auto& current=history->back();
+            // D333. Check the actual early-third deficit even if another
+            // peak masks it. Do not require the middle scale to saturate.
+            const bool redirect=mode==Coupling::Early
+                ? current.thirdGap<=0 && current.isolatedOffset < -2
+                : s.worst==4 && s.high<=s.low && x[0]<=-.02498*(m-1) &&
+                  std::abs(current.isolatedOffset)>2;
+            if(redirect)return balanceInnerContacts(t,base.anchor,base.thirdTick,base.reference);
+        }
         const int center=peak(solo,base.anchor-2,base.anchor+3);
         double violation=0;
         int outside=0;

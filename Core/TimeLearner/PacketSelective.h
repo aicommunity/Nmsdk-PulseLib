@@ -119,12 +119,12 @@ inline Fit protectedBranch(Packet t) {
 
 // D331. Keep the two original projection steps in the audit. On opposite
 // saturated scales the remaining budget can be spent on a paired design.
-inline Fit coupledBranch(Packet t) {
+inline Fit coupledBranch(Packet t,Coupling mode=Coupling::Saturated) {
     Fit f;
     auto& m=f.proposal.model;
     m.dendrite=true;
     std::vector<Projection> history;
-    m.b=trainBranch(t,&history,true,true);
+    m.b=trainBranch(t,&history,true,mode);
     f.fallbackStep=m.b.paired && history.size()==2 ? 2 : 0;
     f.proposal.quality=refineBranch(t,m.b);
     return f;
