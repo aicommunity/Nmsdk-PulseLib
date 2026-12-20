@@ -155,11 +155,11 @@ inline void constrainStem(StemRegion& region, double c,double x,double y) {
     }
     region.swap(kept);
 }
-inline void preservePrefix(StemRegion& region,Packet t,const Spikes& ref,int third) {
+inline void preservePrefix(StemRegion& region,Packet t,const Spikes& ref,int onset,bool second=false) {
     double state=0,drive=0,feedback=0,c=0,x=0,y=0;
     bool previous=false,older=false;
-    check(third>ref.fall[1] && third<Samples,"invalid third onset");
-    for(int k=0;k<=third;++k) {
+    check(onset>ref.fall[second?0:1] && onset<Samples,"invalid requested onset");
+    for(int k=0;k<=onset;++k) {
         bool pulse=false;
         for(int j:t)pulse|=j<=k && k<j+20;
         state+=(pulse-state)/(older && !pulse ? 5. : 20.);
@@ -169,7 +169,7 @@ inline void preservePrefix(StemRegion& region,Packet t,const Spikes& ref,int thi
         x+=((previous ? 0. : feedback)-x)/28.8;
         y+=(-double(previous)-y)/28.8;
         const bool high=(k>=ref.rise[0] && k<ref.fall[0]) ||
-                        (k>=ref.rise[1] && k<ref.fall[1]) || k==third;
+                        (!second && k>=ref.rise[1] && k<ref.fall[1]) || k==onset;
         const double sign=high?1.:-1.;
         constrainStem(region,sign*c,sign*x,sign*(y-double(!previous)));
         if(region.empty())return;
@@ -266,11 +266,25 @@ inline StemSetting fitStemEdges(const Panel& p,std::array<Spikes,7>& lines,int d
     } catch(const std::invalid_argument&) { return centroid; }
     return candidate;
 }
+// If the threshold alone cannot separate a second-onset collision,
+// preserve the first rise and fall. Intersect the three prefix regions
+// through the desired second rise. The next fall remains free.
+inline StemSetting fitSecondOnset(const Panel& p,const Spikes& ref) {
+    StemRegion region={{1.6,.016},{2.4,.016},{2.4,.024},{1.6,.024}};
+    for(int i:{0,1,3}) {
+        preservePrefix(region,p[i],ref,ref.rise[1]+p[i][1]-p[0][1],true);
+        check(!region.empty(),"incompatible second onset constraints");
+    }
+    StemSetting center{};
+    for(auto q:region){center.gain+=q.gain;center.threshold+=q.threshold;}
+    return robustStemCenter(region,{center.gain/region.size(),center.threshold/region.size()});
+}
 inline Axon trainAxon(Packet target,bool recover=false) {
     const auto p=panel(target);
     Axon a;
     std::array<Spikes,7> lines;
     int twin=0;
+    bool correctedSecond=false;
     for (int i=0;i<7;++i) {
         lines[i]=stem(p[i],a);
         if (i && lines[i].rise==lines[0].rise) {
@@ -318,10 +332,21 @@ inline Axon trainAxon(Packet target,bool recover=false) {
         const double edge=lines[p[twin][1]>target[1]?twin:0].secondLimit;
         double upper=.024;
         for (const auto& t:p) upper=std::min(upper,stem(t,a,edge).nextLimit);
-        check(a.turnOn<edge && edge<upper,"no admissible switch");
-        a.turnOn=(edge+upper)/2;
+        const auto ref=lines[0];
+        if(a.turnOn<edge && edge<upper) {
+            a.turnOn=(edge+upper)/2;
+        } else {
+            check(recover,"no admissible switch");
+            const auto setting=fitSecondOnset(p,ref);
+            a.gain=setting.gain;
+            a.turnOn=setting.threshold;
+            correctedSecond=true;
+        }
         for (int i=0;i<7;++i) {
             lines[i]=stem(p[i],a);
+            if(correctedSecond && (i==0 || i==1 || i==3))
+                check(lines[i].rise[0]==ref.rise[0] && lines[i].fall[0]==ref.fall[0] &&
+                      lines[i].rise[1]==ref.rise[1]+p[i][1]-target[1],"second-rise history changed");
             check(!i || lines[i].rise!=lines[0].rise,"unresolved onset collision");
         }
     }
@@ -335,6 +360,15 @@ inline Axon trainAxon(Packet target,bool recover=false) {
     auto s=assess();
     if (s.high-s.low<=2*Reserve) {
         const auto& other=lines[s.worst].rise;
+        // The joint early control can displace both interior onsets.
+        // Shift the corresponding delays together once and remeasure all rows.
+        if(correctedSecond && other[3]==goal[3] && other[1]-goal[1]==other[2]-goal[2]
+           && std::abs(other[1]-goal[1])==1) {
+            for(int i:{1,2})a.delays[i]+=other[i]-goal[i];
+            s=assess();
+            a.threshold=s.threshold();
+            return a;
+        }
         int j=0;
         // A late third pulse can move the fourth rise by the same
         // tick. Keep the final delay fixed and move only the third.
