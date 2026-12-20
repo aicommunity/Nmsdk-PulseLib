@@ -748,7 +748,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 7 : 10),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 7 : 11),"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -797,7 +797,15 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             Require(!proposal.contains("branch_counts") || (selected==9 && !axon),
                     "packet_structural_mode");
-            if(selected==9) {
+            if(selected==11) {
+                Require(Number(proposal["resistance"])==86e6 &&
+                        (!proposal.contains("shared_resistance") || Number(proposal["shared_resistance"])==86e6) &&
+                        std::abs(Number(proposal["middle_scale"])-1)<=.020000001 &&
+                        std::abs(Number(proposal["distal_scale"])-1)<=.040000001,"packet_two_scales");
+                Require(proposal.contains("tip")!=proposal.contains("shared_resistance") &&
+                        (!proposal.contains("middle_contacts") || Number(proposal["middle_contacts"])==1),
+                        "packet_scale_geometry");
+            } else if(selected==9) {
                 Require(Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1,
                         "packet_structural_capacity");
                 if(!proposal.contains("branch_counts"))
