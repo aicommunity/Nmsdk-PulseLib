@@ -17,6 +17,7 @@ See file license.txt for more information
 #define NAXONE_DELAY_CPP
 
 #include <cmath>
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include "NAxoneDelay.h"
@@ -49,6 +50,14 @@ NAxoneDelay::~NAxoneDelay(void)
 {
 }
 
+void NAxoneDelay::BuildUnitChain(int count)
+{
+ if(count<1 || count>1024)
+  throw std::invalid_argument("NAxoneDelay: invalid unit chain");
+ links.assign(count,0.);
+ buffer.clear();
+}
+
 bool NAxoneDelay::SetDelayTime(const double &value)
 {
  int steps = 0;
@@ -57,6 +66,7 @@ bool NAxoneDelay::SetDelayTime(const double &value)
  desired_buffer_length = steps;
  buffer_frequency = TimeStep.GetData();
  buffer_delay = value;
+ links.clear();
  buffer.clear();
  return true;
 }
@@ -74,6 +84,7 @@ bool NAxoneDelay::CheckComponentType(UEPtr<UContainer> comp) const
 
 bool NAxoneDelay::ADefault(void)
 {
+ links.clear();
  DelayTime = 0.001;
  if(!DelaySteps(DelayTime.GetData(), TimeStep.GetData(), desired_buffer_length))
   throw std::runtime_error("NAxoneDelay: invalid factory delay");
@@ -108,6 +119,7 @@ bool NAxoneDelay::ABuild(void)
 
 bool NAxoneDelay::AReset(void)
 {
+ std::fill(links.begin(),links.end(),0.);
  SynchronizeBuffer(true);
  Output.ToZero();
  return NAxoneCommon::AReset();
@@ -115,6 +127,17 @@ bool NAxoneDelay::AReset(void)
 
 bool NAxoneDelay::ACalculate(void)
 {
+ if(!links.empty())
+ {
+  if(Input->GetSize()!=1 || Output->GetSize()!=1)
+   throw std::runtime_error("NAxoneDelay: scalar unit chain required");
+  // Synchronous relay. Read the terminal link before advancing every
+  // link from its predecessor. No timestamp or per-link tuning.
+  Output(0,0)=links.back();
+  std::copy_backward(links.begin(),links.end()-1,links.end());
+  links.front()=(*Input)(0,0);
+  return true;
+ }
  SynchronizeBuffer(false);
  // Pass-through only when no delay steps (do not use 0.001 threshold —
  // default DelayTime is 0.001 and must actually delay).

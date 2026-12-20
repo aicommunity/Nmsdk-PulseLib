@@ -116,7 +116,12 @@ QJsonObject InitialBranch(const QJsonArray& numbers) {
 }
 void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request,
               double threshold,const Visitor& visit) {
-    const auto delays=Array(request["delays"]);
+    const bool structural=request.contains("unit_links");
+    const auto delays=Array(request[structural?"unit_links":"delays"]);
+    const auto resistances=structural?Array(request["synapse_ohms"]):QJsonArray{};
+    if(structural) Require(resistances.size()==4 && !request.contains("delays") &&
+        Number(request["gain"])==ShortPacket::Axon{}.gain &&
+        Number(request["turn_on"])==ShortPacket::Axon{}.turnOn,"packet_fixed_stem");
     const double gain=Number(request["gain"]),turnOn=Number(request["turn_on"]);
     Require(delays.size()==4 && delays[3].toInt()==40 && gain>=1.6 && gain<=2.4 &&
             turnOn>=.016 && turnOn<=.024,"packet_settings");
@@ -170,8 +175,16 @@ void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request
         Require(line.first && second && line.delay1 && line.delay2 && line.contact && line.soma,
                 "short_development_components");
         const auto count=delays[int(lines.size())].toInt();
-        line.delay1->DelayTime=std::nextafter(count/20000.,std::numeric_limits<double>::infinity());
-        Require(line.delay1->Build(),"short_development_delay_build");
+        if(structural) {
+            line.delay1->BuildUnitChain(count);
+            line.delay2->BuildUnitChain(40);
+            const double resistance=Number(resistances[int(lines.size())]);
+            Require(resistance>0 && resistance<=86e6,"packet_synapse_bounds");
+            line.contact->Resistance=resistance;
+        } else {
+            line.delay1->DelayTime=std::nextafter(count/20000.,std::numeric_limits<double>::infinity());
+            Require(line.delay1->Build(),"short_development_delay_build");
+        }
         connect(line.delay1,line.first,stem);
         connect(line.delay2,second,line.delay1);
         connect(line.contact,leaf,line.delay2);
@@ -188,10 +201,14 @@ void WithStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request
             requireInput(line.delay1,stem);
             requireInput(line.delay2,line.delay1);
             requireInput(line.contact,line.delay2);
-            Require(line.delay1->GetTimeStep()==20000 && line.delay2->GetTimeStep()==20000 &&
-                    std::floor(line.delay1->DelayTime.GetData()*20000.)==delays[index++].toInt() &&
-                    std::floor(line.delay2->DelayTime.GetData()*20000.)==40.,
-                    "short_development_delays");
+            Require(line.delay1->GetTimeStep()==20000 && line.delay2->GetTimeStep()==20000,
+                    "short_development_clock");
+            if(structural)Require(line.delay1->UnitLinkCount()==delays[index].toInt() &&
+                    line.delay2->UnitLinkCount()==40 &&
+                    line.contact->Resistance.GetData()==resistances[index].toDouble(),"packet_link_graph");
+            else Require(std::floor(line.delay1->DelayTime.GetData()*20000.)==delays[index].toInt() &&
+                    std::floor(line.delay2->DelayTime.GetData()*20000.)==40.,"short_development_delays");
+            ++index;
         }
         NmsdkTools::RequireNativeOperationsUnchanged(*model,marker);
     };
@@ -273,6 +290,12 @@ QJsonObject BuildBranch(const QJsonObject& document,ConfiguredNativeTraining con
     const auto& controller=owner->NativeTrainingController();
     Require(controller.State()==NativeTrainingState::Finished,"branch_controller");
     Require(bool(controller.ObservedPackets().empty()),"branch_controller");
+    if(middle==1. && scale==1. && !record) {
+        // A nominal structure has no capacitance edit or correction certificate.
+        const auto solo=CaptureNativePhysicalModelDataAtBoundary(*owner,config,controller,
+            expected,2,0,1,implementation);
+        return ConvertNativeSoloPhysicalModelDataToRecognition(solo,{}, {},storage,environment,implementation);
+    }
     const auto baseline=owner->CaptureBoundNativeCapacitanceBaseline();
     Require(baseline["schema_version"]==QJsonValue(2),"branch_baseline");
     Require(f.CurrentIdentity()==before,"branch_f");
@@ -385,6 +408,24 @@ struct PacketController::Session {
     std::unique_ptr<PreparedNativePhysicalModelData> branch;
     std::string target,calibration,inputs;
     QJsonObject fitted;
+    int baseline=0;
+    bool rejectPair=false;
+    // Watch the existing active segment in parallel. Its output does not
+    // enter the relay chain or the learned decision.
+    UEPtr<NAxoneSegment> stem,active;
+    std::vector<PacketGraphs::Line> paths;
+    std::array<QJsonArray,7> edges;
+    std::array<bool,7> last{};
+    void recordEdges() {
+        auto observe=[&](int i,double value) {
+            if(value>0 && !last[i])edges[i].append(tick);
+            last[i]=value>0;
+        };
+        observe(0,Scalar(stem->Output.GetData()));
+        observe(1,Scalar(active->Input.GetData()));
+        observe(2,Scalar(active->Output.GetData()));
+        for(int i=0;i<4;i++)observe(i+3,Scalar(paths.at(i).delay2->Output.GetData()));
+    }
     QJsonArray responses,events,prefixTicks;
     ShortPacket::PrefixFit cue;
     int origin=-1,matchTick=-1;
@@ -422,6 +463,7 @@ struct PacketController::Session {
     }
 
     ~Session(){
+        paths.clear();stem=0;active=0;
         source=0;zone=0;dataset=0;neuron=0;
         branch.reset();
         if(environment && environment->GetModel()){
@@ -444,7 +486,10 @@ struct PacketController::Session {
     }
     void stemGraph(const QJsonObject& request) {
         PacketGraphs::WithStem(model,PacketGraphs::Profile("stem"),request,.99,
-            [&](AxoneArborBindings& arbor,auto,const auto&,const auto&){
+            [&](AxoneArborBindings& arbor,auto common,const auto& lines,const auto&){
+                if(baseline) {
+                    stem=common;paths=lines;active=paths.at(0).first;
+                }
                 dataset=arbor.dataset;
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
@@ -531,6 +576,7 @@ struct PacketController::Session {
         if(out>0 && !high)events.append(tick);
         high=out>0;
         r.output=pass==3?out:0.;
+        if(!pass && !index && !paths.empty() && tick<1600)recordEdges();
         if(!pass){
             if(index)maximum=std::max(maximum,r.potential);
             else if(tick<520)early=std::max(early,r.potential);
@@ -559,6 +605,26 @@ struct PacketController::Session {
             Require(events.size()==1 && events[0].toInt()>=520,"packet_target_response");
             if(pass==1)confirmed=events[0].toInt();
             else Require(confirmed==events[0].toInt(),"packet_unstable_response");
+        }
+        if(!pass && !index && baseline) {
+            QJsonObject evidence=fitted;
+            if(!paths.empty()) {
+                QJsonArray rows;
+                for(const auto& row:edges)rows.append(row);
+                evidence["first_edges"]=rows;
+            }
+            evidence["measured_target"]=late;
+            r.evidence=QJsonDocument(evidence).toJson(QJsonDocument::Compact).toStdString();
+        }
+        if(rejectPair && index==1) {
+            auto evidence=QJsonDocument::fromJson(QByteArray::fromStdString(r.evidence)).object();
+            evidence["measured_limiter"]=maximum;
+            r.evidence=QJsonDocument(evidence).toJson(QJsonDocument::Compact).toStdString();
+            auto q=Object(fitted["stability"]);
+            const double lower=Number(q["limiter"])==0 ? early : maximum;
+            Require(std::abs(late-Number(q["high"]))<1e-10 &&
+                    std::abs(lower-Number(q["low"]))<1e-10,"packet_pair_prediction");
+            throw std::invalid_argument("packet_training_gap");
         }
         if(++index!=17)return;
         index=0;
@@ -612,7 +678,7 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
-                           const std::string& model,const std::string& traceDirectory,bool robust){
+                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     r.prefixMatch=false;
@@ -630,6 +696,10 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
+            Require(baseline>=0 && baseline<=2,"packet_baseline");
+            s.baseline=baseline;
+            robust=robust || baseline!=0;
+            if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
             if(start){
@@ -640,12 +710,20 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                     Require(std::find(s.panel.begin(),s.panel.end(),row)==s.panel.end(),"packet_duplicate");
                     s.panel.push_back(row);
                 }
-                s.fitted=PacketFit::train(method,ticks,nullptr,robust);
+                s.fitted=baseline ? PacketFit::trainBaseline(axon,ticks,baseline) :
+                                    PacketFit::train(method,ticks,nullptr,robust);
+                if(baseline && !s.fitted["separated"].toBool()) {
+                    s.rejectPair=true;
+                    const int j=int(Count(Object(s.fitted["stability"])["limiter"],0,7));
+                    s.panel={ticks,ShortPacket::stabilityPanel(ticks)[j]};
+                }
                 s.fitted["binding"]=key;
                 r.phase="Measure";
             }else{
                 s.fitted=QJsonDocument::fromJson(QByteArray::fromStdString(model)).object();
                 Require(Signed(s.fitted)==s.fitted && s.fitted["binding"]==key,"packet_model_mismatch");
+                Require(s.fitted["baseline"].toInt()==baseline &&
+                        (!baseline || s.fitted["separated"].toBool()),"packet_family_mismatch");
                 r.threshold=Number(s.fitted["threshold"]);
                 Require(r.threshold>0 && r.threshold<1,"packet_threshold");
                 r.calibrated=true;
@@ -661,7 +739,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
         if(!session)return;
         auto& s=*session;
         if(!request && !r.calibrated){reset();return;}
-        Require(s.fitted.contains("stability")==robust,"packet_robustness_changed");
+        Require(s.baseline==baseline,"packet_baseline_changed");
+        Require(s.fitted.contains("stability")== (robust || baseline!=0),"packet_robustness_changed");
         Require(s.target==target && s.calibration==calibration && owner.GetTimeStep()==20000,
                 "packet_settings_changed");
         if(s.inputs!=patterns){

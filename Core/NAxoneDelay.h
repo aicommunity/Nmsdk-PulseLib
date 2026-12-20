@@ -18,6 +18,7 @@ See file license.txt for more information
 
 #include "NAxoneCommon.h"
 #include <list>
+#include <vector>
 
 namespace NMSDK {
 
@@ -29,6 +30,13 @@ public:
 /// Delay duration [s], default 0.001
 UProperty<double,NAxoneDelay, ptPubParameter> DelayTime;
 
+// For transient graphs owned by PacketController. Each element holds
+// one scalar sample. Rebuilding the graph restores the learned link count.
+void BuildUnitChain(int count);
+int UnitLinkCount() const { return static_cast<int>(links.size()); }
+
+private:
+std::vector<double> links;
 protected:
 std::list<MDMatrix<double> > buffer;
 int desired_buffer_length;
