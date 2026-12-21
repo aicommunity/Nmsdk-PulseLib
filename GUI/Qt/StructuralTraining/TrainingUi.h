@@ -1,6 +1,9 @@
 #pragma once
 #include "../../../Core/StructuralTrainingSession.h"
 #include <QApplication>
+#include <QDir>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QBoxLayout>
 #include <QCheckBox>
 #include <QComboBox>
@@ -30,8 +33,20 @@ namespace NMSDK::structural::ui
 {
 inline QString trText(const char* ru, const char* en)
 {
-    const QString lang = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    QString lang = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if(lang.isEmpty()){
+        static const QString saved = QSettings("NeuroModeler","NeuroModeler").value("Startup/Language").toString();
+        lang = saved;
+    }
     return QString::fromUtf8(lang == "en" || (lang.isEmpty() && QLocale().language()!=QLocale::Russian) ? en : ru);
+}
+inline QString trainingUserPath(const QString& fallbackConfigs={})
+{
+    const auto env=qEnvironmentVariable("NMSDK_TRAINING_USER_DIR");
+    if(!env.isEmpty())return QDir::cleanPath(env);
+    const auto docs=QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if(!docs.isEmpty())return QDir::cleanPath(docs+"/NeuroModeler/StructuralTraining");
+    return QDir::cleanPath((fallbackConfigs.isEmpty()?QDir::tempPath():fallbackConfigs)+"/Users/StructuralTraining");
 }
 inline QString stageName(const std::string& id)
 {

@@ -162,7 +162,17 @@ QString cloneInhibitor(Project& p){return clonePart(p,"PGenerator",{},"Inhibitor
 void expandArticleProperties(Project& p){expandArticle(p);}
 void NeuronLabWorkspace::setupEditor(){
     auto l=panel(tabs,trLab("Модель","Model"));auto& ed=editor;
-    ed.nodes=combo();l->addWidget(ed.nodes);
+    auto searchable=[](QComboBox* box,const QString& placeholder){
+        box->setEditable(true);
+        box->setInsertPolicy(QComboBox::NoInsert);
+        if(auto* le=box->lineEdit())le->setPlaceholderText(placeholder);
+        if(auto* comp=box->completer()){
+            comp->setCompletionMode(QCompleter::PopupCompletion);
+            comp->setFilterMode(Qt::MatchContains);
+            comp->setCaseSensitivity(Qt::CaseInsensitive);
+        }
+    };
+    ed.nodes=combo();searchable(ed.nodes,trLab("Компонент модели…","Model component…"));l->addWidget(ed.nodes);
     ed.find=new QLineEdit;ed.find->setPlaceholderText(trLab("Найти параметр","Find parameter"));auto search=line(l);search->addWidget(ed.find);
     ed.more=new QCheckBox(trLab("Все","All"));search->addWidget(ed.more);
     ed.props=grid({trLab("Параметр","Parameter"),trLab("Значение","Value"),trLab("Ед.","Unit")});ed.props->setMinimumHeight(155);
@@ -172,24 +182,50 @@ void NeuronLabWorkspace::setupEditor(){
     ed.pair=new QCheckBox(trLab("Синхронизировать параметры пары","Link compatible cell parameters"));
     ed.pair->setToolTip("MembraneCapacity, MembraneResistance, SynapseResistance, FeedbackCoefficient, SecretionTC, DissociationTC");l->addWidget(ed.pair);
     auto h=line(l);
-    button(h,"↶",[this]{undo(false);})->setFixedWidth(44);button(h,"↷",[this]{undo(true);})->setFixedWidth(44);
-    button(h,trLab("Всё","All"),[this]{change([&](Project& p){p=original.clone();});});
-    button(h,trLab("Значение","Value"),[&]{
+    auto* undoBtn=button(h,"↶",[this]{undo(false);},"undoModel");
+    undoBtn->setFixedWidth(44);undoBtn->setToolTip(trLab("Отменить правку модели","Undo model edit"));
+    auto* redoBtn=button(h,"↷",[this]{undo(true);},"redoModel");
+    redoBtn->setFixedWidth(44);redoBtn->setToolTip(trLab("Повторить правку модели","Redo model edit"));
+    auto* resetAll=button(h,trLab("Сбросить всё","Reset all"),[this]{change([&](Project& p){p=original.clone();});});
+    resetAll->setToolTip(trLab("Вернуть все параметры и структуру к исходной копии","Restore all parameters and structure to the original copy"));
+    auto* resetVal=button(h,trLab("Сбросить","Reset"),[&]{
         int i=ed.props->currentRow();if(i<0)return;auto key=ed.props->item(i,0)->data(Qt::UserRole).toString();
         auto v=original.get(key);if(!v.isEmpty())change([&](Project& p){p.set(key,v);});
     });
+    resetVal->setToolTip(trLab("Вернуть выбранный параметр к исходному значению","Restore the selected parameter to its original value"));
     ed.action=combo({trLab("Копировать клетку или генератор","Duplicate cell or source"),trLab("Удлинить / добавить ветвь","Extend / branch"),
         trLab("Добавить участок сомы","Add soma section"),trLab("Добавить возбуждающий синапс","Add excitatory synapse"),
         trLab("Добавить тормозной синапс","Add inhibitory synapse"),trLab("Удалить выбранный элемент","Remove selected item"),
         trLab("Химическая связь →","Chemical connection →"),trLab("Взаимное возбуждение ↔","Reciprocal excitation ↔"),
         trLab("Тормозная связь →","Inhibitory connection →"),trLab("Электрическая связь →","Electrical connection →"),
         trLab("Разорвать связь →","Disconnect →")});
-    l->addWidget(ed.action);ed.source=combo();ed.dest=combo();auto link=line(l);link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
+    l->addWidget(ed.action);
+    ed.targetNote=new QLabel;ed.targetNote->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    l->addWidget(ed.targetNote);
+    ed.linkRow=new QWidget;auto link=new QHBoxLayout(ed.linkRow);link->setContentsMargins(0,0,0,0);
+    ed.source=combo();ed.dest=combo();
+    searchable(ed.source,trLab("Источник…","Source…"));
+    searchable(ed.dest,trLab("Цель…","Target…"));
+    link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
+    l->addWidget(ed.linkRow);
+    auto syncActionMode=[this]{
+        const bool binary=editor.action->currentIndex()>=6;
+        editor.linkRow->setVisible(binary);
+        editor.targetNote->setVisible(!binary);
+        const auto target=editor.nodes->currentText();
+        const auto txt=trLab("Цель: ","Target: ")+(target.isEmpty()?trLab("не выбрана","none"):target);
+        editor.targetNote->setText(editor.targetNote->fontMetrics().elidedText(txt,Qt::ElideMiddle,qMax(120,editor.targetNote->width())));
+        editor.targetNote->setToolTip(txt);
+    };
+    connect(ed.action,qOverload<int>(&QComboBox::currentIndexChanged),this,[syncActionMode]{syncActionMode();});
     button(l,trLab("Применить к копии","Apply on copy"),[this]{transform();},"applyStructure");
     ed.watch=new QLineEdit;ed.watch->setPlaceholderText(trLab("Доп. выходы через |","Additional outputs, separated by |"));l->addWidget(ed.watch);
-    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this](QString key){selection=key;properties();scheme->update();
+    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this,syncActionMode](QString key){
+        if(editor.nodes->findText(key)<0)return;
+        selection=key;syncActionMode();properties();scheme->update();
         if(diagram){diagram->canvas->selectPath(key);diagram->pin->setEnabled(diagram->canvas->nodes.contains(key));
             diagram->pin->setChecked(diagram->pinned.contains(key));diagram->readout();}});
+    syncActionMode();
     connect(ed.more,&QCheckBox::toggled,this,[this]{properties();});
     connect(ed.find,&QLineEdit::textChanged,this,[this]{properties();});
     connect(ed.props,&QTableWidget::currentCellChanged,this,[&](int i,int,int,int){
@@ -223,6 +259,7 @@ void NeuronLabWorkspace::properties(){
         int i=e.props->rowCount();row(e.props,{description(key),v,unitOf(key)});
         auto cell=e.props->item(i,0);cell->setData(Qt::UserRole,id);
         cell->setToolTip(category(key)+" · "+key+"   ·   "+description(key)+"   ·   "+trLab("Исходное ","Original ")+base);
+        e.props->item(i,1)->setToolTip(v+" "+unitOf(key)+"\n"+cell->toolTip());
         for(int j:{0,2})e.props->item(i,j)->setFlags(Qt::ItemIsSelectable|Qt::ItemIsEnabled);
         if(base!=v)e.props->item(i,1)->setForeground(QColor("#de8547"));
     }
@@ -344,9 +381,10 @@ public:
     explicit Timeline(NeuronLabWorkspace& parent):w(parent){setMinimumHeight(72);}
     void paintEvent(QPaintEvent*) override{
         QPainter p(this);p.fillRect(rect(),palette().base());p.setPen(QPen(QColor("#128985"),2));
+        if(width()<=0 || w.duration->value()<=0)return;
         auto table=w.stim.pulses;
         for(int i=0;i<table->rowCount();++i){
-            if(!table->item(i,1))continue;
+            if(!table->item(i,0)||!table->item(i,1))continue;
             double scale=width()/w.duration->value();
             auto x=table->item(i,0)->text().toDouble()*scale;
             p.drawRect(QRectF(x,8,qMax(1.,table->item(i,1)->text().toDouble()*scale),24));
@@ -357,13 +395,15 @@ public:
         }
     }
     void mousePressEvent(QMouseEvent* e)override{
-        drag=-1;auto table=w.stim.pulses;
-        for(int i=0;i<table->rowCount();++i)if(std::abs(e->pos().x()-table->item(i,0)->text().toDouble()*width()/w.duration->value())<8){drag=i;break;}
+        drag=-1;if(width()<=0 || w.duration->value()<=0)return;
+        auto table=w.stim.pulses;
+        for(int i=0;i<table->rowCount();++i)if(table->item(i,0)&&std::abs(e->pos().x()-table->item(i,0)->text().toDouble()*width()/w.duration->value())<8){drag=i;break;}
         if(drag<0){drag=table->rowCount();row(table,{num(w.duration->value()*e->pos().x()/width()),num(w.stim.width->value()),num(w.stim.amplitude->value())});}
         update();
     }
     void mouseMoveEvent(QMouseEvent* e)override{
-        if(drag>=0&&drag<w.stim.pulses->rowCount())w.stim.pulses->item(drag,0)->setText(num(w.duration->value()*qBound(0,e->pos().x(),width())/width()));
+        if(drag>=0&&drag<w.stim.pulses->rowCount()&&w.stim.pulses->item(drag,0)&&width()>0&&w.duration->value()>0)
+            w.stim.pulses->item(drag,0)->setText(num(w.duration->value()*qBound(0,e->pos().x(),width())/width()));
     }
     void mouseReleaseEvent(QMouseEvent*)override{drag=-1;}
 };
@@ -401,6 +441,8 @@ void NeuronLabWorkspace::setupStimulus(){
         for(int i=0;i<s.pulses->rowCount();++i)for(int j=0;j<3;++j)data+=s.pulses->item(i,j)->text().toUtf8()+(j==2?"\n":",");
         save(f,data);
     });
+    auto* stimUndo=button(files,"↶",[this]{undo(false);},"undoStim");
+    stimUndo->setFixedWidth(44);stimUndo->setToolTip(trLab("Отменить изменение стимула","Undo stimulus change"));
     button(files,trLab("Применить","Apply"),[this]{applyStimulus();},"applyStim");
     connect(s.source,&QComboBox::currentTextChanged,this,[this]{readStimulus();});
     connect(s.pulses,&QTableWidget::cellChanged,this,[&]{s.line->update();});
@@ -429,6 +471,13 @@ void NeuronLabWorkspace::applyStimulus(){
             v*=.001;warning|=std::abs(v*model.hz-std::round(v*model.hz))>1e-8;
         }
         values<<num(v,17);
+    }
+    if(typeOf(model,source)!="NPulseSchedule" && !qEnvironmentVariableIsSet("NMSDK_LAB_TEST")){
+        if(QMessageBox::question(this,trLab("Замена генератора стимула","Replace stimulus generator"),
+            trLab("Применение расписания заменит %1 (%2) на NPulseSchedule на рабочей копии. Изменение можно отменить кнопкой ↶. Продолжить?",
+                  "Applying a pulse schedule will replace %1 (%2) with NPulseSchedule on the working copy. You can undo with ↶. Continue?")
+                .arg(source,typeOf(model,source)),
+            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Yes)!=QMessageBox::Yes)return;
     }
     change([&](Project& p){
         for(auto doc:{&p.model,&p.params}){

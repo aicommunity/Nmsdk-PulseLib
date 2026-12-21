@@ -22,6 +22,7 @@ public:
     std::function<void(int)> responsePicked;
     std::function<void(int,int)> retrain;
     QTabWidget* tabs;
+    QTabWidget *structureSubTabs=nullptr,*recognitionSubTabs=nullptr;
     ClassifierMap* networkMap;
     QComboBox *signalsBox,*decision;
     TrainingPlot *wave,*progress,*structure;

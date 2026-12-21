@@ -127,29 +127,45 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     connect(backend,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{visibility();});
     connect(equal,&QCheckBox::toggled,this,[this]{visibility();});
 }
+void NeuronParametersWidget::setReadOnly(bool ro)
+{
+    readOnly=ro;
+    visibility();
+}
 void NeuronParametersWidget::visibility()
 {
     const bool classifier=kind==ModelKind::Multiclass || kind==ModelKind::Spike || kind==ModelKind::PCA;
     const bool trainer=kind==ModelKind::Trainer || (classifier && backend->currentIndex()==1);
     classifierBox->setVisible(classifier);
     compatibilityBox->setVisible(kind==ModelKind::Learner);
-    fields["OrThreshold"]->setEnabled(kind==ModelKind::Multiclass);
+    fields["OrThreshold"]->setEnabled(!readOnly && kind==ModelKind::Multiclass);
     trainerBox->setVisible(trainer);
     auto* model=qobject_cast<QStandardItemModel*>(start->model());
     if(model)
     {
         model->item(1)->setEnabled(kind==ModelKind::Learner);
         model->item(2)->setEnabled(!trainer);
-        model->item(3)->setEnabled(!classifier);
+        model->item(3)->setEnabled(!classifier && !(kind==ModelKind::Trainer && !modelTraining));
         if(!model->item(start->currentIndex())->isEnabled()) start->setCurrentIndex(0);
     }
     const auto init=Initial(start->currentIndex());
     manualBox->setVisible(init==Initial::Manual);
     const bool tunable=init==Initial::Manual || init==Initial::Unit;
-    for(auto key:{"Resistance","MembraneResistance","Capacity"}) fields[key]->setEnabled(tunable);
-    fields["SynapseResistanceStep"]->setEnabled(!equal->isChecked() || !tunable);
-    equal->setEnabled(tunable);
-    fields["Weight"]->setEnabled(init!=Initial::Existing);
+    for(auto it=fields.begin();it!=fields.end();++it){
+        it.value()->setReadOnly(readOnly);
+        if(it.key()=="OrThreshold")continue;
+        if(it.key()=="Resistance"||it.key()=="MembraneResistance"||it.key()=="Capacity")it.value()->setEnabled(!readOnly && tunable);
+        else if(it.key()=="SynapseResistanceStep")it.value()->setEnabled(!readOnly && (!equal->isChecked() || !tunable));
+        else if(it.key()=="Weight")it.value()->setEnabled(!readOnly && init!=Initial::Existing);
+        else it.value()->setEnabled(!readOnly);
+    }
+    start->setEnabled(!readOnly);
+    backend->setEnabled(!readOnly);
+    lateral->setEnabled(!readOnly);
+    normalization->setEnabled(!readOnly);
+    equal->setEnabled(!readOnly && tunable);
+    manual->setEditTriggers(readOnly?QAbstractItemView::NoEditTriggers:
+        (QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed));
 }
 void NeuronParametersWidget::resizeInputs(int n)
 {
@@ -160,6 +176,7 @@ void NeuronParametersWidget::resizeInputs(int n)
 void NeuronParametersWidget::load(const SessionView& v)
 {
     kind=v.kind;
+    modelTraining=v.training;
     const auto& c=v.config;
     compatibility->setCurrentIndex(c.compatibility);
     auto set=[&](QString key,double value){ fields[key]->setText(num(value,15)); };
@@ -184,7 +201,8 @@ void NeuronParametersWidget::load(const SessionView& v)
         }
         const bool custom=std::any_of(s.lengths.begin(),s.lengths.end(),[](int v){return v!=1;}) ||
             std::any_of(s.synapses.begin(),s.synapses.end(),[](int v){return v!=1;});
-        start->setCurrentIndex((!v.training || (custom && !c.preset))?3:c.preset?2:0);
+        const bool canResume=kind!=ModelKind::Trainer || v.training;
+        start->setCurrentIndex((canResume && (!v.training || (custom && !c.preset)))?3:c.preset?2:0);
     }
     visibility();
 }
@@ -220,8 +238,14 @@ TrainingRequest NeuronParametersWidget::request() const
     if (r.initial==Initial::Manual)
         for(int i=0;i<manual->rowCount();++i)
         {
-            r.lengths.push_back(manual->item(i,0)->text().toInt());
-            r.synapses.push_back(manual->item(i,1)->text().toInt());
+            auto* dl=manual->item(i,0);auto* ds=manual->item(i,1);
+            bool okD=false,okS=false;
+            const int d=dl?dl->text().trimmed().toInt(&okD):0;
+            const int s=ds?ds->text().trimmed().toInt(&okS):0;
+            require(okD && okS && d>0 && s>0,
+                trText("Задай целые положительные D и S для входа %1","Enter positive integer D and S for input %1").arg(i+1));
+            r.lengths.push_back(d);
+            r.synapses.push_back(s);
         }
     return r;
 }
