@@ -38,6 +38,7 @@ void NeuronLabWorkspace::setupWork(){
     step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
     stop=button(bar,trLab("Стоп","Stop"),[this]{cancel();},"stop");
     auto until=new LabMenuButton(trLab("До…","Until…"));
+    until->setObjectName("untilMenu");
     auto commands=new QMenu(until);until->setMenu(commands);bar->addWidget(until);
     commands->addAction(trLab("Фронт входа","Input edge"),this,[this]{guard([&]{launch("input");});});
     commands->addAction(trLab("Разряд выбранного канала","Spike on selected channel"),this,[this]{guard([&]{launch("edge");});});
@@ -46,8 +47,15 @@ void NeuronLabWorkspace::setupWork(){
     bar->addWidget(duration);bar->addWidget(rate);
     speed=combo({trLab("Быстро","Fast"),"1×","0.1×","0.01×"});speed->setMinimumWidth(96);bar->addWidget(speed);
     auto report=new LabMenuButton(trLab("Отчёт","Export"));
+    report->setObjectName("exportMenu");
     auto formats=new QMenu(report);report->setMenu(formats);bar->addWidget(report);
     for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});});
+    connect(formats,&QMenu::aboutToShow,this,[this,formats]{
+        const bool hasModel=!model.file.isEmpty();
+        const bool hasData=current().count()>0;
+        for(auto* act:formats->actions())
+            act->setEnabled(!process && (act->text()=="project.ini"?hasModel:(hasData||hasModel)));
+    });
     bar->addStretch();l->addWidget(strip(tool));
     auto header=line(l);name=new QLabel;name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(name,1);
     view=combo({trLab("Эксперимент","Experiment"),trLab("Наблюдение","Monitor"),trLab("Сравнение","Compare"),trLab("Исследование","Research"),trLab("Разбор статьи","Article"),trLab("Схема","Diagram")});
@@ -90,7 +98,7 @@ void NeuronLabWorkspace::setupWork(){
         require(!card["companion"].toObject().isEmpty(),trLab("Нет подтверждённого ряда Simulink","No matched Simulink series"));
         setReference(assets()+"/References/"+card["name"].toString()+"-sim.json");
     },"matlab");
-    auto* repeatBtn=button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();});
+    auto* repeatBtn=button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();},"repeatArticle");
     repeatBtn->setToolTip(trLab("Запустить расчёт текущей рабочей копии и сравнить с опорой","Run the working copy and compare with reference"));
     setupSeries();
     auto results=panel(tabs,trLab("Итоги","Results"));
@@ -168,7 +176,7 @@ void NeuronLabWorkspace::setupWork(){
     info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
     auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
     button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
-    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}});
+    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process && cursor->maximum()>0){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}},"replayToggle");
     limitsBar=new QWidget;body->addWidget(limitsBar);
     auto limits=new QHBoxLayout(limitsBar);limits->setContentsMargins(0,0,0,0);limits->addWidget(new QLabel(trLab("Окно, мс","Window, ms")));
     cmp.left=number(0,0,3600000);cmp.right=number(400,0,3600000);
@@ -395,6 +403,13 @@ void NeuronLabWorkspace::buttons(){
     rate->setEnabled(ready&&!active);play->setEnabled(available);step->setEnabled(available);
     pause->setEnabled(active&&!paused);stop->setEnabled(active);
     if(cmp.pinRef)cmp.pinRef->setEnabled(!active&&record.count()>0);
+    if(auto* b=findChild<QToolButton*>("untilMenu"))b->setEnabled(available);
+    if(auto* b=findChild<QToolButton*>("exportMenu"))b->setEnabled(!active&&(ready||current().count()>0));
+    if(auto* b=findChild<QPushButton*>("repeatArticle"))b->setEnabled(ready&&!active);
+    if(auto* b=findChild<QPushButton*>("replayToggle"))b->setEnabled(!active&&current().count()>1);
+    if(auto* b=findChild<QPushButton*>("startSeries"))b->setEnabled(ready&&!active);
+    if(auto* b=findChild<QPushButton*>("continueSeries"))b->setEnabled(ready&&!active&&!series.folder.isEmpty()&&!series.plan.isEmpty());
+    if(auto* b=findChild<QPushButton*>("repeatPoint"))b->setEnabled(ready&&!active&&!series.folder.isEmpty()&&series.rows&&series.rows->currentRow()>=0);
     for(auto id:{"undoModel","undoStim"})if(auto* b=findChild<QPushButton*>(id))b->setEnabled(!active&&!editor.undo.isEmpty());
     if(auto* b=findChild<QPushButton*>("redoModel"))b->setEnabled(!active&&!editor.redo.isEmpty());
     for(auto i:{0,1,3})tabs->widget(i)->setEnabled(ready&&!active);

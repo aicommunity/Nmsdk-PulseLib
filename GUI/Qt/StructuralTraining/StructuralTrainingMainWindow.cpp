@@ -553,6 +553,9 @@ bool StructuralTrainingMainWindow::activate(const scenarios::ScenarioContext& ct
 }
 void StructuralTrainingMainWindow::suspend()
 {
+    if(work && work->consoleRunning())
+        throw std::runtime_error(trText("Сначала останови «Контроль в консоли» перед переходом в проектирование.",
+                                        "Stop Run console before switching to Design.").toUtf8().constData());
     if(work && work->ready())suspended=work->suspendForDesign();
     settings.setValue("StructuralTraining/Geometry",saveGeometry());hide();
 }

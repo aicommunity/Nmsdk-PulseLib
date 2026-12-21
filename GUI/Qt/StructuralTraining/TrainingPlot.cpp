@@ -146,7 +146,7 @@ bool TrainingPlot::event(QEvent* e)
 {
     if(e->type()==QEvent::PaletteChange || e->type()==QEvent::FontChange ||
        e->type()==QEvent::StyleChange || e->type()==QEvent::Resize)plotImage=QPixmap();
-    if(e->type()==QEvent::Leave){cursor=QPoint(-1,-1);update();}
+    if(e->type()==QEvent::Leave || e->type()==QEvent::FocusOut){cursor=QPoint(-1,-1);xDragging=false;update();}
     if(e->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(e)->key()==Qt::Key_F2 && !lines.empty()){
         showLegend();return true;
     }

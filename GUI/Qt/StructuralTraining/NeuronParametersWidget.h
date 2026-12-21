@@ -24,7 +24,7 @@ public:
     QComboBox* compatibility;
 private:
     ModelKind kind=ModelKind::Learner;
-    bool readOnly=false;
+    bool readOnly=false,modelTraining=true;
     QCheckBox *lateral,*equal;
     QComboBox *normalization;
     QMap<QString,QLineEdit*> fields;

@@ -137,19 +137,21 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
                 w.transform();
             });
         };
+        const bool editable=!w.process && !w.model.file.isEmpty();
         if(!key.contains('.')){
-            menu.addAction(trLab("Копировать блок","Duplicate block"),this,[runOp]{runOp(0);});
+            menu.addAction(trLab("Копировать блок","Duplicate block"),this,[runOp]{runOp(0);})->setEnabled(editable);
         }
         const auto top=key.section('.',0,0);
         const auto topType=node(w.model.model,top).attribute("Class");
         const bool composite=(topType=="NSPNeuronBio"||topType=="NSPNeuronBio2"||topType=="NPulseNeuron");
         if(composite){
-            menu.addAction(trLab("Удлинить / добавить ветвь","Extend / add branch"),this,[runOp]{runOp(1);});
-            menu.addAction(trLab("Добавить возбуждающий синапс","Add excitatory synapse"),this,[runOp]{runOp(3);});
-            menu.addAction(trLab("Добавить тормозной синапс","Add inhibitory synapse"),this,[runOp]{runOp(4);});
+            menu.addAction(trLab("Удлинить / добавить ветвь","Extend / add branch"),this,[runOp]{runOp(1);})->setEnabled(editable);
+            menu.addAction(trLab("Добавить возбуждающий синапс","Add excitatory synapse"),this,[runOp]{runOp(3);})->setEnabled(editable);
+            menu.addAction(trLab("Добавить тормозной синапс","Add inhibitory synapse"),this,[runOp]{runOp(4);})->setEnabled(editable);
         }
         if(w.editor.dest->count()>1){
             auto* linkMenu=menu.addMenu(trLab("Соединить с…","Connect to…"));
+            linkMenu->setEnabled(editable);
             const QList<QPair<int,QString>> kinds{
                 {6,trLab("Химическая связь →","Chemical →")},
                 {8,trLab("Тормозная связь →","Inhibitory →")},
@@ -176,7 +178,8 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
         if(!node(w.model.model,key).isNull()){
             auto* lock=menu.addAction(trLab("Закрепить блок","Pin block"),this,[this,key]{select(key);togglePin();});
             lock->setCheckable(true);lock->setChecked(pinned.contains(key));
-            menu.addAction(trLab("Удалить элемент","Remove item"),this,[runOp]{runOp(5);});
+            lock->setEnabled(editable);
+            menu.addAction(trLab("Удалить элемент","Remove item"),this,[runOp]{runOp(5);})->setEnabled(editable);
         }
         menu.exec(globalPos);
     };
@@ -383,6 +386,7 @@ void NeuronLabDiagram::writePositions(const UDiagramPositions& values){
     updateActions();
 }
 void NeuronLabDiagram::edit(const UDiagramPositions& values){
+    if(w.process || w.model.file.isEmpty()){canvas->preview(baseline);return;}
     if(values==baseline)return;
     undo.push_back({level,baseline,values});
     if(undo.size()>60)undo.removeFirst();
@@ -404,7 +408,7 @@ void NeuronLabDiagram::togglePin(){
     w.changed=true;refresh();
 }
 void NeuronLabDiagram::arrange(bool collisionsOnly){
-    if(canvas->nodes.isEmpty())return;
+    if(w.process || w.model.file.isEmpty() || canvas->nodes.isEmpty())return;
     auto values=canvas->arrange(collisionsOnly);
     if(values==baseline){w.setStatus(trLab("Изменения не нужны","No changes needed"));return;}
     auto center=canvas->mapToScene(canvas->viewport()->rect().center());auto z=canvas->transform().m11();

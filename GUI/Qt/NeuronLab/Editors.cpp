@@ -380,9 +380,10 @@ public:
     explicit Timeline(NeuronLabWorkspace& parent):w(parent){setMinimumHeight(72);}
     void paintEvent(QPaintEvent*) override{
         QPainter p(this);p.fillRect(rect(),palette().base());p.setPen(QPen(QColor("#128985"),2));
+        if(width()<=0 || w.duration->value()<=0)return;
         auto table=w.stim.pulses;
         for(int i=0;i<table->rowCount();++i){
-            if(!table->item(i,1))continue;
+            if(!table->item(i,0)||!table->item(i,1))continue;
             double scale=width()/w.duration->value();
             auto x=table->item(i,0)->text().toDouble()*scale;
             p.drawRect(QRectF(x,8,qMax(1.,table->item(i,1)->text().toDouble()*scale),24));
@@ -393,13 +394,15 @@ public:
         }
     }
     void mousePressEvent(QMouseEvent* e)override{
-        drag=-1;auto table=w.stim.pulses;
-        for(int i=0;i<table->rowCount();++i)if(std::abs(e->pos().x()-table->item(i,0)->text().toDouble()*width()/w.duration->value())<8){drag=i;break;}
+        drag=-1;if(width()<=0 || w.duration->value()<=0)return;
+        auto table=w.stim.pulses;
+        for(int i=0;i<table->rowCount();++i)if(table->item(i,0)&&std::abs(e->pos().x()-table->item(i,0)->text().toDouble()*width()/w.duration->value())<8){drag=i;break;}
         if(drag<0){drag=table->rowCount();row(table,{num(w.duration->value()*e->pos().x()/width()),num(w.stim.width->value()),num(w.stim.amplitude->value())});}
         update();
     }
     void mouseMoveEvent(QMouseEvent* e)override{
-        if(drag>=0&&drag<w.stim.pulses->rowCount())w.stim.pulses->item(drag,0)->setText(num(w.duration->value()*qBound(0,e->pos().x(),width())/width()));
+        if(drag>=0&&drag<w.stim.pulses->rowCount()&&w.stim.pulses->item(drag,0)&&width()>0&&w.duration->value()>0)
+            w.stim.pulses->item(drag,0)->setText(num(w.duration->value()*qBound(0,e->pos().x(),width())/width()));
     }
     void mouseReleaseEvent(QMouseEvent*)override{drag=-1;}
 };

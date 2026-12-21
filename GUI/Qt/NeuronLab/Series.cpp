@@ -171,8 +171,9 @@ void NeuronLabWorkspace::setupSeries(){
     auto h=line(l);
     button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries");
     button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries");
-    button(h,trLab("Повтор точки","Repeat point"),[this]{openPoint(series.rows->currentRow());launch();});
+    button(h,trLab("Повтор точки","Repeat point"),[this]{openPoint(series.rows->currentRow());launch();},"repeatPoint");
     s.rows=grid({"X","Y","№",trLab("Итог","Value")});s.rows->setMinimumHeight(110);s.rows->horizontalHeader()->setDefaultSectionSize(64);l->addWidget(s.rows,2);
+    connect(s.rows,&QTableWidget::currentCellChanged,this,[this](int,int,int,int){buttons();});
     s.family=new QCheckBox(trLab("Семейство откликов · до 12 точек","Trace family · up to 12 points"));
     l->addWidget(s.family);
     connect(s.family,&QCheckBox::toggled,this,[this](bool show){

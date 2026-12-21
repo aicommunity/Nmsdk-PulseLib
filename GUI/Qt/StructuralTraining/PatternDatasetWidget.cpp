@@ -283,6 +283,7 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             addAction(a);
         }
         connect(a,&QAction::triggered,this,[this,fn]{ act(fn); });
+        return a;
     };
     auto append=[this](SpikePattern row) {
         mutate([&](auto& data){ data.rows.push_back(row); });
@@ -372,39 +373,57 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"));
     action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");});
     action(trText("Импорт признаков…","Import features…"),[open]{open(true);});
-    action(trText("Кодирование признаков…","Feature encoding…"),[this]{editFeatures(dataset);});
-    action(trText("Разбить по классам…","Stratified split…"),[this]{editSplit();});
-    action(trText("Сохранить набор…","Save dataset…"),[this] {
+    auto* actEncode=action(trText("Кодирование признаков…","Feature encoding…"),[this]{
+        require(!dataset.rows.empty() && !dataset.rows.front().features.empty(),
+            trText("В текущем наборе нет исходных признаков. Используй «Импорт признаков…».","No source features in this dataset. Use Import features…"));
+        editFeatures(dataset);
+    });
+    auto* actSplit=action(trText("Разбить по классам…","Stratified split…"),[this]{
+        require(!dataset.rows.empty(),trText("Таблица паттернов пуста","Pattern table is empty"));
+        editSplit();
+    });
+    auto* actSave=action(trText("Сохранить набор…","Save dataset…"),[this] {
+        require(!dataset.rows.empty(),trText("Таблица паттернов пуста","Pattern table is empty"));
         auto path=QFileDialog::getSaveFileName(this,trText("Набор","Dataset"),"patterns.json","JSON (*.json);;CSV (*.csv);;TSV (*.tsv)");
         if(!path.isEmpty()) writeFile(path,path.endsWith(".json",Qt::CaseInsensitive)?
             QJsonDocument(encodeDataset(dataset)).toJson():tabular(dataset,1.,path.endsWith(".csv")?',':'\t'));
     });
     menu->addSeparator();
-    action(trText("Копировать","Copy"),[this]{copy();},QKeySequence::Copy);
+    auto* actCopy=action(trText("Копировать","Copy"),[this]{copy();},QKeySequence::Copy);
     action(trText("Вставить строки","Paste rows"),[this]{clipboardPaste();},QKeySequence::Paste);
-    action(trText("Отменить правку","Undo edit"),[this] {
+    auto* actUndo=action(trText("Отменить правку","Undo edit"),[this] {
         if(undo.empty()) return;
         dataset=std::move(undo.back()); undo.pop_back(); display(table->currentRow()); emit changed();
     },QKeySequence::Undo);
-    action(trText("Дублировать","Duplicate"),[this,append] {
-        auto row=dataset.rows.at(table->currentRow()); row.id=uniqueId(qs(row.id)+"-"); append(row);
+    auto* actDup=action(trText("Дублировать","Duplicate"),[this,append] {
+        const int r=table->currentRow();
+        require(r>=0 && r<int(dataset.rows.size()),trText("Выбери строку паттерна","Select a pattern row"));
+        auto row=dataset.rows.at(r); row.id=uniqueId(qs(row.id)+"-"); append(row);
     });
-    action(trText("Средний паттерн","Mean pattern"),[this,append] {append(dataset.average(selection(),uniqueId("mean-")));});
-    action(trText("Разброс задержек…","Jitter…"),[this,append] {
+    auto* actMean=action(trText("Средний паттерн","Mean pattern"),[this,append] {
+        auto sel=selection();
+        require(!sel.empty(),trText("Выбери хотя бы одну строку","Select at least one row"));
+        append(dataset.average(sel,uniqueId("mean-")));
+    });
+    auto* actJitter=action(trText("Разброс задержек…","Jitter…"),[this,append] {
+        const int r=table->currentRow();
+        require(r>=0 && r<int(dataset.rows.size()),trText("Выбери строку паттерна","Select a pattern row"));
         bool ok;
         auto radius=QInputDialog::getDouble(this,"Jitter",trText("Радиус, мс","Radius, ms"),1,0,1e5,5,&ok);
         if(!ok) return;
         auto seed=QInputDialog::getInt(this,"Jitter","Seed",42,0,2147483647,1,&ok);
-        if(ok) append(dataset.jitter(table->currentRow(),radius*.001,seed,uniqueId("j"+QString::number(seed)+"-")));
+        if(ok) append(dataset.jitter(r,radius*.001,seed,uniqueId("j"+QString::number(seed)+"-")));
     });
+    QList<QAction*> rowActions{actCopy,actDup,actMean,actJitter};
     for(int delta : {-1,1})
-        action(delta<0?trText("Выше","Up"):trText("Ниже","Down"),[this,delta] {
+        rowActions.append(action(delta<0?trText("Выше","Up"):trText("Ниже","Down"),[this,delta] {
             auto i=table->currentRow();
             if(i<0 || i+delta<0 || i+delta>=int(dataset.rows.size())) return;
             mutate([&](auto& d){std::swap(d.rows[i],d.rows[i+delta]);});
             selectRows({i+delta});
-        });
-    action(trText("Число входов…","Number of inputs…"),[this] {
+        }));
+    auto* actInputs=action(trText("Число входов…","Number of inputs…"),[this] {
+        require(!dataset.rows.empty(),trText("Таблица паттернов пуста","Pattern table is empty"));
         bool ok;
         const int n=QInputDialog::getInt(this,trText("Все строки","All rows"),trText("Включая калибровочный","Including calibration"),
             dataset.rows.empty()?5:int(dataset.rows.front().seconds.size()),2,1024,1,&ok);
@@ -414,16 +433,30 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             }
         });
     });
-    action(trText("Удалить выбранные","Delete selected"),[this]{
-        auto rows=selection(); mutate([&](auto& d){ for(auto i=rows.rbegin();i!=rows.rend();++i) d.rows.erase(d.rows.begin()+*i);});
+    auto* actDel=action(trText("Удалить выбранные","Delete selected"),[this]{
+        auto rows=selection();
+        if(rows.empty())return;
+        mutate([&](auto& d){ for(auto i=rows.rbegin();i!=rows.rend();++i) d.rows.erase(d.rows.begin()+*i);});
     },QKeySequence::Delete);
+    rowActions.append(actDel);
     menu->addSeparator();
     for(int i=0;i<5;++i)
-        action(trText("Назначить • ","Assign • ")+(i<2?roles()[i]:splits()[i-2]),[this,i] {
+        rowActions.append(action(trText("Назначить • ","Assign • ")+(i<2?roles()[i]:splits()[i-2]),[this,i] {
             auto rows=selection();
+            if(rows.empty())return;
             mutate([&](auto& d){ for(int r:rows) if(i<2) d.rows[r].role=Role(i); else d.rows[r].split=Split(i-2); });
             selectRows(rows);
-        });
+        }));
+    connect(menu,&QMenu::aboutToShow,this,[this,actEncode,actSplit,actSave,actUndo,actInputs,rowActions]{
+        const bool hasRows=!dataset.rows.empty();
+        const bool hasSel=!selection().empty() && hasRows;
+        actEncode->setEnabled(hasRows && !dataset.rows.front().features.empty());
+        actSplit->setEnabled(hasRows);
+        actSave->setEnabled(hasRows);
+        actInputs->setEnabled(hasRows);
+        actUndo->setEnabled(!undo.empty());
+        for(auto* a:rowActions)a->setEnabled(hasSel);
+    });
 }
 
 bool PatternDatasetWidget::eventFilter(QObject* obj,QEvent* ev)
@@ -468,10 +501,11 @@ void PatternDatasetWidget::setReadOnly(bool ro)
         (QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed));
     const auto roTip=trText("Редактирование заблокировано (идёт расчёт или активен исторический протокол). Останови расчёт или нажми «Исследовать свободно».",
                             "Editing is locked during calculation or historical protocol. Stop the run or click Explore freely.");
+    const bool hasSelection=!selection().empty();
     for(auto id:{"addPattern","editPattern","datasetMenu"})
         if(auto* b=findChild<QPushButton*>(id)){
             if(b->property("baseTip").isNull())b->setProperty("baseTip",b->toolTip());
-            b->setEnabled(!ro);
+            b->setEnabled(!ro && (QString(id)!="editPattern" || hasSelection));
             b->setToolTip(ro?roTip:b->property("baseTip").toString());
         }
     if(applyDelay){
@@ -632,6 +666,7 @@ void PatternDatasetWidget::preview()
         if(n)spikeInput->setCurrentIndex(std::clamp(input,0,n-1));
     }
     syncSpike();
+    if(auto* edit=findChild<QPushButton*>("editPattern"))edit->setEnabled(!readOnly && !rows.empty());
     status->setStyleSheet({});
     int counts[3]={};
     for(auto& row:dataset.rows) ++counts[int(row.split)];
@@ -649,8 +684,10 @@ void PatternDatasetWidget::copy()
 }
 void PatternDatasetWidget::clipboardPaste()
 {
-    const auto text=QApplication::clipboard()->text();
+    const auto text=QApplication::clipboard()->text().trimmed();
+    require(!text.isEmpty(),trText("Буфер обмена пуст","Clipboard is empty"));
     auto added=decodeDataset(text.toUtf8(),scale());
+    require(!added.rows.empty(),trText("В буфере обмена не найдено строк паттернов","No pattern rows found in clipboard"));
     mutate([&](auto& all){
         int next=1;
         for(auto& row:added.rows)

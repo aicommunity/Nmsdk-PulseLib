@@ -33,6 +33,7 @@ public:
     void AClearInterface() override;
     bool ready() const {return loaded;}
     bool busy() const {return !queue.empty() || nativeRunning || consoleProcess;}
+    bool consoleRunning() const {return consoleProcess!=nullptr;}
     void stopExperiment() {cancel();}
     void savePendingRuns();
     UComponentGuiContext subject() const {return context;}

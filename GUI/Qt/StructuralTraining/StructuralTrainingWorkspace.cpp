@@ -370,6 +370,13 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     connect(reset,&QAction::triggered,this,[this]{guard([this]{
         ensureIdleChannel();
         if(protocol->currentData()=="native" && study["action"]=="epochs"){
+            if(!nativeInitial.isEmpty()){
+                snapshot();
+                session->restore(nativeInitial.toStdString(),view.config.step);
+                reload();
+                setStatus("ready",trText("Исходная модель исторического протокола восстановлена.","Initial historical model restored."));
+                return;
+            }
             emit relatedExperiment(study["name"].toString());
             return;
         }
@@ -478,6 +485,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     monitor->responsePicked=[this](int i) {
         if(currentRun<0 || i<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
         const auto& row=runs.at(currentRun).result.responses[i];
+        if(row.trace.empty()){
+            setStatus("ready",trText("Для этой записи не сохранены трассы (открой архив с включёнными полными трассами).",
+                                     "No waveforms were saved for this response (save with full traces enabled)."));
+            return;
+        }
         monitor->setPresentation(true);monitor->setAcquisition(0);
         monitor->showTrace(row.trace,row.threshold,&row,&runs.at(currentRun).result.config);
         monitor->networkMap->showResponse(row);
@@ -955,8 +967,14 @@ void StructuralTrainingWorkspace::controls()
     protocol->setEnabled(idle);
     for(auto id:{"trainPrototype","restoreRun","testSplit","calibrate"})
         if(auto* w=findChild<QPushButton*>(id)) w->setEnabled(idle && loaded);
-    for(auto id:{"testSplit","calibrate","trainPrototype"})
+    for(auto id:{"testSplit","calibrate"})
         findChild<QPushButton*>(id)->setEnabled(idle && loaded && !view.training);
+    if(auto* tp=findChild<QPushButton*>("trainPrototype")){
+        const bool ok=idle && loaded && !view.training && view.kind==ModelKind::Multiclass;
+        tp->setEnabled(ok);
+        tp->setToolTip(ok?trText("Пересобрать выбранный прототип или класс, сохранив остальные","Retrain the selected prototype or class while keeping others")
+                         :trText("Доступно для обученного NClassifier","Available for a trained NClassifier"));
+    }
     sweepAxis->setEnabled(idle && view.kind==ModelKind::Multiclass);
     more->setEnabled(loaded && idle);
     for(auto* action:more->menu()->actions())action->setEnabled(idle && loaded);
@@ -1558,8 +1576,12 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
     refreshRuns();displayRun(currentRun);
     monitor->tabs->setCurrentIndex(5);
     archiveSubTabs->setCurrentIndex(0);
-    setStatus("ready",trText("Открыт архив. Для восстановления выбери загрузку структуры.",
-        "Archive open. Use Load selected structure to restore it."));
+    if(run.subject!=context.componentClassName)
+        setStatus("ready",trText("Открыт архив другого типа (%1). Просмотр доступен; загрузка структуры требует совместимой модели.",
+            "Opened an archive of another component (%1). Inspection works; loading the structure requires a matching model.").arg(run.subject));
+    else
+        setStatus("ready",trText("Открыт архив. Для восстановления выбери загрузку структуры.",
+            "Archive open. Use Load selected structure to restore it."));
 }
 
 QByteArray StructuralTrainingWorkspace::suspendForDesign()
@@ -1601,8 +1623,13 @@ bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
     if(!dataset.rows.empty() && !view.dataset.rows.empty() &&
             dataset.rows.front().seconds.size()==view.dataset.rows.front().seconds.size())
         patterns->replace(dataset,false);
-    setStatus("changed",trText("Модель изменилась. Параметры перечитаны. Начни новый эксперимент.",
-        "Model changed. Parameters refreshed. Start a new run."));
+    if(protocol->currentData()=="native"){
+        protocol->setCurrentIndex(0);
+        setStatus("changed",trText("Модель изменена в проектировании · переключено в свободный режим (для эталона нажми «Сначала»).",
+            "Model changed in Design · switched to interactive mode (use Reopen for the original historical study)."));
+    }else
+        setStatus("changed",trText("Модель изменилась. Параметры перечитаны. Начни новый эксперимент.",
+            "Model changed. Parameters refreshed. Start a new run."));
     return true;
 }
 
