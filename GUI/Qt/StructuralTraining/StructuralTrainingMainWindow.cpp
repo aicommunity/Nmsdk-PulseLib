@@ -251,14 +251,27 @@ void StructuralTrainingMainWindow::wizard(QString key)
     QDialog dialog(this);dialog.setObjectName("newExperiment");dialog.setProperty("helpTopic","training.html#create");dialog.setWindowTitle(trText("Новый эксперимент","New experiment"));
     QFormLayout form(&dialog);
     form.setRowWrapPolicy(QFormLayout::WrapLongRows);
+    const bool isNet=key.startsWith("MC")||key.startsWith("Spike");
     TrainingChoice backend;backend.addItems({"NNeuronLearner","NNeuronTrainer"});
     QSpinBox inputs;inputs.setRange(2,64);inputs.setValue(5);
-    TrainingChoice dataSource;dataSource.addItems({trText("Iris • 5 входов","Iris • 5 inputs"),trText("Новые паттерны","New patterns"),trText("Файл CSV, TSV или JSON","CSV, TSV or JSON")});
-    inputs.setEnabled(false);
-    connect(&dataSource,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,[&](int i){inputs.setEnabled(i==1);});
+    QSpinBox classes;classes.setRange(1,12);classes.setValue(isNet?3:1);
+    QSpinBox perClass;perClass.setRange(1,50);perClass.setValue(isNet?2:1);
+    TrainingChoice dataSource;dataSource.addItems({
+        trText("Iris • 5 входов","Iris • 5 inputs"),
+        trText("Новые паттерны","New patterns"),
+        trText("Импорт признаков (CSV/TSV)…","Import features (CSV/TSV)…"),
+        trText("Файл задержек (CSV, TSV или JSON)…","Delays file (CSV, TSV or JSON)…")});
+    auto syncDataFields=[&](int i){
+        const bool fresh=(i==1);
+        inputs.setEnabled(fresh);classes.setEnabled(fresh);perClass.setEnabled(fresh);
+    };
+    syncDataFields(0);
+    connect(&dataSource,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,syncDataFields);
     form.addRow(trText("Тип нейрона","Neuron type"),&backend);
     form.addRow(trText("Данные","Dataset"),&dataSource);
     form.addRow(trText("Входы с калибровочным","Inputs incl. calibration"),&inputs);
+    form.addRow(trText("Классы","Classes"),&classes);
+    form.addRow(trText("Примеров на класс","Samples per class"),&perClass);
     QDoubleSpinBox threshold;threshold.setDecimals(6);threshold.setRange(.000001,100.);threshold.setValue(.0115);
     form.addRow(trText("Рабочий порог","Recognition threshold"),&threshold);
     QDoubleSpinBox rate;rate.setDecimals(3);rate.setRange(.001,1000);rate.setValue(1.5);
@@ -272,14 +285,28 @@ void StructuralTrainingMainWindow::wizard(QString key)
     if(!dialog.exec())return;
     if(backend.currentIndex())key.replace("Learner","Trainer");
     auto dataset=decodeDataset(readFile(trainingConfigPath(&app)+"/StructuralTraining/"+key+"/patterns.json"));
+    QString featureFile;
     if(dataSource.currentIndex()==1){
-        dataset.rows.resize(key.startsWith("MC")||key.startsWith("Spike")?3:1);
-        int i=0;
-        for(auto& row:dataset.rows){
-            row.label=row.id=std::to_string(++i);row.seconds.assign(inputs.value(),.01*i);
-            row.seconds.back()=.2;
+        dataset.rows.clear();
+        const int nClasses=classes.value(),nPer=perClass.value(),nIn=inputs.value();
+        for(int c=0;c<nClasses;++c){
+            for(int s=0;s<nPer;++s){
+                SpikePattern row;
+                row.label=std::to_string(c+1);
+                row.id=(nPer==1)?std::to_string(c+1):(QString("C%1-%2").arg(c+1).arg(s+1).toStdString());
+                row.role=Role::Target;
+                row.split=Split::Train;
+                row.seconds.assign(nIn,.01*(c+1));
+                for(int k=0;k<nIn-1;++k)
+                    row.seconds[k]=0.005+0.012*((c+k)%std::max(1,nClasses+1))+0.002*s;
+                row.seconds.back()=.2;
+                dataset.rows.push_back(std::move(row));
+            }
         }
     }else if(dataSource.currentIndex()==2){
+        featureFile=QFileDialog::getOpenFileName(this,trText("Таблица признаков","Feature table"),{},"CSV/TSV (*.csv *.tsv *.txt)");
+        if(featureFile.isEmpty())return;
+    }else if(dataSource.currentIndex()==3){
         auto src=QFileDialog::getOpenFileName(this,trText("Набор данных","Dataset"),{},"Data (*.json *.csv *.tsv)");
         if(src.isEmpty())return;
         dataset=decodeDataset(readFile(src),.001);
@@ -292,6 +319,8 @@ void StructuralTrainingMainWindow::wizard(QString key)
         work->findChild<QLineEdit*>("FixedLTZThreshold")->setText(QString::number(threshold.value(),'g',16));
         work->findChild<QLineEdit*>("SpikesFrequency")->setText(QString::number(rate.value(),'g',16));
         dirty=true;
+        if(!featureFile.isEmpty())
+            if(auto* ds=work->findChild<PatternDatasetWidget*>())ds->openFile(featureFile,true);
     }
 }
 void StructuralTrainingMainWindow::clear()

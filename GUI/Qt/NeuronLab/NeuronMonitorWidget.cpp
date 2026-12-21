@@ -183,16 +183,25 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
     QVector<int> lanes{primary};
     int input=t.col(w.cmp.input->currentText()),capacity=laneCapacity();
     auto add=[&](int c){if(c>=2&&!lanes.contains(c)&&lanes.size()<capacity)lanes.append(c);};
-    if(w.cmp.group->currentIndex()==0){
-        if(t.names[primary].endsWith("Output[0]")){
-            for(int i=2;i<t.names.size();++i)if(t.names[i].endsWith("Output[0]")){add(i);if(lanes.size()>1)break;}
-        }else if(t.spikes(primary)){
-            for(int i=2;i<t.names.size();++i)if(t.spikes(i)&&t.names[i].section('.',0,0)!=t.names[primary].section('.',0,0)){add(i);break;}
+    if(!pinnedLanes.isEmpty()){
+        lanes.clear();
+        for(const auto& key:pinnedLanes){
+            const int c=t.col(key);
+            if(c>=2 && !lanes.contains(c) && lanes.size()<6)lanes.append(c);
         }
-        add(input);add(t.col(t.names[primary].section('.',0,-2)+".Signal"));}
-    for(int i=0;i<w.cmp.signal->count();++i){
-        auto key=w.cmp.signal->itemText(i);
-        if(w.cmp.group->currentIndex()||key.endsWith("Output[0]")||key.endsWith("SumPotential"))add(t.col(key));
+        if(lanes.isEmpty())lanes.append(primary);
+    }else{
+        if(w.cmp.group->currentIndex()==0){
+            if(t.names[primary].endsWith("Output[0]")){
+                for(int i=2;i<t.names.size();++i)if(t.names[i].endsWith("Output[0]")){add(i);if(lanes.size()>1)break;}
+            }else if(t.spikes(primary)){
+                for(int i=2;i<t.names.size();++i)if(t.spikes(i)&&t.names[i].section('.',0,0)!=t.names[primary].section('.',0,0)){add(i);break;}
+            }
+            add(input);add(t.col(t.names[primary].section('.',0,-2)+".Signal"));}
+        for(int i=0;i<w.cmp.signal->count();++i){
+            auto key=w.cmp.signal->itemText(i);
+            if(w.cmp.group->currentIndex()||key.endsWith("Output[0]")||key.endsWith("SumPotential"))add(t.col(key));
+        }
     }
     const auto ink=palette().text().color();auto grid=ink;grid.setAlpha(45);
     double scale=dx/(to-from);
@@ -252,6 +261,10 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
         auto data=envelope(t,c,diff);QVector<Bucket> other;
         if(overlay&&!diff)other=envelope(ref,r,false);
         if(!std::isfinite(lo))continue;
+        if(stableY && !t.input(c) && !t.spikes(c)){
+            const auto sr=yRanges[t.names[c]].update({{RDK::Plot::Extent::Primary,lo,hi}},!w.process);
+            lo=sr.lo;hi=sr.hi;
+        }
         if(hi==lo){hi+=.5;lo-=.5;}
         auto y=[&](double v){return bottom-(bottom-top)*(v-lo)/(hi-lo);};
         auto trace=[&](QVector<Bucket>& bins,QColor color,bool secondary){

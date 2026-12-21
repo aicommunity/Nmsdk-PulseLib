@@ -16,7 +16,7 @@ public:
         QString description;
         RDK::Plot::Extent::Role role=RDK::Plot::Extent::Primary;
     };
-    void resetRanges(){ranges.clear();}
+    void resetRanges(){ranges.clear();xZoomed=false;xDragging=false;plotImage=QPixmap();}
     void scaleMode(int mode);
     void showLegend();
     QString emptyText;
@@ -42,6 +42,7 @@ protected:
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
     QSize minimumSizeHint() const override { return {155,objectName().startsWith("convergence")?68:116}; }
 private:
     struct State {
@@ -70,11 +71,17 @@ private:
     QRectF bounds;
     QString xLabel, yLabel;
     double xMax = 1, xMin = 0, step = 0;
+    bool xZoomed = false, xDragging = false;
+    double viewXMin = 0, viewXMax = 1;
+    int zoomStartX = -1, zoomEndX = -1;
     int drag = -1, activeRow=0, activeInput=0;
     QPoint pressed;
     bool pending=false;
     double dragTime = 0;
     QPoint cursor{-1,-1};
+    double activeXMin() const { return xZoomed ? std::max(xMin,viewXMin) : xMin; }
+    double activeXMax() const { return xZoomed ? std::min(xMax,viewXMax) : xMax; }
     double xValue(int x) const;
+    QStringList sampleAt(double x, int limit = 4) const;
 };
 }

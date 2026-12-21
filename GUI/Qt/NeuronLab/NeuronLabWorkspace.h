@@ -1,6 +1,7 @@
 #pragma once
 #include "LabTrace.h"
 #include "../../../../../Rdk/GUI/Qt/ExperimentCatalog/ExperimentCatalog.h"
+#include "../../../../../Rdk/GUI/Qt/Plot/StableRange.h"
 #include "NeuronLabDiagram.h"
 namespace NMSDK::lab {
 void expandArticleProperties(Project&);
@@ -11,6 +12,10 @@ public:
     NeuronLabWorkspace& w;
     bool scheme;
     QVector<QPair<QRect,QString>> targets;
+    QStringList pinnedLanes;
+    bool stableY=false;
+    QMap<QString,RDK::Plot::StableRange> yRanges;
+    void resetRanges(){yRanges.clear();}
     int anchor=-1,offset=0;
     void wheelEvent(QWheelEvent*) override;
     NeuronMonitorWidget(NeuronLabWorkspace&,bool);

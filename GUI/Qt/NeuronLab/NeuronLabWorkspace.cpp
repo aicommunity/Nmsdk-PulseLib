@@ -105,6 +105,41 @@ void NeuronLabWorkspace::setupWork(){
     cmp.signal=combo();cmp.signal->setObjectName("trace");choose->addWidget(cmp.group,1);choose->addWidget(cmp.signal,3);
     cmp.overlay=new QCheckBox(trLab("Опора","Reference"));cmp.overlay->setChecked(true);choose->addWidget(cmp.overlay);
     cmp.difference=new QCheckBox("Δ");choose->addWidget(cmp.difference);
+    auto* lanesBtn=new LabMenuButton(trLab("Дорожки","Lanes"));
+    lanesBtn->setObjectName("plotLanes");
+    lanesBtn->setToolTip(trLab("Закрепить до 6 дорожек на графике или включить устойчивую ось Y","Pin up to 6 plot lanes or enable stable Y scaling"));
+    auto* lanesMenu=new QMenu(lanesBtn);lanesBtn->setMenu(lanesMenu);
+    connect(lanesMenu,&QMenu::aboutToShow,this,[this,lanesMenu]{
+        lanesMenu->clear();
+        const auto cur=cmp.signal->currentText();
+        if(!cur.isEmpty()){
+            const bool pinned=plot->pinnedLanes.contains(cur);
+            auto* toggle=lanesMenu->addAction(pinned?trLab("Открепить «%1»","Unpin '%1'").arg(cur):
+                                                     trLab("Закрепить «%1» (+ дорожка)","Pin '%1' (+ lane)").arg(cur),this,[this,cur,pinned]{
+                if(pinned)plot->pinnedLanes.removeAll(cur);
+                else if(plot->pinnedLanes.size()<6)plot->pinnedLanes.append(cur);
+                plot->update();
+            });
+            toggle->setEnabled(pinned || plot->pinnedLanes.size()<6);
+        }
+        if(!plot->pinnedLanes.isEmpty()){
+            lanesMenu->addSeparator();
+            for(const auto& ch:plot->pinnedLanes){
+                auto* a=lanesMenu->addAction("✓ "+ch,this,[this,ch]{plot->pinnedLanes.removeAll(ch);plot->update();});
+                a->setToolTip(trLab("Нажмите, чтобы открепить дорожку","Click to unpin lane"));
+            }
+            lanesMenu->addAction(trLab("Автоподбор дорожек","Automatic lanes"),this,[this]{
+                plot->pinnedLanes.clear();plot->update();
+            });
+        }
+        lanesMenu->addSeparator();
+        auto* stable=lanesMenu->addAction(trLab("Устойчивая ось Y","Stable Y axis"));
+        stable->setCheckable(true);stable->setChecked(plot->stableY);
+        connect(stable,&QAction::toggled,this,[this](bool on){
+            plot->stableY=on;plot->resetRanges();plot->update();
+        });
+    });
+    choose->addWidget(lanesBtn);
     auto choices=line(controls);cmp.input=combo();cmp.other=combo();
     choices->addWidget(new QLabel(trLab("Стимул","Input")));choices->addWidget(cmp.input,2);
     choices->addWidget(new QLabel(trLab("Опора","Reference")));choices->addWidget(cmp.other,3);
@@ -292,6 +327,7 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int
     if(!findCard(key).isEmpty()){
         refPath=assets()+"/References/"+key;reference.open(refPath,true);
     }
+    if(plot){plot->pinnedLanes.clear();plot->resetRanges();}
     cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
     stack->setCurrentWidget(work);
     window()->setWindowTitle(labScenario().title+" · NeuroModeler"+(key.isEmpty()?QString{}:" — "+key));
@@ -363,6 +399,7 @@ void NeuronLabWorkspace::buttons(){
 }
 void NeuronLabWorkspace::clearRun(){
     replay.stop();diagram->setAssembled({});record={};directory.clear();time->clear();cpu=0;packet=256;stage.clear();
+    if(plot)plot->resetRanges();
 }
 void NeuronLabWorkspace::launch(QString mode,QString folder){
     require(!model.file.isEmpty()&&(!process||paused),trLab("Нет доступной модели","No ready project"));

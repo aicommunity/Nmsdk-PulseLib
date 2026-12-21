@@ -265,11 +265,21 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
 
     auto* results=new QWidget;
     auto* rl=new QVBoxLayout(results);
+    auto* runsSplit=new QSplitter(Qt::Vertical);
     saved=grid("experiments",{trText("Паттерн","Pattern"),trText("Модель","Model"),
         trText("Старт","Initial"),trText("Время, с","Time, s"),"N",trText("Эфф.","Eff."),"D","S"});
     saved->setSelectionBehavior(QAbstractItemView::SelectRows);
     saved->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    rl->addWidget(saved,1);
+    runsSplit->addWidget(saved);
+    runsComparison=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
+    runsComparison->setObjectName("runsComparison");
+    runsComparison->setProperty("helpTopic","training-results.html#archive");
+    runsComparison->table->setObjectName("runsComparisonRows");
+    if(auto* b=runsComparison->findChild<QPushButton*>("enlargeComparison"))b->setObjectName("enlargeRunsComparison");
+    runsComparison->hide();
+    runsSplit->addWidget(runsComparison);
+    runsSplit->setSizes({180,240});
+    rl->addWidget(runsSplit,1);
     comparison=new QLabel;
     comparison->setWordWrap(true);
     rl->addWidget(comparison);
@@ -389,16 +399,64 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         if(!patterns->data().rows.empty()) params->resizeInputs(int(patterns->data().rows.front().seconds.size()));
         candidate.reset();controls();
     });
+    connect(patterns,&PatternDatasetWidget::picked,this,[this]{if(!busy())controls();});
     connect(saved,&QTableWidget::cellDoubleClicked,this,[this](int i,int){displayRun(i);monitor->tabs->setCurrentIndex(0);});
     connect(saved,&QTableWidget::itemSelectionChanged,this,[this]{
         auto selected=saved->selectionModel()->selectedRows();
         if(selected.size()==1) displayRun(selected.first().row());
-        if(selected.size()!=2){comparison->setText(trText("Выбери два эксперимента для сравнения","Select two experiments to compare"));return;}
-        const auto& a=runs.at(std::min(selected[0].row(),selected[1].row())).result;
-        const auto& b=runs.at(std::max(selected[0].row(),selected[1].row())).result;
-        comparison->setText(trText("Δ времени %1 с   •   Δ итераций %2   •   Δ эффективных %3",
-            "Δ time %1 s   •   Δ iterations %2   •   Δ effective %3")
-            .arg(num(b.seconds-a.seconds)).arg(int(b.history.size())-int(a.history.size())).arg(b.effective-a.effective));
+        if(selected.size()<2){
+            comparison->setText(trText("Выбери 2 или более запуска (Ctrl/Shift) для подробного сравнения и графиков сходимости",
+                                       "Select 2 or more runs (Ctrl/Shift) for side-by-side metrics and convergence plots"));
+            if(runsComparison)runsComparison->hide();
+            return;
+        }
+        std::vector<int> idx;
+        for(const auto& item:selected)idx.push_back(item.row());
+        std::sort(idx.begin(),idx.end());
+        const auto& base=runs.at(idx.front()).result;
+        const auto& last=runs.at(idx.back()).result;
+        comparison->setText(trText("Сравнение %1 запусков   •   Δ времени %2 с   •   Δ итераций %3   •   Δ эффективных %4",
+            "Comparing %1 runs   •   Δ time %2 s   •   Δ iterations %3   •   Δ effective %4")
+            .arg(idx.size()).arg(num(last.seconds-base.seconds))
+            .arg(int(last.history.size())-int(base.history.size())).arg(last.effective-base.effective));
+        if(!runsComparison)return;
+        experiments::ComparisonData data;
+        data.note=trText("Δ вычислены относительно первого выделенного запуска (#%1).","Δ values relative to the first selected run (#%1).").arg(idx.front()+1);
+        data.columns=QStringList{trText("Запуск","Run"),trText("Модель","Model"),trText("Время, с","Time, s"),
+                      trText("Δ время, с","Δ time, s"),"N",trText("Эфф.","Eff."),"D","S",trText("Тест","Test")};
+        experiments::ComparisonPlot dtPlot,duPlot;
+        dtPlot.title=trText("Сходимость: ошибка времени Δt, мс","Convergence: timing error Δt, ms");
+        duPlot.title=trText("Сходимость: ошибка амплитуды ΔU","Convergence: amplitude error ΔU");
+        for(int rIndex:idx){
+            const auto& r=runs.at(rIndex).result;
+            const QString tag=QString("#%1 ").arg(rIndex+1)+qs(r.pattern.empty()?r.id:r.pattern);
+            int testTotal=0,testOk=0;
+            for(const auto& resp:r.responses){
+                if(resp.pattern.split!=Split::Test)continue;
+                ++testTotal;
+                const auto winners=resp.decision(r.prototypeIds.size()<=1 && r.labels.size()<=1?Rule::Native:Rule::Native);
+                if(r.prototypeIds.size()<=1 && r.labels.size()<=1){
+                    const bool expect=resp.pattern.role==Role::Target && (r.labels.empty() || resp.pattern.label==r.labels[0]);
+                    if(expect==!winners.empty())++testOk;
+                }else if(winners.size()==1 && winners.front()<int(r.labels.size()) && r.labels[winners.front()]==resp.pattern.label){
+                    ++testOk;
+                }
+            }
+            const QString testText=testTotal?QString("%1/%2 (%3%)").arg(testOk).arg(testTotal).arg(num(100.*testOk/testTotal,3)):QStringLiteral("—");
+            data.rows.append(QStringList{tag,qs(r.backend),num(r.seconds),rIndex==idx.front()?QStringLiteral("0"):num(r.seconds-base.seconds),
+                              QString::number(r.history.size()),QString::number(r.effective),
+                              numbers(r.finalStructure.lengths),numbers(r.finalStructure.synapses),testText});
+            if(!r.history.empty()){
+                QVector<double> dt,du;
+                dt.reserve(int(r.history.size()));du.reserve(int(r.history.size()));
+                for(const auto& h:r.history){dt.append(1000.*h.maxTimeError());du.append(h.maxAmplitudeError());}
+                dtPlot.names.append(tag);dtPlot.series.append(dt);
+                duPlot.names.append(tag);duPlot.series.append(du);
+            }
+        }
+        if(!dtPlot.series.empty()){data.plots.append(dtPlot);data.plots.append(duPlot);}
+        runsComparison->display(data);
+        runsComparison->show();
     });
     connect(monitor->decision,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
         if(currentRun>=0) monitor->showResponses(runs.at(currentRun).result);
@@ -878,6 +936,31 @@ void StructuralTrainingWorkspace::controls()
     more->setEnabled(loaded && idle);
     for(auto* action:more->menu()->actions())action->setEnabled(idle && loaded);
     historicalControls();
+    QString trainScope,checkScope;
+    if(loaded && idle){
+        const auto& rows=patterns->data().rows;
+        const auto sel=patterns->selection();
+        const bool net=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike;
+        if(protocol->currentData()=="native"){
+            trainScope=trText("Будет выполнен сохранённый исторический протокол","Will run the saved historical protocol");
+        }else if(net){
+            int trCount=0;QSet<QString> cls;
+            for(const auto& r:rows)if(r.split==Split::Train && r.role==Role::Target){++trCount;cls.insert(qs(r.label));}
+            trainScope=trText("Сеть: %1 обучающих строк / %2 кл.","Network: %1 training rows / %2 classes").arg(trCount).arg(cls.size());
+        }else if(!sel.empty()){
+            const int m=protocol->currentIndex();
+            QStringList ids;
+            for(int i=0;i<int(sel.size()) && i<3;++i)ids<<"#"+qs(rows.at(sel[i]).id);
+            if(sel.size()>3)ids<<"…";
+            trainScope=(m>=4 && sel.size()!=2)?trText("Для этого протокола выбери 2 строки (сейчас %1)","Select 2 rows for this protocol (now %1)").arg(sel.size()):
+                       (m!=1 && m<4 && sel.size()!=1)?trText("Для этого протокола выбери 1 строку (сейчас %1)","Select 1 row for this protocol (now %1)").arg(sel.size()):
+                       trText("Будет обучено: %1 (%2)","Will train: %1 (%2)").arg(sel.size()).arg(ids.join(", "));
+        }else{
+            trainScope=trText("Выбери строку в таблице паттернов","Select a row in the pattern table");
+        }
+        checkScope=sel.empty()?trText("Выбери строки в таблице паттернов","Select rows in the pattern table"):
+                   trText("Будет проверено выделенных строк: %1","Will check selected rows: %1").arg(sel.size());
+    }
     for(auto* b:commands){
         QString reason;
         if(!b->isEnabled()){
@@ -889,6 +972,8 @@ void StructuralTrainingWorkspace::controls()
             else reason=trText("Недоступно в текущем режиме модели","Unavailable in this model state");
         }
         auto hint=b->property("help").toString();
+        if(reason.isEmpty() && b==train && !trainScope.isEmpty())hint=trainScope+"\n"+hint;
+        if(reason.isEmpty() && b==checkButton && !checkScope.isEmpty())hint=checkScope+"\n"+hint;
         b->setToolTip(reason.isEmpty()?hint:reason+"\n"+hint);
         b->setAccessibleDescription(b->toolTip());
     }

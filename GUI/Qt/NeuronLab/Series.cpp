@@ -122,6 +122,15 @@ void NeuronLabWorkspace::setupSeries(){
     s.kind=combo({trLab("Списки X × Y","Lists X × Y"),trLab("Линейно · от до N","Linear · min max N"),trLab("Логарифм · от до N","Log · min max N"),trLab("Согласованные пары","Paired rows")});
     l->addWidget(s.kind);
     s.x=combo();s.y=combo();s.xs=new QLineEdit;s.ys=new QLineEdit;
+    for(auto* axis:{s.x,s.y}){
+        axis->setEditable(true);axis->setInsertPolicy(QComboBox::NoInsert);
+        if(auto* le=axis->lineEdit())le->setPlaceholderText(trLab("Параметр…","Parameter…"));
+        if(auto* comp=axis->completer()){
+            comp->setCompletionMode(QCompleter::PopupCompletion);
+            comp->setFilterMode(Qt::MatchContains);
+            comp->setCaseSensitivity(Qt::CaseInsensitive);
+        }
+    }
     for(int i=0;i<2;++i){
         auto h=line(l);h->addWidget(new QLabel(i?"Y":"X"));h->addWidget(i?s.y:s.x,3);h->addWidget(i?s.ys:s.xs,2);
     }
@@ -234,14 +243,34 @@ void NeuronLabWorkspace::seriesPreset(){
         spec.x="P14.DendriteFeedbackDepth";spec.xs="0 1 2 3";
     }
     for(auto box:{s.x,s.y}){
-        auto suffix=box==s.x?spec.x:spec.y;int i=suffix.isEmpty()?0:box->findText(suffix,Qt::MatchEndsWith);
-        if(!suffix.isEmpty())for(int k=1;k<box->count();++k){
-            auto id=box->itemText(k);if(!id.endsWith(suffix))continue;
-            if(model.get(id.section('.',0,-2)+".Mode")=="2"&&(suffix==".Nd"||suffix==".Ns"))continue;
-            i=k;break;
+        const auto rawSuffix=box==s.x?spec.x:spec.y;
+        QStringList candidates{rawSuffix};
+        if(rawSuffix==".Nd")candidates<<".NumDendriteParts"<<".DendriteLength";
+        else if(rawSuffix==".Nsyn")candidates<<".NumExcitatorySynapses"<<".NumInhibitorySynapses";
+        else if(rawSuffix==".Frequency")candidates<<".PatternFrequency"<<".PulseFrequency";
+        else if(rawSuffix==".MembraneCapacity")candidates<<".Capacity";
+        else if(rawSuffix==".FeedbackCoefficient")candidates<<".DendriteFeedbackDepth";
+        else if(rawSuffix==".InhSynapse1.Weight")candidates<<".Weight"<<".InhSynapse";
+        else if(rawSuffix==".ExcSynapse1.Resistance")candidates<<".SynapseResistance"<<".Resistance";
+        else if(rawSuffix==".ModelMaxLength")candidates<<".Length";
+        int found=rawSuffix.isEmpty()?0:-1;
+        for(const auto& suffix:candidates){
+            if(suffix.isEmpty())break;
+            int idx=box->findText(suffix,Qt::MatchEndsWith);
+            for(int k=1;k<box->count();++k){
+                auto id=box->itemText(k);
+                if(!id.endsWith(suffix))continue;
+                if(model.get(id.section('.',0,-2)+".Mode")=="2"&&(suffix==".Nd"||suffix==".Ns"))continue;
+                idx=k;break;
+            }
+            if(idx>=0){found=idx;break;}
         }
-        box->setCurrentIndex(qMax(0,i));(box==s.x?s.xs:s.ys)->setText(box==s.x?spec.xs:spec.ys);
-        require(i>=0,trLab("Выберите конфигурацию с параметром ","Choose a configuration containing ")+suffix);
+        box->setCurrentIndex(qMax(0,found));(box==s.x?s.xs:s.ys)->setText(box==s.x?spec.xs:spec.ys);
+        if(found<0){
+            setStatus(trLab("Для этой модели не найден параметр %1 — выберите ось X/Y вручную из списка.",
+                            "Parameter %1 is absent in this model — choose X/Y manually from the list.").arg(rawSuffix));
+            return;
+        }
     }
     // A lesson may focus on recovery after the stimulus. Include the input
     // and the full response when selecting a new plan. The user can then

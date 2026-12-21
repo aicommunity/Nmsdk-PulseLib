@@ -162,7 +162,17 @@ QString cloneInhibitor(Project& p){return clonePart(p,"PGenerator",{},"Inhibitor
 void expandArticleProperties(Project& p){expandArticle(p);}
 void NeuronLabWorkspace::setupEditor(){
     auto l=panel(tabs,trLab("Модель","Model"));auto& ed=editor;
-    ed.nodes=combo();l->addWidget(ed.nodes);
+    auto searchable=[](QComboBox* box,const QString& placeholder){
+        box->setEditable(true);
+        box->setInsertPolicy(QComboBox::NoInsert);
+        if(auto* le=box->lineEdit())le->setPlaceholderText(placeholder);
+        if(auto* comp=box->completer()){
+            comp->setCompletionMode(QCompleter::PopupCompletion);
+            comp->setFilterMode(Qt::MatchContains);
+            comp->setCaseSensitivity(Qt::CaseInsensitive);
+        }
+    };
+    ed.nodes=combo();searchable(ed.nodes,trLab("Компонент модели…","Model component…"));l->addWidget(ed.nodes);
     ed.find=new QLineEdit;ed.find->setPlaceholderText(trLab("Найти параметр","Find parameter"));auto search=line(l);search->addWidget(ed.find);
     ed.more=new QCheckBox(trLab("Все","All"));search->addWidget(ed.more);
     ed.props=grid({trLab("Параметр","Parameter"),trLab("Значение","Value"),trLab("Ед.","Unit")});ed.props->setMinimumHeight(155);
@@ -191,6 +201,8 @@ void NeuronLabWorkspace::setupEditor(){
     l->addWidget(ed.targetNote);
     ed.linkRow=new QWidget;auto link=new QHBoxLayout(ed.linkRow);link->setContentsMargins(0,0,0,0);
     ed.source=combo();ed.dest=combo();
+    searchable(ed.source,trLab("Источник…","Source…"));
+    searchable(ed.dest,trLab("Цель…","Target…"));
     link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
     l->addWidget(ed.linkRow);
     auto syncActionMode=[this]{
@@ -205,7 +217,9 @@ void NeuronLabWorkspace::setupEditor(){
     connect(ed.action,qOverload<int>(&QComboBox::currentIndexChanged),this,[syncActionMode]{syncActionMode();});
     button(l,trLab("Применить к копии","Apply on copy"),[this]{transform();},"applyStructure");
     ed.watch=new QLineEdit;ed.watch->setPlaceholderText(trLab("Доп. выходы через |","Additional outputs, separated by |"));l->addWidget(ed.watch);
-    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this,syncActionMode](QString key){selection=key;syncActionMode();properties();scheme->update();
+    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this,syncActionMode](QString key){
+        if(editor.nodes->findText(key)<0)return;
+        selection=key;syncActionMode();properties();scheme->update();
         if(diagram){diagram->canvas->selectPath(key);diagram->pin->setEnabled(diagram->canvas->nodes.contains(key));
             diagram->pin->setChecked(diagram->pinned.contains(key));diagram->readout();}});
     syncActionMode();

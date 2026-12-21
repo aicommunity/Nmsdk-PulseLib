@@ -2,6 +2,7 @@
 #include "../../../Core/StructuralTrainingSession.h"
 #include <QApplication>
 #include <QDir>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QBoxLayout>
 #include <QCheckBox>
@@ -32,7 +33,11 @@ namespace NMSDK::structural::ui
 {
 inline QString trText(const char* ru, const char* en)
 {
-    const QString lang = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    QString lang = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if(lang.isEmpty()){
+        static const QString saved = QSettings("NeuroModeler","NeuroModeler").value("Startup/Language").toString();
+        lang = saved;
+    }
     return QString::fromUtf8(lang == "en" || (lang.isEmpty() && QLocale().language()!=QLocale::Russian) ? en : ru);
 }
 inline QString trainingUserPath(const QString& fallbackConfigs={})

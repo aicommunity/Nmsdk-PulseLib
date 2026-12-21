@@ -94,7 +94,7 @@ private:
     void undoSnapshot();
     QJsonObject study;
     QTabWidget* archiveSubTabs=nullptr;
-    experiments::ExperimentComparisonWidget* comparisonPage=nullptr;
+    experiments::ExperimentComparisonWidget *comparisonPage=nullptr,*runsComparison=nullptr;
     QCheckBox* allColumns=nullptr;
     QProcess* consoleProcess=nullptr;
     QWidget *trialTools=nullptr,*sampleTools=nullptr;
