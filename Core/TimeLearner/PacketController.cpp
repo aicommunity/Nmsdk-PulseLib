@@ -484,7 +484,7 @@ struct PacketController::Session {
         // Qt can keep a Linux temporary file anonymous until its name is requested.
         Require(!trace->fileName().isEmpty(),"packet_trace_name");
         trace->setAutoRemove(false);
-        const auto revision=(baseline==14 || baseline==15) ? transferRevision : branch ? QString::fromStdString(branch->modelRevision) :
+        const auto revision=(baseline==14 || baseline==15 || baseline==16) ? transferRevision : branch ? QString::fromStdString(branch->modelRevision) :
             NmsdkTools::IdentifyModel(model.Get())["sha256"].toString();
         Require(revision.size()==64,"packet_trace_identity");
         const QJsonObject header{{"version",1},{"request",request},{"revision",revision},
@@ -542,6 +542,7 @@ struct PacketController::Session {
         Require(std::abs(direction)==1 && Number(proposal["resistance"])==b.nominal(),
                 "packet_transfer_parameters");
         b.direction=int(direction);
+        if(baseline==16)b.middleMoved=int(Count(proposal["middle_moved"],1,3));
         b.validate();
         const auto doc=PacketGraphs::InitialBranch(Array(proposal["ticks"]));
         for(const auto& item:doc["profile_archives"].toArray()) {
@@ -637,7 +638,7 @@ struct PacketController::Session {
         zone->Threshold=threshold;
         dataset->MatrixData=matrix;
         Require(dataset->Build(),"packet_dataset_build");
-        if(branch || (baseline==14 || baseline==15)){
+        if(branch || (baseline==14 || baseline==15 || baseline==16)){
             dataset->Init();neuron->Init();dataset->Reset();neuron->Reset();
             dataset->Delay=1.5001;dataset->AdvanceSampleAfterBurst=false;dataset->StateGeneration=2;
         }else{
@@ -659,7 +660,7 @@ struct PacketController::Session {
     void evaluate(Result& r){
         const auto& pattern=panel.at(index);
         if(!tick)begin(pattern,pass?r.threshold:.99);
-        if(branch || (baseline==14 || baseline==15)){dataset->Calculate();neuron->Calculate();}
+        if(branch || (baseline==14 || baseline==15 || baseline==16)){dataset->Calculate();neuron->Calculate();}
         else model->Calculate();
         NmsdkTools::RequireNativeOperationsUnchanged(*model,marker);
         r.stimulus=Scalar(source->Output.GetData());
@@ -830,7 +831,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 8 : 15),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 8 : 16),"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -888,7 +889,26 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             Require(!proposal.contains("branch_counts") || (selected==9 && !axon),
                     "packet_structural_mode");
-            if(selected==14 || selected==15) {
+            if(selected==16) {
+                const int mid=int(Count(proposal["middle_moved"],1,3));
+                const int tip=int(Count(proposal["moved"],1,4));
+                const int origin=int(Count(s.fitted["initial_length"],6,512));
+                const int steps=int(Count(s.fitted["tip_steps"],5,2048));
+                const double x=Number(s.fitted["tip_estimate"]);
+                const double y=Number(s.fitted["middle_estimate"]);
+                const int sign=Number(proposal["direction"])==1?1:-1;
+                const int start=origin+sign*((steps-1)/4);
+                const int len=int(Count(proposal["length"],6,512));
+                const int end=4*(len-start)*sign+tip;
+                const bool corrected=s.fitted["corrected"].toBool();
+                Require(!axon && s.fitted["corrected"].isBool() && std::floor(x+.5)==steps &&
+                        std::floor(y+.5)==mid && proposal.size()==8 &&
+                        s.fitted["edits"]==QJsonValue(4+mid) &&
+                        (!corrected ? end==(steps-1)%4+1 :
+                            end>=0 && end<=4 && end!=(steps-1)%4+1 &&
+                            Number(s.fitted["transfer_min"])<end && end<Number(s.fitted["transfer_max"])),
+                        "packet_translation_binding");
+            } else if(selected==14 || selected==15) {
                 const int split=selected==15?2:1;
                 const int moved=int(Count(proposal["moved"],1,4*split));
                 Require(!axon && (split==1 || (moved>=3 && moved%2==1)) &&
@@ -971,7 +991,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                         !proposal.contains("tip"),"packet_fixed_capacity");
             }
             if(axon)s.stemGraph(proposal);
-            else if((baseline==14 || baseline==15))s.transferGraph(proposal);
+            else if((baseline==14 || baseline==15 || baseline==16))s.transferGraph(proposal);
             else s.branchGraph(proposal);
             s.startTrace(traceDirectory,proposal);
             s.marker=s.model->OperationFailureSequence();

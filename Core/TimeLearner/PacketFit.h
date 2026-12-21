@@ -187,7 +187,9 @@ inline QJsonObject trainStaged(Packet t) {
 
 // D400. Determine attachments once, without changing any RC value.
 inline QJsonObject trainTransfer(Packet t,int family) {
-    const auto f=family==15 ? Transfer::halfStep(t) : Transfer::fit(t);
+    Transfer::Translation r;
+    if(family==16)r=Transfer::translate(t);
+    const auto f=family==16 ? r.fit : family==15 ? Transfer::halfStep(t) : Transfer::fit(t);
     const auto& b=f.layout;
     const auto& s=f.quality.final;
     const bool separated=s.high-s.low>2*Reserve;
@@ -196,15 +198,25 @@ inline QJsonObject trainTransfer(Packet t,int family) {
     QJsonObject request{{"ticks",ticks},{"site",b.site},{"length",b.length},
         {"direction",b.direction},{"moved",b.moved},{"resistance",b.nominal()},
         {"threshold",separated?s.threshold():.99}};
-    return {{"baseline",family},{"stability",stabilityRecord(f.quality)},{"separated",separated},
-            {"request",request},{"original_edits",f.originalEdits},{"edits",b.units/4+b.moved},
+    if(family==16)request.insert("middle_moved",b.mid());
+    QJsonObject result{{"baseline",family},{"stability",stabilityRecord(f.quality)},{"separated",separated},
+            {"request",request},{"original_edits",f.originalEdits},
+            {"edits",b.mid()+(family==16?b.units:b.moved)},
             {"transfer_min",f.lower},{"transfer_max",f.upper}};
+    if(family==16) {
+        result.insert("initial_length",r.origin);
+        result.insert("tip_estimate",r.tip);
+        result.insert("middle_estimate",r.middle);
+        result.insert("tip_steps",r.steps);
+        result.insert("corrected",r.corrected);
+    }
+    return result;
 }
 
 // D349. Make the choice once, using only the training panel. The
 // calibration and test stages are never a reason to try another family.
 inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
-    if(family==14 || family==15) {
+    if(family==14 || family==15 || family==16) {
         check(!axon,"packet_baseline");
         return trainTransfer(t,family);
     }

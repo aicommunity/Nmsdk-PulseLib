@@ -6,31 +6,38 @@ namespace NMSDK::TimeLearner::ShortPacket::Transfer {
 // attachment only. The derivative is taken with respect to the number
 // of extra distal contacts transferred, at one transfer in each group.
 struct Layout {
-    int site=0,length=0,direction=0,moved=0,units=4;
+    int site=0,length=0,direction=0,moved=0,units=4,middleMoved=0;
+    int mid() const { return middleMoved ? middleMoved : units/4; }
     double nominal() const { return units*86e6; }
     int end() const { return length+(direction>0); }
     int count(int j) const {
-        return j==1?units:j==site?3*units/4:j==site+direction?units/4:
+        return j==1?units:j==site?units-mid():j==site+direction?mid():
                j==length?units-moved:j==length+direction?moved:0;
     }
     void validate() const {
         check((direction==1 || direction==-1) && site>2 && length-site>2 &&
-              end()<=512 && (units==4 || units==8) && moved>=1 && moved<=units,"transfer geometry");
+              end()<=512 && mid()>0 && mid()<units && (units==4 || units==8) && moved>=1 && moved<=units,"transfer geometry");
     }
 };
 
-struct Trace {Curve y,dy;};
-inline Trace signal(const Layout& b,Packet t) {
+struct Trace {Curve y,dy,middle;};
+inline Trace signal(const Layout& b,Packet t,bool both=false) {
     auto x=transmitter(t,Samples);
-    Trace z{Curve(x.size()),Curve(x.size())};
+    Trace z{Curve(x.size()),Curve(x.size()),Curve(both?x.size():0)};
     for(int j=b.end();j>=0;--j) {
         const double g=b.count(j)*1.e7/b.nominal();
         const double dg=((j==b.length+b.direction)-(j==b.length))*1.e7/Selective::UnitResistance;
-        double v=0,dv=0;
+        const double dm=((j==b.site+b.direction)-(j==b.site))*1.e7/Selective::UnitResistance;
+        double v=0,dv=0,m=0;
         for(size_t k=0;k<x.size();++k) {
             double u=g*x[k], h=1.+u, du=dg*x[k];
             const double a=z.y[k]+u-h*v;
             dv+=.2*(du*a+h*(z.dy[k]+du-du*v-h*dv));
+            if(both) {
+                const double de=dm*x[k];
+                m+=.2*(de*a+h*(z.middle[k]+de-de*v-h*m));
+                z.middle[k]=m;
+            }
             v+=.2*h*a;
             z.y[k]=v;
             z.dy[k]=dv;
@@ -100,5 +107,82 @@ inline Fit halfStep(Packet t) {
     ++f.quality.proposals;
     for(int i=0;i<8;i++)f.quality.final.observe(signal(f.layout,p[i]).y,i);
     return f;
+}
+// D415. Estimate the two displacements jointly. One local correction is
+// allowed if the limiting second-pulse shift reverses after extrapolation.
+struct Translation {
+    Fit fit;
+    double tip=0,middle=0;
+    int origin=0,steps=0;
+    bool corrected=false;
+};
+inline Translation translate(Packet t) {
+    auto base=Baseline::fit(t,false,1);
+    const auto& b=base.model.b;
+    auto p=stabilityPanel(t);
+    const auto& s=base.quality.initial;
+    const int d=p[s.worst][1]-t[1];
+    check(s.high-s.low<=2*Reserve && std::abs(d)==1 && d==p[s.worst][2]-t[2] &&
+          !b.extension && b.contacts==1,"no joint translation");
+    Translation r;
+    auto& f=r.fit;
+    f.originalEdits=base.model.acceptedEdits;
+    f.quality.initial=s;
+    auto& q=f.layout;
+    q={b.site,b.length,d,1};
+    q.validate();
+    // Equalise the two maxima for each single-pulse pair. Derivatives
+    // of signal() use a single contact as the unit, not a whole group.
+    struct Peak {double h,x,y;};
+    std::array<Peak,4> v{};
+    for(int i=1;i<=4;++i) {
+        const auto z=signal(q,p[i],true);
+        const int k=peak(z.y);
+        v[i-1]={z.y[k],z.dy[k],z.middle[k]};
+    }
+    const auto a=v[0].x-v[2].x, b1=v[0].y-v[2].y, h=v[2].h-v[0].h;
+    const auto c=v[3].x-v[1].x, e=v[3].y-v[1].y, g=v[1].h-v[3].h;
+    double det=a*e-b1*c;
+    check(det!=0,"singular contact system");
+    r.tip=1+(h*e-b1*g)/det;
+    r.middle=1+(a*g-h*c)/det;
+    check(r.tip>=4.5 && r.tip<=4.*512 && r.middle>=.5 && r.middle<3.5,
+          "translation outside domain");
+    r.origin=b.length;
+    r.steps=int(std::floor(r.tip+.5));
+    q.length+=d*((r.steps-1)/4);
+    q.moved=(r.steps-1)%4+1;
+    q.middleMoved=int(std::floor(r.middle+.5));
+    q.validate();
+    auto& outcome=f.quality.final;
+    double top=0,deriv=0;
+    // Initial linearization, translated layout, optional local correction.
+    f.quality.proposals=2;
+    double lo=-1,hi=5;
+    for(int i=0;i<8;i++) {
+        const auto z=signal(q,p[i]);
+        outcome.observe(z.y,i);
+        if(!i){top=outcome.high;deriv=z.dy[outcome.tick];}
+        const int k=peak(z.y,0,i?Samples:520);
+        const double gap=top-z.y[k],slope=deriv-z.dy[k];
+        if(slope>0)lo=std::max(lo,q.moved+(2*Reserve-gap)/slope);
+        else if(slope<0)hi=std::min(hi,q.moved+(2*Reserve-gap)/slope);
+        else if(gap<=2*Reserve)hi=-1;
+    }
+    // Clip to physical candidates before any conversion to an integer.
+    f.lower=std::min(5.,lo);
+    f.upper=std::max(-1.,hi);
+    if(outcome.high-outcome.low>2*Reserve || outcome.worst!=(d>0?1:3))return r;
+    const int n=std::max(0,int(std::floor(f.lower))+1);
+    if(n!=std::min(4,int(std::ceil(f.upper))-1) || n==q.moved)return r;
+    // Zero transfers and four transfers use the same occupied section
+    // after moving the origin one step back.
+    if(!n){q.length-=d;q.moved=4;}else q.moved=n;
+    q.validate();
+    ++f.quality.proposals;
+    r.corrected=true;
+    outcome=Separation{};
+    for(int i=0;i<8;i++)outcome.observe(signal(q,p[i]).y,i);
+    return r;
 }
 } // namespace NMSDK::TimeLearner::ShortPacket::Transfer
