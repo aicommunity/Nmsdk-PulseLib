@@ -10,7 +10,15 @@ NeuronLabWorkspace::NeuronLabWorkspace(QWidget* parent):QWidget(parent){
     auto refreshControls=[this]{
         for(auto b:findChildren<QPushButton*>()){
             if(b->maximumWidth()<=44)continue;
-            b->setMinimumWidth(qMax(b->sizeHint().width(),b->fontMetrics().horizontalAdvance(b->text())+28));
+            const auto text=b==play?trLab("Продолжить","Resume"):b->text();
+            auto font=b->font();
+            if(b==play){
+                font.setBold(true);
+                // The native disabled button and the highlighted Run button
+                // have different height hints on Windows.
+                b->setFixedHeight(qMax(pause->sizeHint().height(),QFontMetrics(font).height()+10));
+            }
+            b->setMinimumWidth(qMax(b->sizeHint().width(),QFontMetrics(font).horizontalAdvance(text)+(b==play?34:28)));
         }
     };
     QTimer::singleShot(0,this,refreshControls);
@@ -28,16 +36,22 @@ NeuronLabWorkspace::~NeuronLabWorkspace(){
 void NeuronLabWorkspace::setupWork(){
     auto l=new QVBoxLayout(work);l->setContentsMargins(4,2,4,0);l->setSpacing(2);
     tool=new QWidget;auto bar=new QHBoxLayout(tool);bar->setContentsMargins(0,0,0,0);bar->setSpacing(4);
-    back=button(bar,trLab("Каталог","Library"),[this]{showHome();},"home");
+    back=button(bar,trLab("Каталог","Catalog"),[this]{showHome();},"home");
+    back->setShortcut(QKeySequence("Alt+Home"));
+    back->setToolTip(trLab("Вернуться в каталог (Alt+Home)","Return to the catalog (Alt+Home)"));
     saveButton=button(bar,trLab("Сохранить","Save"),[this]{archive();},"archive");
     reset=button(bar,trLab("Сброс","Reset"),[this]{clearRun();bindTrace();buttons();},"reset");
     play=button(bar,trLab("Пуск","Run"),[this]{launch();},"run");
     play->setStyleSheet("QPushButton:enabled{background:#087d79;color:white;border:1px solid #086966;border-radius:4px;padding:4px 14px;font-weight:bold;}");
+    // Reserve room for both labels so pausing does not move adjacent commands.
+    play->setText(trLab("Продолжить","Resume"));
     play->setMinimumWidth(qMax(80,play->sizeHint().width()));
+    play->setText(trLab("Пуск","Run"));
     pause=button(bar,trLab("Пауза","Pause"),[this]{paused=true;buttons();setStatus(trLab("Пауза","Paused"));},"pause");
     step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
     stop=button(bar,trLab("Стоп","Stop"),[this]{cancel();},"stop");
     auto until=new LabMenuButton(trLab("До…","Until…"));
+    until->setObjectName("untilMenu");
     auto commands=new QMenu(until);until->setMenu(commands);bar->addWidget(until);
     commands->addAction(trLab("Фронт входа","Input edge"),this,[this]{guard([&]{launch("input");});});
     commands->addAction(trLab("Разряд выбранного канала","Spike on selected channel"),this,[this]{guard([&]{launch("edge");});});
@@ -46,10 +60,20 @@ void NeuronLabWorkspace::setupWork(){
     bar->addWidget(duration);bar->addWidget(rate);
     speed=combo({trLab("Быстро","Fast"),"1×","0.1×","0.01×"});speed->setMinimumWidth(96);bar->addWidget(speed);
     auto report=new LabMenuButton(trLab("Отчёт","Export"));
-    auto formats=new QMenu(report);report->setMenu(formats);bar->addWidget(report);
+    report->setObjectName("exportMenu");
+    auto formats=new QMenu(report);report->setMenu(formats);
     for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});});
-    formats->addSeparator();formats->addAction(trLab("В проектировщик на копии","Open copy in Designer"),this,[this]{guard([&]{designer();});});
-    bar->addStretch();l->addWidget(strip(tool));
+    connect(formats,&QMenu::aboutToShow,this,[this,formats]{
+        const bool hasModel=!model.file.isEmpty();
+        const bool hasData=current().count()>0;
+        for(auto* act:formats->actions())
+            act->setEnabled(!process && (act->text()=="project.ini"?hasModel:(hasData||hasModel)));
+    });
+    // Keep reports accessible even when the time fields need a scrollbar.
+    bar->addStretch();
+    auto toolbar=line(l);
+    toolbar->addWidget(strip(tool),1);
+    toolbar->addWidget(report,0,Qt::AlignTop);
     auto header=line(l);name=new QLabel;name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(name,1);
     view=combo({trLab("Эксперимент","Experiment"),trLab("Наблюдение","Monitor"),trLab("Сравнение","Compare"),trLab("Исследование","Research"),trLab("Разбор статьи","Article"),trLab("Схема","Diagram")});
     view->setMinimumWidth(175);view->setMaximumWidth(250);header->addWidget(view);
@@ -81,6 +105,7 @@ void NeuronLabWorkspace::setupWork(){
     });
     article.text->setOpenLinks(false);
     auto evidence=line(lesson);
+    evidence->addWidget(new QLabel(trLab("Опора:","Reference:")));
     button(evidence,"NeuroModeler",[this]{
         const auto key=card["name"].toString();
         require(!findCard(key).isEmpty(),"No reference");
@@ -90,7 +115,8 @@ void NeuronLabWorkspace::setupWork(){
         require(!card["companion"].toObject().isEmpty(),trLab("Нет подтверждённого ряда Simulink","No matched Simulink series"));
         setReference(assets()+"/References/"+card["name"].toString()+"-sim.json");
     },"matlab");
-    button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();});
+    auto* repeatBtn=button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();},"repeatArticle");
+    repeatBtn->setToolTip(trLab("Запустить расчёт текущей рабочей копии и сравнить с опорой","Run the working copy and compare with reference"));
     setupSeries();
     auto results=panel(tabs,trLab("Итоги","Results"));
     cmp.results=grid({trLab("Показатель","Metric"),trLab("Значение","Value")});
@@ -104,9 +130,53 @@ void NeuronLabWorkspace::setupWork(){
     cmp.signal=combo();cmp.signal->setObjectName("trace");choose->addWidget(cmp.group,1);choose->addWidget(cmp.signal,3);
     cmp.overlay=new QCheckBox(trLab("Опора","Reference"));cmp.overlay->setChecked(true);choose->addWidget(cmp.overlay);
     cmp.difference=new QCheckBox("Δ");choose->addWidget(cmp.difference);
+    auto* lanesBtn=new LabMenuButton(trLab("Дорожки","Lanes"));
+    lanesBtn->setObjectName("plotLanes");
+    lanesBtn->setToolTip(trLab("Закрепить до 6 дорожек на графике или включить устойчивую ось Y","Pin up to 6 plot lanes or enable stable Y scaling"));
+    auto* lanesMenu=new QMenu(lanesBtn);lanesBtn->setMenu(lanesMenu);
+    connect(lanesMenu,&QMenu::aboutToShow,this,[this,lanesMenu]{
+        lanesMenu->clear();
+        const auto cur=cmp.signal->currentText();
+        if(!cur.isEmpty()){
+            const bool pinned=plot->pinnedLanes.contains(cur);
+            auto* toggle=lanesMenu->addAction(pinned?trLab("Открепить «%1»","Unpin '%1'").arg(cur):
+                                                     trLab("Закрепить «%1» (+ дорожка)","Pin '%1' (+ lane)").arg(cur),this,[this,cur,pinned]{
+                if(pinned)plot->pinnedLanes.removeAll(cur);
+                else if(plot->pinnedLanes.size()<6)plot->pinnedLanes.append(cur);
+                plot->update();
+            });
+            toggle->setEnabled(pinned || plot->pinnedLanes.size()<6);
+        }
+        if(!plot->pinnedLanes.isEmpty()){
+            lanesMenu->addSeparator();
+            for(const auto& ch:plot->pinnedLanes){
+                auto* a=lanesMenu->addAction("✓ "+ch,this,[this,ch]{plot->pinnedLanes.removeAll(ch);plot->update();});
+                a->setToolTip(trLab("Нажмите, чтобы открепить дорожку","Click to unpin lane"));
+            }
+            lanesMenu->addAction(trLab("Автоподбор дорожек","Automatic lanes"),this,[this]{
+                plot->pinnedLanes.clear();plot->update();
+            });
+        }
+        lanesMenu->addSeparator();
+        auto* stable=lanesMenu->addAction(trLab("Устойчивая ось Y","Stable Y axis"));
+        stable->setCheckable(true);stable->setChecked(plot->stableY);
+        connect(stable,&QAction::toggled,this,[this](bool on){
+            plot->stableY=on;plot->resetRanges();plot->update();
+        });
+    });
+    choose->addWidget(lanesBtn);
     auto choices=line(controls);cmp.input=combo();cmp.other=combo();
     choices->addWidget(new QLabel(trLab("Стимул","Input")));choices->addWidget(cmp.input,2);
     choices->addWidget(new QLabel(trLab("Опора","Reference")));choices->addWidget(cmp.other,3);
+    cmp.pinRef=button(choices,trLab("В опору","Pin ref."),[this]{
+        require(record.count()>0,trLab("Сначала выполните расчёт","Run a calculation first"));
+        reference=record;
+        reference.origin=trLab("Закреплённый расчёт","Pinned run");
+        refPath=directory;
+        bindTrace();cmp.overlay->setChecked(true);
+        setStatus(trLab("Текущий расчёт назначен опорой для сравнения","Current run pinned as reference"));
+    },"pinReference");
+    cmp.pinRef->setToolTip(trLab("Назначить текущий расчёт опорой для сравнения следующих прогонов","Pin the current run as reference for comparing subsequent runs"));
     button(choices,trLab("Выбрать…","Choose…"),[this]{
         auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"*.json *.csv *.tsv *.log *.txt");
         if(!f.isEmpty())setReference(f);
@@ -123,7 +193,7 @@ void NeuronLabWorkspace::setupWork(){
     info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
     auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
     button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
-    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}});
+    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process && cursor->maximum()>0){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}},"replayToggle");
     limitsBar=new QWidget;body->addWidget(limitsBar);
     auto limits=new QHBoxLayout(limitsBar);limits->setContentsMargins(0,0,0,0);limits->addWidget(new QLabel(trLab("Окно, мс","Window, ms")));
     cmp.left=number(0,0,3600000);cmp.right=number(400,0,3600000);
@@ -162,6 +232,8 @@ void NeuronLabWorkspace::showDiagramPlot(){
         prefs.setValue("diagramSplit",charts->saveState());
     signalsBar->setVisible(graph);
     plot->setVisible(graph);
+    cmp.summary->setVisible(graph);
+    limitsBar->setVisible(graph && height()>=700);
     if(graph){
         if(!charts->restoreState(prefs.value("diagramSplit").toByteArray())||
            charts->sizes().value(1)<50||charts->sizes().value(2)<60){
@@ -186,8 +258,9 @@ void NeuronLabWorkspace::layoutView(){
     // reapply the article's interval or the comparison's default overlay.
     const bool resume=from==5 && (index==previousView || floating);
     diagramButton->setChecked(dedicated||floating);
-    limitsBar->setVisible(!dedicated);
-    cmp.summary->setVisible(!dedicated);info->setVisible(!dedicated);
+    const bool showPlot=!dedicated || diagram->withPlot->isChecked();
+    limitsBar->setVisible(!dedicated || (showPlot && height()>=700));
+    cmp.summary->setVisible(showPlot);info->setVisible(!dedicated);
     if(dedicated){
         if(from>=0&&from!=5){
             previousView=from;
@@ -279,6 +352,7 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int
     if(!findCard(key).isEmpty()){
         refPath=assets()+"/References/"+key;reference.open(refPath,true);
     }
+    if(plot){plot->pinnedLanes.clear();plot->resetRanges();}
     cmp.group->setCurrentIndex(0);rebuild(selected);explain();bindTrace();buttons();
     stack->setCurrentWidget(work);
     window()->setWindowTitle(labScenario().title+" · NeuroModeler"+(key.isEmpty()?QString{}:" — "+key));
@@ -341,17 +415,30 @@ void NeuronLabWorkspace::explain(){
     article.text->setHtml("<style>a { color:"+QString(theme)+"; }</style>"+html);
 }
 void NeuronLabWorkspace::buttons(){
-    bool active=process,ready=!model.file.isEmpty(),available=ready&&(!active||paused);
+    const bool active=process,ready=!model.file.isEmpty(),stopping=active&&requestedStop;
+    const bool available=ready&&(!active||(paused&&!stopping));
+    play->setText(active&&paused&&!stopping?trLab("Продолжить","Resume"):trLab("Пуск","Run"));
     for(auto b:{back,saveButton,reset})b->setEnabled(!active);
     rate->setEnabled(ready&&!active);play->setEnabled(available);step->setEnabled(available);
-    pause->setEnabled(active&&!paused);stop->setEnabled(active);
+    pause->setEnabled(active&&!paused&&!stopping);stop->setEnabled(active&&!stopping);
+    if(cmp.pinRef)cmp.pinRef->setEnabled(!active&&record.count()>0);
+    if(auto* b=findChild<QToolButton*>("untilMenu"))b->setEnabled(available);
+    if(auto* b=findChild<QToolButton*>("exportMenu"))b->setEnabled(!active&&(ready||current().count()>0));
+    if(auto* b=findChild<QPushButton*>("repeatArticle"))b->setEnabled(ready&&!active);
+    if(auto* b=findChild<QPushButton*>("replayToggle"))b->setEnabled(!active&&current().count()>1);
+    if(auto* b=findChild<QPushButton*>("startSeries"))b->setEnabled(ready&&!active);
+    if(auto* b=findChild<QPushButton*>("continueSeries"))b->setEnabled(ready&&!active&&!series.folder.isEmpty()&&!series.plan.isEmpty());
+    if(auto* b=findChild<QPushButton*>("repeatPoint"))b->setEnabled(ready&&!active&&!series.folder.isEmpty()&&series.rows&&series.rows->currentRow()>=0);
+    for(auto id:{"undoModel","undoStim"})if(auto* b=findChild<QPushButton*>(id))b->setEnabled(!active&&!editor.undo.isEmpty());
+    if(auto* b=findChild<QPushButton*>("redoModel"))b->setEnabled(!active&&!editor.redo.isEmpty());
     for(auto i:{0,1,3})tabs->widget(i)->setEnabled(ready&&!active);
 }
 void NeuronLabWorkspace::clearRun(){
     replay.stop();diagram->setAssembled({});record={};directory.clear();time->clear();cpu=0;packet=256;stage.clear();
+    if(plot)plot->resetRanges();
 }
 void NeuronLabWorkspace::launch(QString mode,QString folder){
-    require(!model.file.isEmpty()&&(!process||paused),trLab("Нет доступной модели","No ready project"));
+    require(!model.file.isEmpty()&&(!process||(paused&&!requestedStop)),trLab("Нет доступной модели","No ready project"));
     single=mode=="step";edge.clear();requestedStop=false;
     if(mode=="input")edge=cmp.input->currentText();
     if(mode=="edge"){
@@ -386,8 +473,14 @@ void NeuronLabWorkspace::launch(QString mode,QString folder){
     buttons();worker->start(console(),{"-c",file,"--neuron-lab"});
 }
 void NeuronLabWorkspace::cancel(){
-    if(!process)return;
-    requestedStop=true;paused=true;process->write("stop\n");process->closeWriteChannel();
+    if(!process||requestedStop)return;
+    requestedStop=true;paused=true;
+    buttons();setStatus(trLab("Остановка расчёта…","Stopping the run…"));
+    process->write("stop\n");process->closeWriteChannel();
+    QPointer<QProcess> worker(process);
+    QTimer::singleShot(3000,this,[this,worker]{
+        if(worker && process==worker && worker->state()!=QProcess::NotRunning)worker->kill();
+    });
 }
 void NeuronLabWorkspace::nextBlock(){
     if(!process||requestedStop||busy||paused)return;
@@ -452,12 +545,27 @@ void NeuronLabWorkspace::finish(bool ok){
         if(ok){
             metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
             setStatus((requestedStop?trLab("Остановлено","Stopped"):trLab("Готово","Complete"))+"   ·   "+directory);
+        }else if(requestedStop){
+            // Cancellation before LAB DATA is not a failed validation.
+            // In particular, keep the user's last edit available to retry.
+            stderrText.clear();
+            setStatus(trLab("Расчёт остановлен до первого отсчёта","Stopped before the first sample"));
         }else{
-            record={};bindTrace();if(!editor.undo.empty()&&series.index<0&&changed){
-                undo(false);stderrText=trLab("Восстановлена предыдущая копия. ","Restored the previous copy. ")+stderrText.right(360);
+            const auto failedRun=directory; // undo() clears the active run
+            const auto diagnostic=stderrText;
+            record={};bindTrace();
+            if(!editor.undo.empty()&&series.index<0&&changed){
+                undo(false);
+                stderrText=trLab("Восстановлена предыдущая копия. ","Restored the previous copy. ")+diagnostic.right(360);
             }
-            setStatus(trLab("Ошибка расчёта","Run failed")+" · "+stderrText.right(480));
-            save(directory+"/error.log",stderrText.toUtf8());
+            QString message=trLab("Ошибка расчёта","Run failed")+" · "+stderrText.right(480);
+            try{
+                require(!failedRun.isEmpty(),trLab("Нет каталога расчёта","No run directory"));
+                save(failedRun+"/error.log",diagnostic.toUtf8());
+            }catch(const std::exception& e){
+                message+=trLab(" · Журнал не сохранён. "," · Could not save log. ")+QString::fromUtf8(e.what());
+            }
+            setStatus(message);
         }
         if(series.index>=0)pointFinished(ok&&!requestedStop);
     });

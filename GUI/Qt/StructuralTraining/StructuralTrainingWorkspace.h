@@ -33,6 +33,7 @@ public:
     void AClearInterface() override;
     bool ready() const {return loaded;}
     bool busy() const {return !queue.empty() || nativeRunning || consoleProcess;}
+    bool consoleRunning() const {return consoleProcess!=nullptr;}
     void stopExperiment() {cancel();}
     void savePendingRuns();
     UComponentGuiContext subject() const {return context;}
@@ -47,7 +48,8 @@ private:
     void arrange();
     QGridLayout* headline;
     QWidget* actions=nullptr;
-    QList<QPushButton*> commands;
+    QWidget* historicalBar=nullptr;
+    QList<QPushButton*> commands,historicalCommands;
     QList<int> splitSizes;
     int previousTab=1;
     bool returnStepFocus=false;
@@ -85,17 +87,20 @@ private:
     QElapsedTimer uiTime;
     bool started=false,paused=false,stepping=false,loaded=false;
     int stepFrom=0,currentRun=-1;
-    QByteArray rollback;
+    QByteArray rollback,nativeInitial;
     PatternDataset rollbackDataset;
-    double rollbackStep=0;
+    double rollbackStep=0,nativeStep=0;
     int rollbackRun=-1;
+    bool nativeRan=false;
     void releaseChannel();
     void undoSnapshot();
     QJsonObject study;
-    experiments::ExperimentComparisonWidget* comparisonPage=nullptr;
+    QTabWidget* archiveSubTabs=nullptr;
+    experiments::ExperimentComparisonWidget *comparisonPage=nullptr,*runsComparison=nullptr;
+    QCheckBox* allColumns=nullptr;
     QProcess* consoleProcess=nullptr;
     QWidget *trialTools=nullptr,*sampleTools=nullptr;
-    QPushButton *nextStage,*nextAnswer,*consoleButton,*reopen;
+    QPushButton *nextStage=nullptr,*nextAnswer=nullptr,*consoleButton=nullptr,*reopen=nullptr,*unlockButton=nullptr;
     QSpinBox *sampleStage,*sampleNumber;
     bool nativeRunning=false;
     int nativeUntil=0;
