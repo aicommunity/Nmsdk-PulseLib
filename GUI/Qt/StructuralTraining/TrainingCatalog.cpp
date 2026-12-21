@@ -53,7 +53,7 @@ QString TrainingCatalog::prepare(const QJsonObject& data,const QJsonObject& card
     const auto source=QFileInfo(root+"/"+path).absolutePath();
     require(!name.isEmpty() && !name.contains('/') && !name.contains('\\') && !path.contains("..")
             && QDir::isRelativePath(path) && !path.isEmpty(),"Invalid catalogue entry");
-    if(base.isEmpty())base=root+"/Users/StructuralTraining";
+    if(base.isEmpty())base=trainingUserPath(root);
     require(QDir().mkpath(base),base);
     QTemporaryDir copy(base+"/"+name+"-XXXXXX");
     require(copy.isValid(),copy.errorString());
