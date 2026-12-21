@@ -527,7 +527,7 @@ struct PacketController::Session {
                 dataset=arbor.dataset;
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
-            },(baseline==3 || baseline==6 || baseline==7) && fitted["collision"].toInt()>0);
+            },(baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0);
     }
     // Build the physical contacts before the first window. Five possible
     // locations share the same generator, which always emits four pulses.
@@ -565,7 +565,7 @@ struct PacketController::Session {
             spec.inputs.push_back({j,b.count(j),nominal});
         // The builder uses one slot per stimulus. Two identical slots
         // on a shared attachment refer to a single physical bank.
-        if((baseline==17 || baseline==18) && spec.inputs.size()==3 && !extra)
+        if((baseline==17 || baseline==18 || baseline==19) && spec.inputs.size()==3 && !extra)
             spec.inputs.push_back(spec.inputs.back());
         Require(spec.inputs.size()==4,"packet_transfer_slots");
         const auto built=ConstructNativeLearnerModel(*model,spec);
@@ -838,7 +838,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 8 : 18),"packet_baseline");
+            Require((baseline>=0 && baseline<=(axon ? 8 : 18)) || baseline==19,"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -876,21 +876,43 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
-            int selected=baseline;
-            if(baseline==17 || baseline==18) {
+            int family=baseline;
+            if(baseline==19) {
+                family=int(Count(s.fitted["policy_source"],7,18));
+                if(axon) {
+                    Ticks nominal{},other{};
+                    const int collision=ShortPacket::Restricted::collision(ticks,nominal,other);
+                    Require(family==(collision?7:8) && s.fitted["collision"].toInt()==collision,
+                            "packet_policy_collision");
+                } else {
+                    Require((family==18 || family==13) && s.fitted["separated"]==QJsonValue(true),
+                            "packet_policy_branch");
+                    if(family==13) {
+                        const int failed=int(Count(s.fitted["failed_rule"],9,18));
+                        const auto first=Object(s.fitted["first_trial"]);
+                        Require((failed==9 || failed==14 || failed==16 || failed==18) &&
+                                Number(first["high"])-Number(first["low"])<=2*ShortPacket::Reserve &&
+                                (failed!=9 || (first==Object(s.fitted["structural_trial"]) &&
+                                 s.fitted["first_edits"]==s.fitted["structural_edits"])),
+                                "packet_policy_trial");
+                    }
+                }
+            }
+            int selected=family;
+            if(family==17 || family==18) {
                 selected=int(Count(s.fitted["selected_baseline"],9,18));
                 const auto trial=Object(s.fitted["structural_trial"]);
                 const bool accepts=Number(trial["high"])-Number(trial["low"])>2*ShortPacket::Reserve;
-                Require(!axon && (selected==9 || selected==14 || selected==16 || (baseline==18 && selected==18)) &&
+                Require(!axon && (selected==9 || selected==14 || selected==16 || (family==18 && selected==18)) &&
                         Number(proposal["resistance"])==ShortPacket::Selective::UnitResistance &&
                         (selected==9 ? trial==Object(s.fitted["stability"]) &&
                          s.fitted["edits"]==s.fitted["structural_edits"] && proposal.contains("branch_counts")
                          : !accepts && s.fitted["original_edits"]==s.fitted["structural_edits"]),
                         "packet_fixed_choice");
             }
-            if(baseline==10 || baseline==13) {
+            if(family==10 || family==13) {
                 selected=int(Count(s.fitted["selected_baseline"],0,12));
-                if(baseline==10) {
+                if(family==10) {
                     Require(selected==8 || selected==9,"packet_stage_choice");
                 } else {
                     const int steps=int(Count(s.fitted["projection_steps"],0,14));
@@ -911,7 +933,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             if(selected==18) {
                 const auto trial=Object(s.fitted["structural_trial"]);
                 Count(trial["limiter"],1,4);
-                Require(baseline==18 && proposal.size()==7 &&
+                Require(family==18 && proposal.size()==7 &&
                         trial["proposals"]==QJsonValue(1) &&
                         Object(s.fitted["stability"])["proposals"]==QJsonValue(2),
                         "packet_displacement_binding");
@@ -976,7 +998,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                     Require(Number(proposal["resistance"])==86e6 &&
                             (!proposal.contains("shared_resistance") || Number(proposal["shared_resistance"])==86e6),
                             "packet_structural_nominal");
-            } else if((baseline==4 || baseline==5 || baseline==8) && axon) {
+            } else if((family==4 || family==5 || family==8) && axon) {
                 const ShortPacket::Axon fixed;
                 const auto rise=ShortPacket::stem(ticks,fixed).rise;
                 const auto links=Array(proposal["unit_links"]);
@@ -984,7 +1006,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 Require(links.size()==4 && resistors.size()==4 &&
                         Number(proposal["gain"])==fixed.gain && Number(proposal["turn_on"])==fixed.turnOn,
                         "packet_sync_stem");
-                const int edits=baseline!=4 ? int(Count(s.fitted["edits"],0,1)) : 0;
+                const int edits=family!=4 ? int(Count(s.fitted["edits"],0,1)) : 0;
                 int changed=0,previous=0;
                 for(int j=0;j<4;++j) {
                     const int length=int(Count(links[j],1,1023));
@@ -993,11 +1015,11 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                             (!delta || (edits && (j==1 || j==2) && std::abs(delta)==1 &&
                                         (!changed || changed==delta))),"packet_sync_path");
                     if(delta)changed=delta;
-                    if(baseline!=4 && j)Require(length<previous,"packet_joint_order");
+                    if(family!=4 && j)Require(length<previous,"packet_joint_order");
                     previous=length;
                 }
                 Require(bool(edits)==bool(changed),"packet_joint_edit");
-            } else if(baseline==4 || baseline==5) {
+            } else if(family==4 || family==5) {
                 const int step=int(Count(s.fitted["fallback_step"],0,14));
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
@@ -1010,7 +1032,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                     std::abs(Number(s.fitted["isolated_amplitude_error"]))<=1.e-5;
                 Require((!step || (step==2 && paired) || restored) &&
                         s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),"packet_coupled_branch");
-            } else if((baseline==3 || baseline==6 || baseline==7) && axon) {
+            } else if((family==3 || family==6 || family==7) && axon) {
                 Ticks nominal{},other{};
                 const int collision=ShortPacket::Restricted::collision(ticks,nominal,other);
                 QJsonArray starts;
@@ -1022,14 +1044,14 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 Require(proposal.contains("unit_links"),"packet_requires_links");
                 for(const auto& v:Array(proposal["synapse_ohms"]))
                     Require(Number(v)==86e6,"packet_synapse_nominal");
-            } else if(baseline==3) {
+            } else if(family==3) {
                 Require(Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1 &&
                         !proposal.contains("tip"),"packet_fixed_capacity");
             }
             if(axon)s.stemGraph(proposal);
             else if(selected==14 || selected==15 || selected==16)s.transferGraph(proposal,selected);
             else if(selected==18)s.buildGroups(proposal,displaced,displaced.extra());
-            else if((baseline==17 || baseline==18) && !proposal.contains("tip")) {
+            else if((family==17 || family==18) && !proposal.contains("tip")) {
                 const int site=int(Count(proposal["site"],2,511));
                 const int length=int(Count(proposal["length"],site+1,512));
                 Require(selected==9 && proposal.size()==8 &&
