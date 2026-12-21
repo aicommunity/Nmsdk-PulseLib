@@ -63,12 +63,43 @@ inline Baseline::Proposal balanceScales(Packet t) {
     return f;
 }
 
+// D437. Restricted to two close internal pulses. Estimate the geometry
+// from the proximal signal before tuning either of the two capacitances.
+inline Baseline::Proposal closeCapacitances(Packet t) {
+    check(t[2]-t[1]<=60,"packet_close_interval");
+    Branch proximal;
+    proximal.site=1;
+    auto y=response(proximal,transmitter(t,1400),true);
+    const int anchor=peak(y,t[3]),third=peak(y,t[2],t[3]);
+    check(third>t[2] && third+1<t[3] && y[third]>std::max(y[third-1],y[third+1]),
+          "unresolved third reference");
+    Baseline::Proposal result;
+    auto& m=result.model;
+    auto& s=result.quality;
+    m.dendrite=true;
+    m.b=balanceInnerContacts(t,anchor,third,y[third],PairedFit::Capacitances,&s.proposals);
+    auto nominal=m;
+    nominal.b.middle=nominal.b.distal=1.;
+    s.initial=Baseline::measure(nominal,t,Samples);
+    s.final=Baseline::measure(m,t,Samples);
+    const auto guard=earlyMaximum(stabilityPanel(t)[6],m.b);
+    s.final.observe(Baseline::signal(m,guard),8);
+    const double omitted=prefixFit(t,m.b).omitted;
+    if(omitted>s.final.low){s.final.low=omitted;s.final.worst=11;}
+    s.finish();
+    m.b.threshold=s.final.threshold();
+    return result;
+}
+
 inline QJsonObject trainSingle(bool axon, Packet t, int family,Baseline::Proposal* initial=nullptr) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
     Selective::Banks banks{};
-    if(axon && family==8) {
+    if(family==20) {
+        check(!axon,"packet_baseline");
+        proposal=closeCapacitances(t);
+    } else if(axon && family==8) {
         proposal=Selective::joint(t,true).proposal;
     } else if(family==12) {
         check(!axon,"packet_baseline");
