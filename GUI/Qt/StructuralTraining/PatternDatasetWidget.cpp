@@ -466,8 +466,18 @@ void PatternDatasetWidget::setReadOnly(bool ro)
     readOnly=ro;
     table->setEditTriggers(ro?QAbstractItemView::NoEditTriggers:
         (QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed));
+    const auto roTip=trText("Редактирование заблокировано (идёт расчёт или активен исторический протокол). Останови расчёт или нажми «Исследовать свободно».",
+                            "Editing is locked during calculation or historical protocol. Stop the run or click Explore freely.");
     for(auto id:{"addPattern","editPattern","datasetMenu"})
-        if(auto* b=findChild<QPushButton*>(id))b->setEnabled(!ro);
+        if(auto* b=findChild<QPushButton*>(id)){
+            if(b->property("baseTip").isNull())b->setProperty("baseTip",b->toolTip());
+            b->setEnabled(!ro);
+            b->setToolTip(ro?roTip:b->property("baseTip").toString());
+        }
+    if(applyDelay){
+        if(applyDelay->property("baseTip").isNull())applyDelay->setProperty("baseTip",applyDelay->toolTip());
+        applyDelay->setToolTip(ro?roTip:applyDelay->property("baseTip").toString());
+    }
     syncSpike();
 }
 void PatternDatasetWidget::syncSpike()
@@ -500,6 +510,7 @@ void PatternDatasetWidget::changeSpike(int input,double value)
 }
 void PatternDatasetWidget::act(const std::function<void()>& fn)
 {
+    if(readOnly)return;
     try {fn();} catch (const std::exception& e){alert(this,e);}
 }
 void PatternDatasetWidget::setStep(double seconds)

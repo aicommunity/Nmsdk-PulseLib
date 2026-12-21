@@ -222,23 +222,32 @@ void StructuralTrainingWorkspace::historicalControls(){
     if(!comparisonPage)return;
     bool available=loaded && !busy();
     const bool nativeActive=protocol->currentData()=="native";
+    const bool epochStudy=study["action"]=="epochs";
     const bool pcaActive=study["action"]=="pca";
-    const bool showBar=nativeActive || pcaActive;
+    const bool showBar=epochStudy || pcaActive;
     if(historicalBar){
+        const bool wasVisible=historicalBar->isVisible();
+        const bool wasNative=unlockButton->isVisible();
         nextStage->setVisible(nativeActive);
         nextAnswer->setVisible(nativeActive);
-        consoleButton->setVisible(showBar);
+        consoleButton->setVisible(nativeActive || pcaActive);
         reopen->setVisible(showBar);
+        reopen->setText(epochStudy && !nativeActive
+            ? trText("Вернуться к эталону («Сначала»)","Back to historical (Reopen)")
+            : trText("Сначала","Reopen"));
+        reopen->setToolTip(epochStudy && !nativeActive
+            ? trText("Открыть свежую копию исходного исторического протокола","Open a fresh copy of the original historical protocol")
+            : trText("Открыть исходную конфигурацию заново для чистого повтора","Open the source configuration again for a clean replay"));
         unlockButton->setVisible(nativeActive);
-        if(historicalBar->isVisible()!=showBar){
+        if(wasVisible!=showBar || wasNative!=nativeActive){
             historicalBar->setVisible(showBar);
             arrange();
         }
     }
-    patterns->setReadOnly(nativeActive);
-    params->setReadOnly(nativeActive);
+    patterns->setReadOnly(!available || nativeActive);
+    params->setReadOnly(!available || nativeActive);
     comparisonPage->findChild<QWidget*>("irisProfiles")->setEnabled(available);
-    params->compatibility->setEnabled(!nativeActive);
+    params->compatibility->setEnabled(available && !nativeActive);
     if(nativeActive)
         params->compatibility->setToolTip(trText("Условия зафиксированы историческим протоколом. Нажми «Исследовать свободно» или выбери другой вариант.",
                                                 "Conditions are fixed by the historical protocol. Click Explore freely or choose another variant."));
@@ -414,7 +423,7 @@ void StructuralTrainingWorkspace::finishHistorical(bool complete){
         .arg(run.stages.size()).arg(count).arg(run.checks.size()).arg(150*count);
     if(!complete && !epochBits.isEmpty())stageProgress+=trText(" · этап %1 · %2/150"," · stage %1 · %2/150").arg(run.stages.size()+1).arg(epochBits.size());
     setStatus(complete?"complete":limit?"limit":"stopped",(complete?trText("Готово","Complete"):limit?
-        trText("Достигнут лимит","Limit reached"):trText("Остановлено","Stopped"))+" · "+num(session->elapsed())+trText(" с"," s"));
+        trText("Достигнут лимит","Limit reached"):trText("Остановлено · «Вернуть» или «Сначала» — запустить заново","Stopped · Restore or Reopen to run again"))+" · "+num(session->elapsed())+trText(" с"," s"));
 }
 void StructuralTrainingWorkspace::startConsole(){
     ensureIdleChannel();

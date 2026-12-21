@@ -395,6 +395,8 @@ void NeuronLabWorkspace::buttons(){
     rate->setEnabled(ready&&!active);play->setEnabled(available);step->setEnabled(available);
     pause->setEnabled(active&&!paused);stop->setEnabled(active);
     if(cmp.pinRef)cmp.pinRef->setEnabled(!active&&record.count()>0);
+    for(auto id:{"undoModel","undoStim"})if(auto* b=findChild<QPushButton*>(id))b->setEnabled(!active&&!editor.undo.isEmpty());
+    if(auto* b=findChild<QPushButton*>("redoModel"))b->setEnabled(!active&&!editor.redo.isEmpty());
     for(auto i:{0,1,3})tabs->widget(i)->setEnabled(ready&&!active);
 }
 void NeuronLabWorkspace::clearRun(){
@@ -439,6 +441,10 @@ void NeuronLabWorkspace::launch(QString mode,QString folder){
 void NeuronLabWorkspace::cancel(){
     if(!process)return;
     requestedStop=true;paused=true;process->write("stop\n");process->closeWriteChannel();
+    QPointer<QProcess> worker(process);
+    QTimer::singleShot(3000,this,[this,worker]{
+        if(worker && process==worker && worker->state()!=QProcess::NotRunning)worker->kill();
+    });
 }
 void NeuronLabWorkspace::nextBlock(){
     if(!process||requestedStop||busy||paused)return;

@@ -366,8 +366,15 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12));
         candidate.reset();controls();
     });});
-    connect(reset,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();session->reset();reload();});});
-    connect(read,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();reload();});});
+    connect(reset,&QAction::triggered,this,[this]{guard([this]{
+        ensureIdleChannel();
+        if(protocol->currentData()=="native" && study["action"]=="epochs"){
+            emit relatedExperiment(study["name"].toString());
+            return;
+        }
+        snapshot();session->reset();reload();
+    });});
+    connect(read,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();reload();});});
     connect(restore,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
         undoSnapshot();
@@ -383,6 +390,12 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         reload();patterns->replace(run.dataset);
         liveRun=i;
         displayRun(i);
+        if(protocol->currentData()=="native"){
+            const int frozenIdx=protocol->findData("frozen");
+            protocol->setCurrentIndex(frozenIdx>=0?frozenIdx:0);
+            setStatus("ready",trText("Загружена сохранённая структура · переключено из исторического протокола (для повтора с нуля нажми «Сначала»).",
+                                     "Saved structure loaded · switched out of historical protocol (use Reopen to replay from scratch)."));
+        }
     });});
     connect(report,&QPushButton::clicked,this,[this]{guard([this]{
         const auto path=filePath(filePath(project,"Experiments"),runId());
@@ -784,6 +797,7 @@ void StructuralTrainingWorkspace::refreshFromModel(bool force)
 }
 void StructuralTrainingWorkspace::reload()
 {
+    const bool initialLoad=!loaded;
     stageProgress.clear();progress->setValue(0);
     liveRun=-1;
     view=session->inspect();
@@ -791,11 +805,12 @@ void StructuralTrainingWorkspace::reload()
 
     params->load(view);
     patterns->setStep(view.config.step);
-    patterns->replace(view.dataset,false);
+    if(initialLoad || patterns->data().rows.empty())
+        patterns->replace(view.dataset,false);
     monitor->resetRanges();
     monitor->showNetwork(view);
     bool network=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike || view.kind==ModelKind::PCA;
-    if (network || view.kind==ModelKind::Trainer)
+    if (initialLoad && (network || view.kind==ModelKind::Trainer))
     {
         if(network) {protocol->clear();protocol->addItem(trText("Все прототипы","All prototypes"));}
         else while(protocol->count()>2) protocol->removeItem(protocol->count()-1);
@@ -806,7 +821,7 @@ void StructuralTrainingWorkspace::reload()
     sweepAxis->setEnabled(view.kind==ModelKind::Multiclass);
     if(view.kind!=ModelKind::Multiclass) sweepAxis->setCurrentIndex(0);
     monitor->updateNavigation();
-    if(network)
+    if(initialLoad && network)
     {
         monitor->signalsBox->setCurrentIndex(6);
         monitor->tabs->setCurrentIndex(1);
@@ -921,7 +936,10 @@ void StructuralTrainingWorkspace::controls()
     repeat->setEnabled(canTrain && idle && !repeatJobs.empty());
     apply->setEnabled(idle && candidate.has_value() && liveRun==currentRun);
     saved->setEnabled(idle);criterion->setEnabled(idle);fpr->setEnabled(idle);sweepFactors->setEnabled(idle);
-    patterns->setEnabled(idle); params->setEnabled(idle);
+    patterns->setEnabled(!consoleProcess); params->setEnabled(!consoleProcess);
+    const bool nativeActive=protocol->currentData()=="native";
+    patterns->setReadOnly(!idle || nativeActive);
+    params->setReadOnly(!idle || nativeActive);
     pause->setAccessibleName(pause->text());
     if(returnStepFocus && (paused || idle) && !stepping){
         if(actions->hasFocus() && step->isEnabled())step->setFocus(Qt::OtherFocusReason);
@@ -969,6 +987,9 @@ void StructuralTrainingWorkspace::controls()
             else if(b==pause || b==stopButton)reason=trText("Расчёт не запущен","No running experiment");
             else if(b==report)reason=trText("Нет готового результата","No completed result");
             else if(b==repeat || b==restore)reason=trText("Нет предыдущего запуска","No previous run");
+            else if(nativeActive && (b==train || b==step) && session && session->modelTick()>0)
+                reason=trText("Исторический запуск завершён или остановлен. Нажми «Вернуть» или «Сначала» для повтора, либо «Исследовать свободно».",
+                              "Historical run finished or stopped. Click Restore or Reopen to run again, or Explore freely.");
             else reason=trText("Недоступно в текущем режиме модели","Unavailable in this model state");
         }
         auto hint=b->property("help").toString();
@@ -1037,6 +1058,11 @@ void StructuralTrainingWorkspace::undoSnapshot()
     double step=rollbackStep;
     int index=rollbackRun;
     snapshot();
+    if(study["action"]=="epochs" && protocol->currentData()=="native"){
+        QDir dir(project);
+        for(const auto& outFile:dir.entryList({"output_data*.txt"},QDir::Files))
+            QFile::remove(dir.filePath(outFile));
+    }
     session->restore(target.toStdString(),step);
     reload();
     patterns->replace(dataset,false);

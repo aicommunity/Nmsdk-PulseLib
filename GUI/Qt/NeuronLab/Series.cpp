@@ -360,7 +360,14 @@ void NeuronLabWorkspace::runPoint(){
 }
 void NeuronLabWorkspace::pointFinished(bool ok){
     auto& s=series;int i=s.index;s.index=-1;
-    if(!ok){setStatus(trLab("Серия приостановлена","Series paused")+" · "+stderrText.right(240));return;}
+    if(!ok){
+        if(!s.folder.isEmpty() && QFile::exists(s.folder+"/model/project.ini")){
+            model.open(s.folder+"/model/project.ini");rebuild(selection);buttons();
+        }
+        setStatus(trLab("Серия приостановлена · исходная модель восстановлена (нажмите «Продолжить» для возобновления)","Series paused · base model restored (click Continue to resume)")+
+                  (stderrText.isEmpty()?QString():" · "+stderrText.right(200)));
+        return;
+    }
     auto list=s.plan["points"].toArray();auto point=list[i].toObject();
     int idx=record.col(s.plan["channel"].toString());
     require(idx>=2,"Unrecorded channel");
@@ -378,7 +385,8 @@ void NeuronLabWorkspace::openPoint(int i){
     diagram->reset();model=p;record=t;directory=folder;rebuild(selection);
     if(QFile::exists(folder+"/assembled.xml"))diagram->setAssembled(Project::parse(load(folder+"/assembled.xml")));
     bindTrace();series.rows->selectRow(i);buttons();
-    cmp.signal->setCurrentText(series.plan["channel"].toString());scheme->show();
+    cmp.signal->setCurrentText(series.plan["channel"].toString());
+    if(view->currentIndex()!=5 && view->currentIndex()!=2 && view->currentIndex()!=3)scheme->show();
     setStatus(folder);
 }
 }

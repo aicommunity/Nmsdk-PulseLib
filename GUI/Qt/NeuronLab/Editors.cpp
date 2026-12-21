@@ -182,7 +182,10 @@ void NeuronLabWorkspace::setupEditor(){
     ed.pair=new QCheckBox(trLab("Синхронизировать параметры пары","Link compatible cell parameters"));
     ed.pair->setToolTip("MembraneCapacity, MembraneResistance, SynapseResistance, FeedbackCoefficient, SecretionTC, DissociationTC");l->addWidget(ed.pair);
     auto h=line(l);
-    button(h,"↶",[this]{undo(false);})->setFixedWidth(44);button(h,"↷",[this]{undo(true);})->setFixedWidth(44);
+    auto* undoBtn=button(h,"↶",[this]{undo(false);},"undoModel");
+    undoBtn->setFixedWidth(44);undoBtn->setToolTip(trLab("Отменить правку модели","Undo model edit"));
+    auto* redoBtn=button(h,"↷",[this]{undo(true);},"redoModel");
+    redoBtn->setFixedWidth(44);redoBtn->setToolTip(trLab("Повторить правку модели","Redo model edit"));
     auto* resetAll=button(h,trLab("Сбросить всё","Reset all"),[this]{change([&](Project& p){p=original.clone();});});
     resetAll->setToolTip(trLab("Вернуть все параметры и структуру к исходной копии","Restore all parameters and structure to the original copy"));
     auto* resetVal=button(h,trLab("Сбросить","Reset"),[&]{
@@ -434,6 +437,8 @@ void NeuronLabWorkspace::setupStimulus(){
         for(int i=0;i<s.pulses->rowCount();++i)for(int j=0;j<3;++j)data+=s.pulses->item(i,j)->text().toUtf8()+(j==2?"\n":",");
         save(f,data);
     });
+    auto* stimUndo=button(files,"↶",[this]{undo(false);},"undoStim");
+    stimUndo->setFixedWidth(44);stimUndo->setToolTip(trLab("Отменить изменение стимула","Undo stimulus change"));
     button(files,trLab("Применить","Apply"),[this]{applyStimulus();},"applyStim");
     connect(s.source,&QComboBox::currentTextChanged,this,[this]{readStimulus();});
     connect(s.pulses,&QTableWidget::cellChanged,this,[&]{s.line->update();});
@@ -462,6 +467,13 @@ void NeuronLabWorkspace::applyStimulus(){
             v*=.001;warning|=std::abs(v*model.hz-std::round(v*model.hz))>1e-8;
         }
         values<<num(v,17);
+    }
+    if(typeOf(model,source)!="NPulseSchedule" && !qEnvironmentVariableIsSet("NMSDK_LAB_TEST")){
+        if(QMessageBox::question(this,trLab("Замена генератора стимула","Replace stimulus generator"),
+            trLab("Применение расписания заменит %1 (%2) на NPulseSchedule на рабочей копии. Изменение можно отменить кнопкой ↶. Продолжить?",
+                  "Applying a pulse schedule will replace %1 (%2) with NPulseSchedule on the working copy. You can undo with ↶. Continue?")
+                .arg(source,typeOf(model,source)),
+            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Yes)!=QMessageBox::Yes)return;
     }
     change([&](Project& p){
         for(auto doc:{&p.model,&p.params}){

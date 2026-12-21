@@ -64,8 +64,8 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
     auto experiments=menuBar()->addMenu(trLab("Эксперимент","Experiment"));
     experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));});
     experiments->addAction(trLab("Открыть архив или конфигурацию…","Open archive or configuration…"),workspace->findChild<QPushButton*>("open"),&QPushButton::click,QKeySequence::Open);
-    experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
-    experiments->addAction(trLab("Архив с данными…","Export archive…"),this,[this]{
+    auto* saveCopy=experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
+    auto* exportArch=experiments->addAction(trLab("Архив с данными…","Export archive…"),this,[this]{
         workspace->guard([this]{
             if(workspace->process)return;
             auto dest=QFileDialog::getExistingDirectory(this,labScenario().title,home());
@@ -73,8 +73,14 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
         });
     });
     experiments->addSeparator();
-    experiments->addAction(trLab("Открыть копию в проектировании","Open copy in Designer"),this,[this]{
+    auto* toDesigner=experiments->addAction(trLab("Открыть копию в проектировании","Open copy in Designer"),this,[this]{
         workspace->guard([this]{workspace->designer();});
+    });
+    connect(experiments,&QMenu::aboutToShow,this,[this,saveCopy,exportArch,toDesigner]{
+        const bool inWork=workspace->stack->currentWidget()==workspace->work && !workspace->model.file.isEmpty() && !workspace->process;
+        saveCopy->setEnabled(inWork);
+        exportArch->setEnabled(inWork);
+        toDesigner->setEnabled(inWork);
     });
     auto* help=menuBar()->addMenu(trLab("Справка","Help"));
     help->setObjectName("menuAbout");

@@ -488,7 +488,8 @@ bool NNeuronLearner::SetExperimentMode(const bool &value)
  }
  else
  {
-  ExperimentNum.SetDataDirect(1);  // По умлочанию включаем 1-й эксперимент
+  if (ExperimentNum.GetData() <= 0)
+   ExperimentNum.SetDataDirect(1);  // По умолчанию включаем 1-й эксперимент только если номер не задан
   EpochCur = 1;
  }
  IsFirstFileStep = true;
@@ -1321,7 +1322,7 @@ void NNeuronLearner::UpdateComputationOrder(void)
 /// Сброс процесса счета
 bool NNeuronLearner::AReset(void)
 {
- if(ExperimentMode && (ExperimentNum==4 || ExperimentNum==5))
+ if(ExperimentMode && (ExperimentNum==1 || ExperimentNum==2 || ExperimentNum==4 || ExperimentNum==5))
  {
   Fin.close(); Fout.close();
   IsFirstFileStep = true;
