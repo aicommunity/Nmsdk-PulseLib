@@ -172,7 +172,7 @@ void TrainingPlot::showRaster(const std::vector<SpikePattern>& patterns, double 
     for(const auto& row:rows)for(double v:row.seconds)xMax=std::max(xMax,1100*v);
     step = dt;
     const int fh=fontMetrics().height();
-    setMinimumHeight(std::max(96, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+18));
+    setMinimumHeight(std::max(84, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+10));
     update();
 }
 void TrainingPlot::showStructure(const NeuronStructureSnapshot& graph, const NeuronStructureSnapshot& prior)
@@ -293,18 +293,31 @@ void TrainingPlot::paintData(QPainter& p)
     auto X=[&](double v){return bounds.left()+bounds.width()*(v-xMin)/(xMax==xMin?1.:xMax-xMin);};
     auto Y=[&](double v){return bounds.bottom()-bounds.height()*(v-lo)/(hi-lo);};
     const int nx=std::clamp(int(bounds.width()/82),1,8);
-    double previous=-1e300;
-    for(int i=0;i<=nx;++i)
-    {
-        auto v=xMin+(xMax-xMin)*i/nx;
-        if(integers)v=std::round(v);
-        if(v==previous)continue;
-        previous=v;
-        p.setPen(faint);
-        p.drawLine(QPointF(X(v),bounds.top()),QPointF(X(v),bounds.bottom()));
-        p.setPen(ink);
-        double tx=std::clamp(X(v)-33,0.,double(width()-67));
-        label({tx,bounds.bottom()+5,66,double(fh)},num(v,4));
+    const double span=xMax-xMin;
+    if(span>0){
+        const double raw=span/nx;
+        const double mag=std::pow(10.,std::floor(std::log10(raw)));
+        const double norm=raw/mag;
+        double stepX=(norm<=1.?1.:norm<=2.?2.:norm<=2.5?2.5:norm<=5.?5.:10.)*mag;
+        if(integers)stepX=std::max(1.,std::ceil(stepX));
+        const double first=std::ceil((xMin-1e-12*span)/stepX)*stepX;
+        double previous=-1e300;
+        auto drawTick=[&](double v){
+            if(std::abs(v)<1e-12*stepX)v=0.;
+            if(integers)v=std::round(v);
+            if(v<xMin-1e-9*span || v>xMax+1e-9*span || std::abs(v-previous)<1e-9*stepX)return;
+            previous=v;
+            p.setPen(faint);
+            p.drawLine(QPointF(X(v),bounds.top()),QPointF(X(v),bounds.bottom()));
+            p.setPen(ink);
+            double tx=std::clamp(X(v)-33,0.,double(width()-67));
+            label({tx,bounds.bottom()+5,66,double(fh)},num(v,4));
+        };
+        for(double v=first;v<=xMax+1e-9*span;v+=stepX)drawTick(v);
+        if(previous<xMin)drawTick(xMin);
+    }else{
+        p.setPen(faint);p.drawLine(QPointF(X(xMin),bounds.top()),QPointF(X(xMin),bounds.bottom()));
+        p.setPen(ink);label({std::clamp(X(xMin)-33,0.,double(width()-67)),bounds.bottom()+5,66,double(fh)},num(xMin,4));
     }
     p.setPen(ink);
     if(metric){

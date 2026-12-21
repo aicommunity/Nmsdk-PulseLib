@@ -24,24 +24,37 @@ public:
         QPainter p(this);p.fillRect(rect(),palette().base());p.setRenderHint(QPainter::Antialiasing);
         points.clear();
         if(w.series.family->isChecked()&&!w.series.curves.empty()){
-            QRectF r=rect().adjusted(45,12,-14,-22);
+            const int fh=p.fontMetrics().height();
+            QRectF r=rect().adjusted(48,fh+6,-14,-fh-8);
             double lo=INFINITY,hi=-INFINITY,end=0;
             for(const auto& trace:w.series.curves)for(auto point:trace){
                 lo=qMin(lo,point.y());hi=qMax(hi,point.y());end=qMax(end,point.x());
             }
             if(!std::isfinite(lo)||end<=0)return;
             if(hi==lo)hi+=1;
-            p.setPen(palette().text().color());p.drawText(2,15,num(hi,4));p.drawText(2,height()-22,num(lo,4));
-            p.drawText(45,height()-4,"0");p.drawText(width()-81,height()-4,num(end*1000,5)+" ms");
-            int i=0;
+            p.setPen(palette().text().color());p.drawText(2,fh+8,num(hi,4));p.drawText(2,height()-fh-8,num(lo,4));
+            p.drawText(48,height()-3,"0");p.drawText(width()-81,height()-3,num(end*1000,5)+" ms");
+            int i=0,lx=48;
             for(const auto& trace:w.series.curves){
-                p.setPen(QPen(QColor::fromHsv((i++*131+168)%360,165,190),1.3));
+                const auto col=QColor::fromHsv((i*131+168)%360,165,190);
+                p.setPen(QPen(col,1.3));
                 QPainterPath path;
                 for(auto point:trace){
                     QPointF q(r.left()+point.x()/end*r.width(),r.bottom()-(point.y()-lo)/(hi-lo)*r.height());
                     if(path.elementCount()==0)path.moveTo(q);else path.lineTo(q);
                 }
                 p.drawPath(path);
+                auto tag=w.series.curveLabels.value(i);
+                if(!tag.isEmpty()){
+                    const int tw=p.fontMetrics().horizontalAdvance(tag)+14;
+                    if(lx+tw<width()-6){
+                        p.fillRect(lx,4,8,8,col);
+                        p.setPen(palette().text().color());
+                        p.drawText(lx+10,fh,tag);
+                        lx+=tw;
+                    }
+                }
+                ++i;
             }
             return;
         }
@@ -54,11 +67,28 @@ public:
         }
         if(!std::isfinite(low))return;
         std::sort(xs.begin(),xs.end());std::sort(ys.begin(),ys.end());
-        int dx=width()-64,dy=height()-41;
+        const int fh=p.fontMetrics().height();
+        const int topPad=fh+8,botPad=fh+10;
+        const bool heat=ys.size()>1;
+        const int rightPad=heat?22:16;
+        int dx=qMax(10,width()-48-rightPad),dy=qMax(10,height()-topPad-botPad);
+        const auto xName=w.series.plan["x"].toString().section('.',-1);
+        const auto yName=w.series.plan["y"].toString().section('.',-1);
+        const auto metricName=w.series.plan["label"].toString();
         p.setPen(palette().text().color());
-        p.drawText(4,16,num(high,4));p.drawText(4,height()-23,num(low,4));
-        p.drawText(45,height()-4,num(xs.first(),4));p.drawText(width()-56,height()-4,num(xs.last(),4));
-        bool heat=ys.size()>1;
+        const auto title=heat?(metricName+"  ("+yName+" / "+xName+")"):metricName;
+        p.drawText(QRect(48,1,dx,fh+2),Qt::AlignLeft,p.fontMetrics().elidedText(title,Qt::ElideRight,dx));
+        p.drawText(4,topPad+fh-2,num(heat?ys.last():high,4));p.drawText(4,height()-botPad,num(heat?ys.first():low,4));
+        p.drawText(48,height()-3,num(xs.first(),4));
+        p.drawText(QRect(48,height()-fh-2,dx,fh+2),Qt::AlignCenter,p.fontMetrics().elidedText(xName,Qt::ElideMiddle,qMax(20,dx-90)));
+        p.drawText(width()-rightPad-44,height()-3,num(xs.last(),4));
+        if(heat){
+            for(int k=0;k<dy;++k){
+                double norm=1.-double(k)/qMax(1,dy-1);
+                p.setPen(QColor::fromHsvF(.55-.48*norm,.77,.85));
+                p.drawLine(width()-rightPad+6,topPad+k,width()-6,topPad+k);
+            }
+        }
         p.setPen(QPen(QColor("#128985"),1.8));QPointF prev;
         for(auto elem:list){
             auto obj=elem.toObject();double x=obj["x"].toDouble(),y=obj["y"].toDouble(),v=obj["value"].toDouble();
@@ -66,11 +96,11 @@ public:
             if(!obj["value"].isDouble()){points<<QPointF(-100,-100);continue;}
             if(heat){
                 double a=double(dx)/xs.size(),b=double(dy)/ys.size();
-                QRectF cell(48+a*xs.indexOf(x),12+b*(ys.size()-1-ys.indexOf(y)),a,b);
+                QRectF cell(48+a*xs.indexOf(x),topPad+b*(ys.size()-1-ys.indexOf(y)),a,b);
                 p.fillRect(cell,QColor::fromHsvF(.55-.48*norm,.77,.85));points<<cell.center();
                 if(a>48&&b>18){p.setPen(Qt::white);p.drawText(cell,Qt::AlignCenter,num(v,4));}
             }else{
-                QPointF q(48+dx*(xs.last()>xs.first()?(x-xs.first())/(xs.last()-xs.first()):.5),12+(1-norm)*dy);
+                QPointF q(48+dx*(xs.last()>xs.first()?(x-xs.first())/(xs.last()-xs.first()):.5),topPad+(1-norm)*dy);
                 if(!prev.isNull())p.drawLine(prev,q);p.setBrush(QColor("#128985"));p.drawEllipse(q,4,4);prev=q;points<<q;
             }
         }
@@ -101,6 +131,34 @@ void NeuronLabWorkspace::setupSeries(){
     s.metric=combo({"max","min","t max, ms","N","Hz","ISI, ms","Latency, ms","RMSE","φ, °","ΔV / ΔV ref"});
     auto options=line(l);options->addWidget(s.metric);options->addWidget(new QLabel(trLab("Повторы","Repeats")));
     s.repeats=new QSpinBox;s.repeats->setRange(1,1000);options->addWidget(s.repeats);
+    s.planSummary=new QLabel;s.planSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    l->addWidget(s.planSummary);
+    auto updatePreview=[this]{
+        auto& s=series;
+        if(s.x->currentText().isEmpty()||s.xs->text().trimmed().isEmpty()){
+            s.planSummary->setText(trLab("Укажите ось X и значения для расчёта серии.","Set X axis and values to plan a series."));
+            return;
+        }
+        try{
+            const int k=s.kind->currentIndex();
+            const auto xv=range(s.xs->text(),k);
+            const bool two=!s.y->currentText().isEmpty();
+            const auto yv=two?range(s.ys->text(),k):QVector<double>{0};
+            if(k==3&&(!two||xv.size()!=yv.size())){
+                s.planSummary->setText(trLab("Для парного режима X и Y должны иметь одинаковую длину.","Paired mode requires X and Y of equal length."));
+                return;
+            }
+            const qint64 n=qint64(xv.size())*(k==3?1:yv.size())*s.repeats->value();
+            s.planSummary->setText(trLab("Будет запущено: %1 %2","Planned runs: %1 %2")
+                .arg(n).arg(two&&k!=3?QString("(%1 × %2 × %3)").arg(xv.size()).arg(yv.size()).arg(s.repeats->value()):QString()));
+        }catch(const std::exception& e){
+            s.planSummary->setText(QString::fromUtf8(e.what()));
+        }
+    };
+    for(auto box:{s.x,s.y,s.kind})connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,[updatePreview]{updatePreview();});
+    for(auto edit:{s.xs,s.ys})connect(edit,&QLineEdit::textChanged,this,[updatePreview]{updatePreview();});
+    connect(s.repeats,qOverload<int>(&QSpinBox::valueChanged),this,[updatePreview]{updatePreview();});
+    updatePreview();
     auto h=line(l);
     button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries");
     button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries");
@@ -109,9 +167,10 @@ void NeuronLabWorkspace::setupSeries(){
     s.family=new QCheckBox(trLab("Семейство откликов · до 12 точек","Trace family · up to 12 points"));
     l->addWidget(s.family);
     connect(s.family,&QCheckBox::toggled,this,[this](bool show){
-        series.curves.clear();series.chart->update();
+        series.curves.clear();series.curveLabels.clear();series.chart->update();
         if(!show)return;
         guard([&]{
+            const bool two=!series.plan["y"].toString().isEmpty();
             for(auto val:series.plan["points"].toArray()){
                 if(series.curves.size()>=12)break;
                 auto obj=val.toObject();if(!obj["done"].toBool())continue;
@@ -127,6 +186,9 @@ void NeuronLabWorkspace::setupSeries(){
                     line<<QPointF(t.time(a,c),t.val(a,c));if(b!=a)line<<QPointF(t.time(b,c),t.val(b,c));
                 }
                 series.curves.append(line);
+                auto tag=num(obj["x"].toDouble(),4);
+                if(two)tag+="/"+num(obj["y"].toDouble(),4);
+                series.curveLabels.append(tag);
             }
             series.chart->update();
         });
@@ -148,6 +210,14 @@ void NeuronLabWorkspace::seriesPreset(){
     if(s.preset->currentIndex()==6&&!node(model.model,"NMotor.Dendrite1_3.InhSynapse1").isNull()){
         // Independent, delayed inhibition. Keep the historical closed-loop copy in undo history.
         if(node(model.model,"Inhibitor1").isNull()){
+            if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST") &&
+               QMessageBox::question(this,trLab("План «Торможение»","Inhibition preset"),
+                   trLab("План «Торможение» разомкнёт возвратную связь на рабочей копии и подключит независимый тормозной генератор Inhibitor1. Продолжить?",
+                         "The Inhibition preset will break the feedback loop on the working copy and connect an independent Inhibitor1 source. Continue?"),
+                   QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Yes)!=QMessageBox::Yes){
+                s.preset->setCurrentIndex(0);
+                return;
+            }
             change([&](Project& p){
                 auto source=cloneInhibitor(p);
                 disconnectIf(p.model,[](Link link){return link.b=="NMotor.Dendrite1_3.InhSynapse1"&&link.input=="Input";});

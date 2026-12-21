@@ -48,7 +48,6 @@ void NeuronLabWorkspace::setupWork(){
     auto report=new LabMenuButton(trLab("Отчёт","Export"));
     auto formats=new QMenu(report);report->setMenu(formats);bar->addWidget(report);
     for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});});
-    formats->addSeparator();formats->addAction(trLab("В проектировщик на копии","Open copy in Designer"),this,[this]{guard([&]{designer();});});
     bar->addStretch();l->addWidget(strip(tool));
     auto header=line(l);name=new QLabel;name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(name,1);
     view=combo({trLab("Эксперимент","Experiment"),trLab("Наблюдение","Monitor"),trLab("Сравнение","Compare"),trLab("Исследование","Research"),trLab("Разбор статьи","Article"),trLab("Схема","Diagram")});
@@ -81,6 +80,7 @@ void NeuronLabWorkspace::setupWork(){
     });
     article.text->setOpenLinks(false);
     auto evidence=line(lesson);
+    evidence->addWidget(new QLabel(trLab("Опора:","Reference:")));
     button(evidence,"NeuroModeler",[this]{
         const auto key=card["name"].toString();
         require(!findCard(key).isEmpty(),"No reference");
@@ -90,7 +90,8 @@ void NeuronLabWorkspace::setupWork(){
         require(!card["companion"].toObject().isEmpty(),trLab("Нет подтверждённого ряда Simulink","No matched Simulink series"));
         setReference(assets()+"/References/"+card["name"].toString()+"-sim.json");
     },"matlab");
-    button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();});
+    auto* repeatBtn=button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();});
+    repeatBtn->setToolTip(trLab("Запустить расчёт текущей рабочей копии и сравнить с опорой","Run the working copy and compare with reference"));
     setupSeries();
     auto results=panel(tabs,trLab("Итоги","Results"));
     cmp.results=grid({trLab("Показатель","Metric"),trLab("Значение","Value")});
@@ -107,6 +108,15 @@ void NeuronLabWorkspace::setupWork(){
     auto choices=line(controls);cmp.input=combo();cmp.other=combo();
     choices->addWidget(new QLabel(trLab("Стимул","Input")));choices->addWidget(cmp.input,2);
     choices->addWidget(new QLabel(trLab("Опора","Reference")));choices->addWidget(cmp.other,3);
+    cmp.pinRef=button(choices,trLab("В опору","Pin ref."),[this]{
+        require(record.count()>0,trLab("Сначала выполните расчёт","Run a calculation first"));
+        reference=record;
+        reference.origin=trLab("Закреплённый расчёт","Pinned run");
+        refPath=directory;
+        bindTrace();cmp.overlay->setChecked(true);
+        setStatus(trLab("Текущий расчёт назначен опорой для сравнения","Current run pinned as reference"));
+    },"pinReference");
+    cmp.pinRef->setToolTip(trLab("Назначить текущий расчёт опорой для сравнения следующих прогонов","Pin the current run as reference for comparing subsequent runs"));
     button(choices,trLab("Выбрать…","Choose…"),[this]{
         auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"*.json *.csv *.tsv *.log *.txt");
         if(!f.isEmpty())setReference(f);
@@ -162,6 +172,8 @@ void NeuronLabWorkspace::showDiagramPlot(){
         prefs.setValue("diagramSplit",charts->saveState());
     signalsBar->setVisible(graph);
     plot->setVisible(graph);
+    cmp.summary->setVisible(graph);
+    limitsBar->setVisible(graph && height()>=700);
     if(graph){
         if(!charts->restoreState(prefs.value("diagramSplit").toByteArray())||
            charts->sizes().value(1)<50||charts->sizes().value(2)<60){
@@ -186,8 +198,9 @@ void NeuronLabWorkspace::layoutView(){
     // reapply the article's interval or the comparison's default overlay.
     const bool resume=from==5 && (index==previousView || floating);
     diagramButton->setChecked(dedicated||floating);
-    limitsBar->setVisible(!dedicated);
-    cmp.summary->setVisible(!dedicated);info->setVisible(!dedicated);
+    const bool showPlot=!dedicated || diagram->withPlot->isChecked();
+    limitsBar->setVisible(!dedicated || (showPlot && height()>=700));
+    cmp.summary->setVisible(showPlot);info->setVisible(!dedicated);
     if(dedicated){
         if(from>=0&&from!=5){
             previousView=from;
@@ -345,6 +358,7 @@ void NeuronLabWorkspace::buttons(){
     for(auto b:{back,saveButton,reset})b->setEnabled(!active);
     rate->setEnabled(ready&&!active);play->setEnabled(available);step->setEnabled(available);
     pause->setEnabled(active&&!paused);stop->setEnabled(active);
+    if(cmp.pinRef)cmp.pinRef->setEnabled(!active&&record.count()>0);
     for(auto i:{0,1,3})tabs->widget(i)->setEnabled(ready&&!active);
 }
 void NeuronLabWorkspace::clearRun(){

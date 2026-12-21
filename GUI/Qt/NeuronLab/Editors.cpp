@@ -173,23 +173,42 @@ void NeuronLabWorkspace::setupEditor(){
     ed.pair->setToolTip("MembraneCapacity, MembraneResistance, SynapseResistance, FeedbackCoefficient, SecretionTC, DissociationTC");l->addWidget(ed.pair);
     auto h=line(l);
     button(h,"↶",[this]{undo(false);})->setFixedWidth(44);button(h,"↷",[this]{undo(true);})->setFixedWidth(44);
-    button(h,trLab("Всё","All"),[this]{change([&](Project& p){p=original.clone();});});
-    button(h,trLab("Значение","Value"),[&]{
+    auto* resetAll=button(h,trLab("Сбросить всё","Reset all"),[this]{change([&](Project& p){p=original.clone();});});
+    resetAll->setToolTip(trLab("Вернуть все параметры и структуру к исходной копии","Restore all parameters and structure to the original copy"));
+    auto* resetVal=button(h,trLab("Сбросить","Reset"),[&]{
         int i=ed.props->currentRow();if(i<0)return;auto key=ed.props->item(i,0)->data(Qt::UserRole).toString();
         auto v=original.get(key);if(!v.isEmpty())change([&](Project& p){p.set(key,v);});
     });
+    resetVal->setToolTip(trLab("Вернуть выбранный параметр к исходному значению","Restore the selected parameter to its original value"));
     ed.action=combo({trLab("Копировать клетку или генератор","Duplicate cell or source"),trLab("Удлинить / добавить ветвь","Extend / branch"),
         trLab("Добавить участок сомы","Add soma section"),trLab("Добавить возбуждающий синапс","Add excitatory synapse"),
         trLab("Добавить тормозной синапс","Add inhibitory synapse"),trLab("Удалить выбранный элемент","Remove selected item"),
         trLab("Химическая связь →","Chemical connection →"),trLab("Взаимное возбуждение ↔","Reciprocal excitation ↔"),
         trLab("Тормозная связь →","Inhibitory connection →"),trLab("Электрическая связь →","Electrical connection →"),
         trLab("Разорвать связь →","Disconnect →")});
-    l->addWidget(ed.action);ed.source=combo();ed.dest=combo();auto link=line(l);link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
+    l->addWidget(ed.action);
+    ed.targetNote=new QLabel;ed.targetNote->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    l->addWidget(ed.targetNote);
+    ed.linkRow=new QWidget;auto link=new QHBoxLayout(ed.linkRow);link->setContentsMargins(0,0,0,0);
+    ed.source=combo();ed.dest=combo();
+    link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
+    l->addWidget(ed.linkRow);
+    auto syncActionMode=[this]{
+        const bool binary=editor.action->currentIndex()>=6;
+        editor.linkRow->setVisible(binary);
+        editor.targetNote->setVisible(!binary);
+        const auto target=editor.nodes->currentText();
+        const auto txt=trLab("Цель: ","Target: ")+(target.isEmpty()?trLab("не выбрана","none"):target);
+        editor.targetNote->setText(editor.targetNote->fontMetrics().elidedText(txt,Qt::ElideMiddle,qMax(120,editor.targetNote->width())));
+        editor.targetNote->setToolTip(txt);
+    };
+    connect(ed.action,qOverload<int>(&QComboBox::currentIndexChanged),this,[syncActionMode]{syncActionMode();});
     button(l,trLab("Применить к копии","Apply on copy"),[this]{transform();},"applyStructure");
     ed.watch=new QLineEdit;ed.watch->setPlaceholderText(trLab("Доп. выходы через |","Additional outputs, separated by |"));l->addWidget(ed.watch);
-    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this](QString key){selection=key;properties();scheme->update();
+    connect(ed.nodes,&QComboBox::currentTextChanged,this,[this,syncActionMode](QString key){selection=key;syncActionMode();properties();scheme->update();
         if(diagram){diagram->canvas->selectPath(key);diagram->pin->setEnabled(diagram->canvas->nodes.contains(key));
             diagram->pin->setChecked(diagram->pinned.contains(key));diagram->readout();}});
+    syncActionMode();
     connect(ed.more,&QCheckBox::toggled,this,[this]{properties();});
     connect(ed.find,&QLineEdit::textChanged,this,[this]{properties();});
     connect(ed.props,&QTableWidget::currentCellChanged,this,[&](int i,int,int,int){

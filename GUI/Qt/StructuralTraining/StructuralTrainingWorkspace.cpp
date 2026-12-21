@@ -150,6 +150,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     actions->setFocusPolicy(Qt::ClickFocus);
     actions->setAccessibleName(trText("Управление обучением","Training controls"));
     layout->addWidget(actions);
+    historicalBar=new QWidget;
+    historicalBar->setObjectName("historicalBanner");
+    historicalBar->setProperty("helpTopic","training-history.html#steps");
+    historicalBar->hide();
+    layout->addWidget(historicalBar);
     auto tool=[this](const char* id, const QString& text, const QString& help={}) {
         auto* b=button(id,text,help);
         b->setAutoRepeat(false);
@@ -255,7 +260,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     scores=grid("thresholdSweep",{"θ","TP","TN","FP","FN","BA"});
     t->addWidget(scores,1);
     t->addWidget(apply); t->addWidget(test);
-    monitor->tabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
+    thresholdPage->setProperty("helpTopic","training-results.html#threshold");
+    monitor->recognitionSubTabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
 
     auto* results=new QWidget;
     auto* rl=new QVBoxLayout(results);
@@ -273,16 +279,16 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     rl->addWidget(fullTraces);
     auto* recover=button("restoreRun",trText("Загрузить выбранную структуру","Load selected structure"));
     rl->addWidget(recover);
-    monitor->tabs->addTab(scroller(results),trText("Эксперименты","Experiments"));
-    auto* topology=new QWidget;
-    auto* mapLayout=new QVBoxLayout(topology);
-    auto* legend=new QLabel(trText("Нажми на прототип, чтобы открыть его структуру. Выбери выход, чтобы увидеть его тормозные связи. Цветом отмечен последний ответ.",
-        "Select a prototype for its structure or an output for its inhibitory links. Filled nodes fired in the last response."));
-    legend->setWordWrap(true);
-    mapLayout->addWidget(legend);
-    mapLayout->addWidget(scroller(monitor->networkMap),1);
-    monitor->tabs->addTab(topology,trText("Сеть","Network"));
-    monitor->tabs->setTabVisible(7,false);
+    auto* archivePage=new QWidget;
+    auto* al=new QVBoxLayout(archivePage);
+    al->setContentsMargins(2,3,2,2);
+    archiveSubTabs=new QTabWidget;
+    archiveSubTabs->setObjectName("archiveViews");
+    archiveSubTabs->setDocumentMode(true);
+    archiveSubTabs->addTab(scroller(results),trText("Запуски","Runs"));
+    archiveSubTabs->tabBar()->setVisible(false);
+    al->addWidget(archiveSubTabs,1);
+    monitor->tabs->addTab(archivePage,trText("Эксперименты","Experiments"));
     auto* footer=new QHBoxLayout;
     statusLabel=new QLabel;statusLabel->setObjectName("trainingStatus");
     statusLabel->setWordWrap(true);
@@ -411,8 +417,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         patterns->findChild<QTableWidget*>("patterns")->setFocus();
     });
     const QStringList topics{"training-plots.html","training-results.html#structure","training-results.html#iterations",
-        "training-results.html#recognition","training-parameters.html","training-results.html#threshold",
-        "training-results.html#archive","training-results.html#network"};
+        "training-results.html#recognition","training-parameters.html","training-results.html#archive"};
     for(int i=0;i<topics.size() && i<monitor->tabs->count();++i)
         monitor->tabs->widget(i)->setProperty("helpTopic",topics[i]);
     connect(monitor->tabs,&QTabWidget::currentChanged,this,[this](int i){
@@ -487,13 +492,17 @@ void StructuralTrainingWorkspace::arrange()
         leftPanel->show();
         panes->setSizes(splitSizes.isEmpty()?QList<int>{335,width()-355}:splitSizes);
     }
+    datasetButton->setVisible(compact);
     monitor->updateNavigation();
     // Geometry depends on available width and font metrics only. Never pack by
     // current caption, enabled state or progress of a running experiment.
     const int space=width()-16, gap=5;
     int lineHeight=32;
     QVector<int> widths;
+    int visibleCount=0;
     for(auto* b:commands){
+        if(b->isHidden()){widths<<0;continue;}
+        ++visibleCount;
         b->ensurePolished();
         auto fm=b->fontMetrics();
         int label=fm.horizontalAdvance(b->text());
@@ -503,15 +512,16 @@ void StructuralTrainingWorkspace::arrange()
         widths<<qMax(56,label+26+arrow);
         lineHeight=qMax(lineHeight,fm.height()+16);
     }
-    int total=(commands.size()-1)*gap+10;
+    int total=qMax(0,visibleCount-1)*gap+10;
     for(auto w:widths)total+=w;
     int x=0,y=0;
     // Keep the four run controls together; put results and utility
     // commands on a new line as a group when the full row does not fit.
     for(int i=0;i<commands.size();++i){
+        if(commands[i]->isHidden())continue;
         const int group=i==4?8:i==8?10:i;
         int span=0;
-        for(int j=i;j<group;++j)span+=widths[j]+(j==i?0:gap);
+        for(int j=i;j<group;++j)if(!commands[j]->isHidden())span+=widths[j]+(span?gap:0);
         if(x && ((i==4 && total>space) || (span<=space && x+span>space) || x+widths[i]>space)){
             x=0;y+=lineHeight+gap;
         }
@@ -520,12 +530,33 @@ void StructuralTrainingWorkspace::arrange()
         if(i==3 || i==7)x+=5;
     }
     actions->setFixedHeight(y+lineHeight);
+    int histHeight=0;
+    if(historicalBar && historicalBar->isVisible()){
+        int hx=0,hy=0,hLine=30;
+        QList<QPushButton*> visibleHist;
+        QVector<int> hw;
+        for(auto* b:historicalCommands){
+            if(b->isHidden())continue;
+            b->ensurePolished();
+            auto fm=b->fontMetrics();
+            hw<<qMax(56,fm.horizontalAdvance(b->text())+24);
+            hLine=qMax(hLine,fm.height()+14);
+            visibleHist.append(b);
+        }
+        for(int i=0;i<visibleHist.size();++i){
+            if(hx && hx+hw[i]>space){hx=0;hy+=hLine+gap;}
+            visibleHist[i]->setGeometry(hx,hy,hw[i],hLine);
+            hx+=hw[i]+gap;
+        }
+        histHeight=visibleHist.isEmpty()?0:(hy+hLine);
+        historicalBar->setFixedHeight(histHeight);
+    }
     // Keep room for a scrollable viewport even in a small dock. Qt otherwise
     // compresses the space between fixed widgets when a status message wraps.
     const int footerHeight=fontMetrics().lineSpacing()*2+6;
     statusLabel->setFixedHeight(footerHeight);
     setMinimumHeight(qMax(270,top+headHeight+(stacked?headHeight+4:0)+
-                          actions->height()+footerHeight+72+32));
+                          actions->height()+histHeight+footerHeight+72+32));
 
 }
 
@@ -682,7 +713,7 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& saved)
         if(QFileInfo::exists(link))writeFile(link,QJsonDocument(study).toJson());
     }
     updateComparison();controls();
-    if(action=="epochs"||action=="pca")monitor->tabs->setCurrentWidget(comparisonPage);
+    if(action=="epochs"||action=="pca"){monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);}
     if(card["fromUnit"].toBool())setStatus("ready",trText("С единичной структуры · ","Unit graph · ")+
         params->compatibility->currentText()+trText(" · «Обучить» выполняет весь протокол"," · Train runs the full protocol"));
     title->setToolTip(card["title"].toString());
@@ -711,17 +742,17 @@ void StructuralTrainingWorkspace::reload()
         if(network) {protocol->clear();protocol->addItem(trText("Все прототипы","All prototypes"));}
         else while(protocol->count()>2) protocol->removeItem(protocol->count()-1);
     }
-    monitor->tabs->setTabEnabled(5,view.kind!=ModelKind::PCA);
+    monitor->recognitionSubTabs->setTabEnabled(1,view.kind!=ModelKind::PCA);
     monitor->tabs->setTabEnabled(4,view.kind!=ModelKind::PCA);
     findChild<QWidget*>("networkSweep")->setVisible(network);
     sweepAxis->setEnabled(view.kind==ModelKind::Multiclass);
     if(view.kind!=ModelKind::Multiclass) sweepAxis->setCurrentIndex(0);
-    monitor->tabs->setTabVisible(7,network);
     monitor->updateNavigation();
     if(network)
     {
         monitor->signalsBox->setCurrentIndex(6);
-        monitor->tabs->setCurrentIndex(7);
+        monitor->tabs->setCurrentIndex(1);
+        monitor->structureSubTabs->setCurrentIndex(1);
     }
     loaded=true;
     candidate.reset();
@@ -1047,6 +1078,7 @@ void StructuralTrainingWorkspace::verify(bool testSet)
     activateLiveRun();
     queue.back().finish=true;
     monitor->tabs->setCurrentIndex(3);
+    monitor->recognitionSubTabs->setCurrentIndex(0);
     schedule();
 }
 void StructuralTrainingWorkspace::calibrate()
@@ -1396,7 +1428,8 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
     run.study=displayStudy(run.study,configs);
     if(!run.study.isEmpty() && study.isEmpty())configureStudy(run.study);
     refreshRuns();displayRun(currentRun);
-    monitor->tabs->setCurrentIndex(6);
+    monitor->tabs->setCurrentIndex(5);
+    archiveSubTabs->setCurrentIndex(0);
     setStatus("ready",trText("Открыт архив. Для восстановления выбери загрузку структуры.",
         "Archive open. Use Load selected structure to restore it."));
 }
@@ -1463,7 +1496,7 @@ QString copyTrainingTemplate(RDK::UApplication* app,const QString& key)
 }
 QString copyTrainingProject(RDK::UApplication* app,const QString& source,const QString& key)
 {
-    const auto base=configPath(app)+"/Users/StructuralTraining";
+    const auto base=trainingUserPath(configPath(app));
     require(QDir().mkpath(base),base);
     QTemporaryDir dest(base+"/"+key+"-XXXXXX");
     require(dest.isValid(),dest.errorString());

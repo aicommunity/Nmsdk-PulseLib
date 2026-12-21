@@ -127,13 +127,18 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     connect(backend,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{visibility();});
     connect(equal,&QCheckBox::toggled,this,[this]{visibility();});
 }
+void NeuronParametersWidget::setReadOnly(bool ro)
+{
+    readOnly=ro;
+    visibility();
+}
 void NeuronParametersWidget::visibility()
 {
     const bool classifier=kind==ModelKind::Multiclass || kind==ModelKind::Spike || kind==ModelKind::PCA;
     const bool trainer=kind==ModelKind::Trainer || (classifier && backend->currentIndex()==1);
     classifierBox->setVisible(classifier);
     compatibilityBox->setVisible(kind==ModelKind::Learner);
-    fields["OrThreshold"]->setEnabled(kind==ModelKind::Multiclass);
+    fields["OrThreshold"]->setEnabled(!readOnly && kind==ModelKind::Multiclass);
     trainerBox->setVisible(trainer);
     auto* model=qobject_cast<QStandardItemModel*>(start->model());
     if(model)
@@ -146,10 +151,21 @@ void NeuronParametersWidget::visibility()
     const auto init=Initial(start->currentIndex());
     manualBox->setVisible(init==Initial::Manual);
     const bool tunable=init==Initial::Manual || init==Initial::Unit;
-    for(auto key:{"Resistance","MembraneResistance","Capacity"}) fields[key]->setEnabled(tunable);
-    fields["SynapseResistanceStep"]->setEnabled(!equal->isChecked() || !tunable);
-    equal->setEnabled(tunable);
-    fields["Weight"]->setEnabled(init!=Initial::Existing);
+    for(auto it=fields.begin();it!=fields.end();++it){
+        it.value()->setReadOnly(readOnly);
+        if(it.key()=="OrThreshold")continue;
+        if(it.key()=="Resistance"||it.key()=="MembraneResistance"||it.key()=="Capacity")it.value()->setEnabled(!readOnly && tunable);
+        else if(it.key()=="SynapseResistanceStep")it.value()->setEnabled(!readOnly && (!equal->isChecked() || !tunable));
+        else if(it.key()=="Weight")it.value()->setEnabled(!readOnly && init!=Initial::Existing);
+        else it.value()->setEnabled(!readOnly);
+    }
+    start->setEnabled(!readOnly);
+    backend->setEnabled(!readOnly);
+    lateral->setEnabled(!readOnly);
+    normalization->setEnabled(!readOnly);
+    equal->setEnabled(!readOnly && tunable);
+    manual->setEditTriggers(readOnly?QAbstractItemView::NoEditTriggers:
+        (QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed));
 }
 void NeuronParametersWidget::resizeInputs(int n)
 {

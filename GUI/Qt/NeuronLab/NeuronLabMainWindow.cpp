@@ -72,6 +72,10 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
             if(!dest.isEmpty())workspace->archive(dest+"/NeuronLab-"+stamp(),trLab("Экспорт","Export"));
         });
     });
+    experiments->addSeparator();
+    experiments->addAction(trLab("Открыть копию в проектировании","Open copy in Designer"),this,[this]{
+        workspace->guard([this]{workspace->designer();});
+    });
     auto* help=menuBar()->addMenu(trLab("Справка","Help"));
     help->setObjectName("menuAbout");
     auto* manual=new UContextHelp(this,nullptr,"neuron-lab.html",russian()?"ru":"en");
@@ -138,10 +142,8 @@ void NeuronLabWorkspace::setupCatalog(){
         if(!f.isEmpty())openFile(f);
     },"open");
     c.recentButton=button(actions,trLab("Мои исследования","My research"),[this]{
-        recent();auto& c=catalog;
-        if(!c.history->count()){c.recentButton->setChecked(false);QDesktopServices::openUrl(QUrl::fromLocalFile(home()));return;}
-        c.history->setVisible(c.recentButton->isChecked());
-        if(c.history->isVisible()){c.history->setFocus();c.history->setCurrentRow(0);}
+        recent();
+        catalog.openHistoryTab(catalog.recentButton->isChecked());
     });
     c.recentButton->setCheckable(true);
     recent();
@@ -156,6 +158,11 @@ void NeuronLabWorkspace::recent(){
         auto label=meta["name"].toString()+"  ·  "+meta["state"].toString()+"  ·  "+run.lastModified().toString("dd.MM.yy HH:mm");
         catalog.history->addStudy(label,file);
     }
+    if(!catalog.history->count()){
+        auto* placeholder=new QListWidgetItem(trLab("Здесь появятся сохранённые расчёты и серии","Saved runs and series will appear here"),catalog.history);
+        placeholder->setFlags(Qt::NoItemFlags);
+    }
+    if(catalog.kind && catalog.kind->currentIndex()==4)catalog.refreshCatalog();
 }
 void NeuronLabWorkspace::openCatalogExperiment(const QJsonObject& entry,QString topicId){
     Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());

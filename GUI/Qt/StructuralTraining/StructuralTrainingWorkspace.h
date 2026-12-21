@@ -47,7 +47,8 @@ private:
     void arrange();
     QGridLayout* headline;
     QWidget* actions=nullptr;
-    QList<QPushButton*> commands;
+    QWidget* historicalBar=nullptr;
+    QList<QPushButton*> commands,historicalCommands;
     QList<int> splitSizes;
     int previousTab=1;
     bool returnStepFocus=false;
@@ -92,10 +93,12 @@ private:
     void releaseChannel();
     void undoSnapshot();
     QJsonObject study;
+    QTabWidget* archiveSubTabs=nullptr;
     experiments::ExperimentComparisonWidget* comparisonPage=nullptr;
+    QCheckBox* allColumns=nullptr;
     QProcess* consoleProcess=nullptr;
     QWidget *trialTools=nullptr,*sampleTools=nullptr;
-    QPushButton *nextStage,*nextAnswer,*consoleButton,*reopen;
+    QPushButton *nextStage=nullptr,*nextAnswer=nullptr,*consoleButton=nullptr,*reopen=nullptr,*unlockButton=nullptr;
     QSpinBox *sampleStage,*sampleNumber;
     bool nativeRunning=false;
     int nativeUntil=0;

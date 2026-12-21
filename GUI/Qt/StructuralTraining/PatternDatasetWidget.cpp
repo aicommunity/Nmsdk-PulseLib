@@ -197,6 +197,7 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     setObjectName("patternDataset");setProperty("helpTopic","training-data.html");
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
+    layout->setSpacing(3);
     auto* top=new QHBoxLayout;
     auto* add=button("addPattern","+",trText("Новый паттерн","New pattern"));
     auto* edit=button("editPattern",trText("Изменить","Edit"));
@@ -215,12 +216,12 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     table->setItemDelegateForColumn(2,new CategoryEditor(table));
     table->setItemDelegateForColumn(3,new CategoryEditor(table));
     table->verticalHeader()->setVisible(false);
-    table->setMinimumSize(142,78);
+    table->setMinimumSize(142,64);
     raster=new TrainingPlot("spikeEditor");
     auto* split=new QSplitter(Qt::Vertical);
     split->setChildrenCollapsible(false);
     split->addWidget(table); split->addWidget(scroller(raster));
-    split->setSizes({215,220});
+    split->setSizes({185,175});
     layout->addWidget(split,1);
     auto* entry=new QHBoxLayout;
     entry->setSpacing(3);
@@ -269,6 +270,8 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     status=new QLabel;
     status->setObjectName("datasetStatus");
     status->setWordWrap(true);
+    status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Minimum);
+    status->setMinimumHeight(status->fontMetrics().lineSpacing()*2+4);
     layout->addWidget(status);
 
     auto action=[this,menu](const QString& name,std::function<void()> fn,QKeySequence key={}){
@@ -358,6 +361,7 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
         delay->setFocus();delay->selectAll();
     };
     raster->moved=[this](int i,double seconds){
+        if(readOnly)return;
         act([&]{changeSpike(i,seconds);});
     };
     auto open=[this](bool raw){
@@ -457,13 +461,22 @@ bool PatternDatasetWidget::detach(const SpikePattern& row)
     connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
     return confirm.exec()==QDialog::Accepted;
 }
+void PatternDatasetWidget::setReadOnly(bool ro)
+{
+    readOnly=ro;
+    table->setEditTriggers(ro?QAbstractItemView::NoEditTriggers:
+        (QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed));
+    for(auto id:{"addPattern","editPattern","datasetMenu"})
+        if(auto* b=findChild<QPushButton*>(id))b->setEnabled(!ro);
+    syncSpike();
+}
 void PatternDatasetWidget::syncSpike()
 {
     delay->setProperty("invalidDelay",false);
     delay->setAccessibleDescription({});
     const int i=spikeInput->currentIndex();
     const bool ok=i>=0 && spikeRow->currentIndex()>=0;
-    delay->setEnabled(ok);applyDelay->setEnabled(ok);
+    delay->setEnabled(ok && !readOnly);applyDelay->setEnabled(ok && !readOnly);
     raster->highlight(spikeRow->currentIndex(),i);
     if(!ok){delay->clear();return;}
     const auto& row=dataset.rows.at(spikeRow->currentData().toInt());
@@ -478,7 +491,7 @@ void PatternDatasetWidget::syncSpike()
 }
 void PatternDatasetWidget::changeSpike(int input,double value)
 {
-    if(input<0 || spikeRow->currentIndex()<0)return;
+    if(readOnly || input<0 || spikeRow->currentIndex()<0)return;
     int i=spikeRow->currentData().toInt();
     require(qIsFinite(value) && value>=0,trText("Задержка должна быть неотрицательной","Delay must be nonnegative"));
     const auto& row=dataset.rows.at(i);

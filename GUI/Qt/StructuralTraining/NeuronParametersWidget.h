@@ -17,12 +17,14 @@ public:
     double outputThreshold() const;
     void outputThreshold(double v);
     double window() const;
+    void setReadOnly(bool ro);
     std::function<void(double)> stepChanged;
     QComboBox* start;
     QComboBox* backend;
     QComboBox* compatibility;
 private:
     ModelKind kind=ModelKind::Learner;
+    bool readOnly=false;
     QCheckBox *lateral,*equal;
     QComboBox *normalization;
     QMap<QString,QLineEdit*> fields;

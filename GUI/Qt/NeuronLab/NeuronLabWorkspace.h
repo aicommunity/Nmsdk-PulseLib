@@ -34,13 +34,15 @@ struct ExperimentComparisonWidget {
     QDoubleSpinBox *left,*right;
     QLabel* summary;
     QCheckBox *overlay,*zoom,*difference;
+    QPushButton* pinRef=nullptr;
     QTableWidget* results;
 };
 struct NeuronStructureEditor {
     QComboBox *nodes,*source,*action,*dest;
     QLineEdit *find,*watch;
     QTableWidget* props;
-    QLabel* hint;
+    QLabel *hint,*targetNote=nullptr;
+    QWidget* linkRow=nullptr;
     QCheckBox *pair,*more;
     QVector<Project> undo,redo;
 };
@@ -61,7 +63,9 @@ struct ExperimentSeriesWidget {
     int index=-1;
     QWidget* chart;
     QCheckBox* family;
+    QLabel* planSummary=nullptr;
     QVector<QVector<QPointF>> curves;
+    QStringList curveLabels;
 };
 // Keep the menu indicator out of the caption even with compact styles
 // that center the label in the entire tool button.
