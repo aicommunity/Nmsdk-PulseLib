@@ -63,7 +63,7 @@ inline Baseline::Proposal balanceScales(Packet t) {
     return f;
 }
 
-inline QJsonObject trainSingle(bool axon, Packet t, int family) {
+inline QJsonObject trainSingle(bool axon, Packet t, int family,Baseline::Proposal* initial=nullptr) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
     int fallbackStep=0;
@@ -79,6 +79,7 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     } else if(family==9) {
         check(!axon,"packet_baseline");
         proposal=Selective::splitContacts(t,banks);
+        if(initial)*initial=proposal;
     } else if(family>=6 && family<=8) {
         if(axon) {
             extra=family==7 ? Selective::routedStem(t) : Selective::coupledStem(t);
@@ -186,10 +187,11 @@ inline QJsonObject trainStaged(Packet t) {
 }
 
 // D400. Determine attachments once, without changing any RC value.
-inline QJsonObject trainTransfer(Packet t,int family) {
+inline QJsonObject trainTransfer(Packet t,int family,const Baseline::Proposal* initial=nullptr) {
     Transfer::Translation r;
-    if(family==16)r=Transfer::translate(t);
-    const auto f=family==16 ? r.fit : family==15 ? Transfer::halfStep(t) : Transfer::fit(t);
+    if(family==16)r=initial?Transfer::translate(t,*initial):Transfer::translate(t);
+    const auto f=family==16 ? r.fit : family==15 ? Transfer::halfStep(t) :
+        initial ? Transfer::fit(t,*initial) : Transfer::fit(t);
     const auto& b=f.layout;
     const auto& s=f.quality.final;
     const bool separated=s.high-s.low>2*Reserve;
@@ -213,12 +215,51 @@ inline QJsonObject trainTransfer(Packet t,int family) {
     return result;
 }
 
+// D421. Only contact locations can change. Decide before calibration.
+inline QJsonObject trainFixed(Packet t) {
+    Baseline::Proposal initial;
+    auto first=trainSingle(false,t,9,&initial);
+    auto result=first;
+    int selected=9;
+    if(!first["separated"].toBool() && Transfer::jointShift(t,initial)) {
+        selected=14;
+        try {
+            result=trainTransfer(t,14,&initial);
+        } catch(const Transfer::EmptyInterval&) {
+            selected=16;
+            result=trainTransfer(t,16,&initial);
+        }
+    }
+    if(selected==9) {
+        auto q=result["request"].toObject();
+        if(!q.contains("branch_counts")) {
+            check(q["middle_contacts"].toInt()==1 && !q.contains("tip") &&
+                  q["resistance"].toDouble()==86e6 && q["shared_resistance"].toDouble()==86e6,
+                  "packet_fixed_geometry");
+            q.remove("middle_contacts");
+            q.remove("shared_resistance");
+            q["resistance"]=Selective::UnitResistance;
+            q["branch_counts"]=QJsonArray{0,4,4,4};
+            result["request"]=q;
+        }
+    }
+    result["selected_baseline"]=selected;
+    result["structural_trial"]=first["stability"];
+    result["structural_edits"]=first["edits"];
+    result["baseline"]=17;
+    return result;
+}
+
 // D349. Make the choice once, using only the training panel. The
 // calibration and test stages are never a reason to try another family.
 inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
     if(family==14 || family==15 || family==16) {
         check(!axon,"packet_baseline");
         return trainTransfer(t,family);
+    }
+    if(family==17) {
+        check(!axon,"packet_baseline");
+        return trainFixed(t);
     }
     if(family==13) {
         check(!axon,"packet_baseline");
