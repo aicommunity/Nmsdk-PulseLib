@@ -332,9 +332,28 @@ inline QJsonObject trainStructuralFirst(bool axon,Packet t) {
     return result;
 }
 
+inline QJsonObject trainCloseGroups(Packet t) {
+    auto f=Transfer::closeStructural(t);
+    const auto& b=f.layout;
+    const auto& s=f.quality.final;
+    const bool separated=s.high-s.low>2*Reserve;
+    QJsonArray ticks;
+    for(int k:t)ticks.append(k);
+    QJsonObject request{{"ticks",ticks},{"length",b.length},{"site",b.site},
+        {"tip_eighths",b.tip},{"middle_eighths",b.mid},{"resistance",b.nominal()},
+        {"threshold",separated?s.threshold():.99}};
+    return {{"baseline",21},{"stability",stabilityRecord(f.quality)},{"separated",separated},
+            {"request",request},{"edits",b.edits()},
+            {"tip_estimate",f.tip},{"middle_estimate",f.middle}};
+}
+
 // D349. Make the choice once, using only the training panel. The
 // calibration and test stages are never a reason to try another family.
 inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
+    if(family==21) {
+        check(!axon,"packet_baseline");
+        return trainCloseGroups(t);
+    }
     if(family==19)return trainStructuralFirst(axon,t);
     if(family==14 || family==15 || family==16) {
         check(!axon,"packet_baseline");

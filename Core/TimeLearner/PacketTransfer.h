@@ -284,7 +284,7 @@ inline bool singleShift(const Baseline::Proposal& f) {
            f.quality.proposals==1 && b.contacts==1 && !b.extension &&
            b.site>2 && b.length<512 && b.length>b.site+2;
 }
-inline SignedFit displace(Packet t,const Baseline::Proposal& base) {
+inline SignedFit estimateDisplacement(Packet t,const Baseline::Proposal& base) {
     check(singleShift(base),"packet_displacement_case");
     const auto p=stabilityPanel(t);
     const auto& b=base.model.b;
@@ -305,12 +305,98 @@ inline SignedFit displace(Packet t,const Baseline::Proposal& base) {
     f.tip=(h*e-b1*g)/det;
     f.middle=(a*g-h*c)/det;
     check(std::abs(f.tip)<2048 && std::abs(f.middle)<2048,"packet_displacement_bounds");
+    return f;
+}
+inline SignedFit displace(Packet t,const Baseline::Proposal& base) {
+    auto f=estimateDisplacement(t,base);
+    auto& q=f.layout;
+    const auto p=stabilityPanel(t);
     q.tip.quarters=int(std::round(f.tip));
     q.mid.quarters=int(std::round(f.middle));
     q.validate();
     f.quality.initial=base.quality.initial;
     f.quality.proposals=base.quality.proposals+1;
     for(int i=0;i<8;i++)f.quality.final.observe(displacedSignal(p[i],q).y,i);
+    return f;
+}
+// D444. Three equal conductances split into eight physical contacts each.
+// Only the two distal attachment groups move, by at most one section.
+struct CloseGroups {
+    static constexpr int units=8;
+    int length=0,site=0,tip=0,mid=0;
+    int end() const {return length+(tip>0)-(tip==-units);}
+    double nominal() const {return units*86e6;}
+    int edits() const {return std::abs(tip)+std::abs(mid);}
+    static int group(int j,int pos,int n) {
+        if(j==pos)return units-std::abs(n);
+        return (j==pos+(n>0)-(n<0))?std::abs(n):0;
+    }
+    int count(int j) const {
+        return group(j,length,tip)+group(j,site,mid)+units*(j==1);
+    }
+    int extra() const {
+        return tip && mid && std::abs(tip)<units && std::abs(mid)<units ?
+               site+(mid>0)-(mid<0) : 0;
+    }
+    void validate() const {
+        check(site>2 && site+2<length && length<512 && std::abs(tip)<=units &&
+              std::abs(mid)<=units,"packet_close_groups");
+    }
+    Curve signal(Packet t) const {
+        auto x=transmitter(t,Samples);
+        Curve y(x.size());
+        for(int j=end();j>=0;--j) {
+            const double g=count(j)*1.e7/nominal();
+            double v=0;
+            for(size_t k=0;k<y.size();++k) {
+                const double u=g*x[k];
+                v+=.2*(1+u)*(y[k]+u-(1+u)*v);
+                y[k]=v;
+            }
+        }
+        return y;
+    }
+};
+
+struct CloseFit {
+    CloseGroups layout;
+    Stability quality;
+    double tip=0,middle=0;
+};
+
+inline CloseFit closeStructural(Packet t) {
+    check(t[2]-t[1]<=60,"packet_close_interval");
+    Branch proximal;
+    proximal.site=1;
+    auto y=response(proximal,transmitter(t,1400),true);
+    const int anchor=peak(y,t[3]),third=peak(y,t[2],t[3]);
+    check(third>t[2] && third+1<t[3] && y[third]>std::max(y[third-1],y[third+1]),
+          "unresolved third reference");
+    Baseline::Proposal base;
+    auto& m=base.model;
+    m.dendrite=true;
+    m.b=innerContactGeometry(t,anchor,third);
+    auto& s=base.quality;
+    s.initial=s.final=Baseline::measure(m,t,Samples);
+    s.proposals=1;
+    CloseFit f;
+    auto& q=f.layout;
+    q={m.b.length,m.b.site,0,0};
+    q.validate();
+    f.quality.initial=s.initial;
+    if(s.final.high-s.final.low<=2*Reserve) {
+        const auto d=estimateDisplacement(t,base);
+        // d is in quarters of a section. One physical contact now weighs 1/8.
+        f.tip=d.tip*2;
+        f.middle=d.middle*2;
+        q.tip=int(std::round(f.tip));
+        q.mid=int(std::round(f.middle));
+        q.validate();
+        ++s.proposals;
+    }
+    f.quality.proposals=s.proposals;
+    const auto p=stabilityPanel(t);
+    for(int i=0;i<8;i++)f.quality.final.observe(q.signal(p[i]),i);
     return f;
 }
 } // namespace NMSDK::TimeLearner::ShortPacket::Transfer
