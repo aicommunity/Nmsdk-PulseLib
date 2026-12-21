@@ -215,8 +215,24 @@ inline QJsonObject trainTransfer(Packet t,int family,const Baseline::Proposal* i
     return result;
 }
 
+// D424. One signed placement after a failed single-contact transfer.
+inline QJsonObject trainDisplaced(Packet t,const Baseline::Proposal& initial) {
+    auto f=Transfer::displace(t,initial);
+    const auto& b=f.layout;
+    const auto& s=f.quality.final;
+    const bool separated=s.high-s.low>2*Reserve;
+    QJsonArray ticks;
+    for(int k:t)ticks.append(k);
+    QJsonObject request{{"ticks",ticks},{"length",b.tip.pos},{"site",b.mid.pos},
+        {"tip_quarters",b.tip.quarters},{"middle_quarters",b.mid.quarters},
+        {"resistance",b.nominal()},{"threshold",separated?s.threshold():.99}};
+    return {{"stability",stabilityRecord(f.quality)},{"separated",separated},
+            {"request",request},{"original_edits",initial.model.acceptedEdits},
+            {"edits",b.edits()},{"tip_estimate",f.tip},{"middle_estimate",f.middle}};
+}
+
 // D421. Only contact locations can change. Decide before calibration.
-inline QJsonObject trainFixed(Packet t) {
+inline QJsonObject trainFixed(Packet t,int family) {
     Baseline::Proposal initial;
     auto first=trainSingle(false,t,9,&initial);
     auto result=first;
@@ -229,6 +245,10 @@ inline QJsonObject trainFixed(Packet t) {
             selected=16;
             result=trainTransfer(t,16,&initial);
         }
+    }
+    if(family==18 && selected==9 && Transfer::singleShift(initial)) {
+        result=trainDisplaced(t,initial);
+        selected=18;
     }
     if(selected==9) {
         auto q=result["request"].toObject();
@@ -246,7 +266,7 @@ inline QJsonObject trainFixed(Packet t) {
     result["selected_baseline"]=selected;
     result["structural_trial"]=first["stability"];
     result["structural_edits"]=first["edits"];
-    result["baseline"]=17;
+    result["baseline"]=family;
     return result;
 }
 
@@ -257,9 +277,9 @@ inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
         check(!axon,"packet_baseline");
         return trainTransfer(t,family);
     }
-    if(family==17) {
+    if(family==17 || family==18) {
         check(!axon,"packet_baseline");
-        return trainFixed(t);
+        return trainFixed(t,family);
     }
     if(family==13) {
         check(!axon,"packet_baseline");
