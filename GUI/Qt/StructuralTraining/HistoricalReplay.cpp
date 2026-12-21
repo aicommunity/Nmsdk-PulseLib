@@ -43,7 +43,32 @@ void StructuralTrainingWorkspace::setupComparison(){
     if(comparisonPage)return;
     comparisonPage=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
     comparisonPage->setObjectName("studyComparison");comparisonPage->setProperty("helpTopic","training-history.html");
-    monitor->tabs->addTab(comparisonPage,trText("Сравнение","Comparison"));
+    archiveSubTabs->addTab(comparisonPage,trText("Сравнение с опорой","Reference comparison"));
+    archiveSubTabs->tabBar()->setVisible(true);
+    monitor->tabs->setTabText(5,trText("Сравнение","Comparison"));
+    auto histCommand=[&](QString label,QString id,auto fn){
+        auto b=new QPushButton(label,historicalBar);b->setObjectName(id);
+        b->setStyleSheet("QPushButton{min-width:0;padding:3px 8px;border-radius:4px;}");
+        connect(b,&QPushButton::clicked,this,[this,fn]{guard(fn);});
+        historicalCommands.append(b);
+        return b;
+    };
+    nextStage=histCommand(trText("Этап","Stage"),"stepStage",[this]{startHistorical(2);});
+    nextStage->setToolTip(trText("До завершения проверки 150 объектов","Finish one evaluation of 150 items"));
+    nextAnswer=histCommand(trText("Один ответ","One response"),"stepAnswer",[this]{startHistorical(3);});
+    consoleButton=histCommand(trText("Контроль в консоли","Run console"),"consoleStudy",[this]{startConsole();});
+    reopen=histCommand(trText("Сначала","Reopen"),"freshStudy",[this]{emit relatedExperiment(study["name"].toString());});
+    unlockButton=histCommand(trText("Исследовать свободно","Explore freely"),"unlockExploration",[this]{
+        if(busy())return;
+        const int targetMode=(study.contains("additional") && !study["additional"].toString().isEmpty())?4:0;
+        protocol->setCurrentIndex(targetMode);
+        if(targetMode==4 && patterns->data().rows.size()>=2)patterns->selectRows({0,1});
+        else if(!patterns->data().rows.empty())patterns->selectRows({0});
+        setStatus("ready",trText("Свободный режим: параметры и паттерны разблокированы для исследования.",
+                                 "Free exploration: parameters and patterns unlocked for editing."));
+    });
+    unlockButton->setToolTip(trText("Переключиться на интерактивный протокол, чтобы изменять параметры, паттерны и режим расчёта.",
+                                    "Switch to an interactive protocol to edit parameters, patterns and computation mode."));
     auto tools=comparisonPage->controls;
     trialTools=new QWidget;
     auto row=new QHBoxLayout(trialTools);row->setContentsMargins(0,0,0,0);
@@ -52,11 +77,6 @@ void StructuralTrainingWorkspace::setupComparison(){
         connect(b,&QPushButton::clicked,this,[this,fn]{guard(fn);});
         return b;
     };
-    nextStage=command(trText("Этап","Stage"),"stepStage",[this]{startHistorical(2);});
-    nextStage->setToolTip(trText("До завершения проверки 150 объектов","Finish one evaluation of 150 items"));
-    nextAnswer=command(trText("Один ответ","One response"),"stepAnswer",[this]{startHistorical(3);});
-    consoleButton=command(trText("Контроль в консоли","Run console"),"consoleStudy",[this]{startConsole();});
-    reopen=command(trText("Сначала","Reopen"),"freshStudy",[this]{emit relatedExperiment(study["name"].toString());});
     auto panel=command(trText("Контрольная выборка","Reference panel"),"referencePanel",[this]{
         ensureIdleChannel();
         require(!busy() && !view.training && liveRun>=0,"Train the network first");
@@ -114,6 +134,16 @@ void StructuralTrainingWorkspace::setupComparison(){
     sampleNumber=new QSpinBox;sampleNumber->setRange(1,150);sampleNumber->setPrefix("Iris № ");browse->addWidget(sampleNumber);
     auto show=new QPushButton(trText("Сигналы ответа","Response trace"));browse->addWidget(show);
     show->setObjectName("epochTrace");
+    allColumns=new QCheckBox(trText("Все столбцы","All columns"));
+    allColumns->setObjectName("allComparisonColumns");
+    allColumns->setToolTip(trText("Показать столбцы D, S и побитовых отличий","Show D, S and per-bit difference columns"));
+    browse->addWidget(allColumns);
+    connect(allColumns,&QCheckBox::toggled,this,[this]{
+        if(!comparisonPage)return;
+        auto* t=comparisonPage->table;
+        if(t->columnCount()>=15)
+            for(int c=10;c<t->columnCount();++c)t->setColumnHidden(c,!allColumns->isChecked());
+    });
     auto label=new QLabel;label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);browse->addWidget(label,1);
     auto describe=[this,label]{
         const int i=sampleStage->value()-1, j=sampleNumber->value()-1;
@@ -160,10 +190,16 @@ void StructuralTrainingWorkspace::updateComparison(){
     empty.study=study;empty.conditions=study["baseline"].toObject();empty.console=consoleStages;
     const auto& run=currentRun<0?empty:runs.at(currentRun);
     comparisonPage->display(compareStudy(run));
+    auto* ct=comparisonPage->table;
+    const bool wideTable=ct->columnCount()>=15;
+    if(allColumns){
+        allColumns->setVisible(wideTable);
+        if(wideTable)for(int c=10;c<ct->columnCount();++c)ct->setColumnHidden(c,!allColumns->isChecked());
+    }
     bool native=study["action"]=="epochs";
     bool pca=study["action"]=="pca";
     bool panel=study.contains("panel");
-    trialTools->setVisible(native||pca||panel);
+    trialTools->setVisible(panel);
     auto variants=comparisonPage->findChild<QWidget*>("irisProfiles");
     variants->setVisible(native);
     auto selector=variants->findChild<QComboBox*>("irisStudy");
@@ -174,28 +210,53 @@ void StructuralTrainingWorkspace::updateComparison(){
         selector->setCurrentIndex(match>=0?match:study.value("target")=="mean"?3:0);
     }
     trialTools->findChild<QPushButton*>("referencePanel")->setVisible(panel);
-    consoleButton->setVisible(native||pca);
     sampleTools->setVisible(run.study["action"]=="epochs");
     sampleStage->setMaximum(qMax(1,run.study["stages"].toInt()));
     // A frozen graph represents an author stage but has just one local response vector.
     const int sourceStage=run.study["sourceStage"].toInt();
     sampleStage->setSpecialValueText(sourceStage>0 ? trText("Этап %1","Stage %1").arg(sourceStage) : QString{});
-    nextStage->setVisible(native);nextAnswer->setVisible(native);
     updateAnswer();
     historicalControls();
 }
 void StructuralTrainingWorkspace::historicalControls(){
     if(!comparisonPage)return;
     bool available=loaded && !busy();
+    const bool nativeActive=protocol->currentData()=="native";
+    const bool epochStudy=study["action"]=="epochs";
+    const bool pcaActive=study["action"]=="pca";
+    const bool showBar=epochStudy || pcaActive;
+    if(historicalBar){
+        const bool wasVisible=historicalBar->isVisible();
+        const bool wasNative=unlockButton->isVisible();
+        nextStage->setVisible(nativeActive);
+        nextAnswer->setVisible(nativeActive);
+        consoleButton->setVisible(nativeActive || pcaActive);
+        reopen->setVisible(showBar);
+        reopen->setText(epochStudy && !nativeActive
+            ? trText("Вернуться к эталону («Сначала»)","Back to historical (Reopen)")
+            : trText("Сначала","Reopen"));
+        reopen->setToolTip(epochStudy && !nativeActive
+            ? trText("Открыть свежую копию исходного исторического протокола","Open a fresh copy of the original historical protocol")
+            : trText("Открыть исходную конфигурацию заново для чистого повтора","Open the source configuration again for a clean replay"));
+        unlockButton->setVisible(nativeActive);
+        if(wasVisible!=showBar || wasNative!=nativeActive){
+            historicalBar->setVisible(showBar);
+            arrange();
+        }
+    }
+    patterns->setReadOnly(!available || nativeActive);
+    params->setReadOnly(!available || nativeActive);
     comparisonPage->findChild<QWidget*>("irisProfiles")->setEnabled(available);
-    params->compatibility->setEnabled(protocol->currentData()!="native");
-    if(protocol->currentData()=="native")
-        params->compatibility->setToolTip(trText("Для смены режима выбери вариант во вкладке «Сравнение».",
-                                                "Choose another variant on the Comparison tab."));
+    params->compatibility->setEnabled(available && !nativeActive);
+    if(nativeActive)
+        params->compatibility->setToolTip(trText("Условия зафиксированы историческим протоколом. Нажми «Исследовать свободно» или выбери другой вариант.",
+                                                "Conditions are fixed by the historical protocol. Click Explore freely or choose another variant."));
     else params->compatibility->setToolTip(params->compatibility->property("profileHint").toString());
-    bool canStep=!consoleProcess && ((available && session->modelTick()==0) || (nativeRunning && paused));
+    const bool canStartNative=available && (session->modelTick()==0 || !nativeInitial.isEmpty());
+    bool canStep=!consoleProcess && (canStartNative || (nativeRunning && paused));
     nextStage->setEnabled(canStep);nextAnswer->setEnabled(canStep);
     consoleButton->setEnabled(available);reopen->setEnabled(available);
+    unlockButton->setEnabled(available);
     trialTools->findChild<QPushButton*>("referencePanel")->setEnabled(
         available && !view.training && liveRun>=0 && liveRun==currentRun);
     if(consoleProcess){
@@ -203,8 +264,9 @@ void StructuralTrainingWorkspace::historicalControls(){
         protocol->setEnabled(false);params->setEnabled(false);patterns->setEnabled(false);
     }
     if(protocol->currentData()=="frozen"){train->setEnabled(false);step->setEnabled(false);}
-    if(protocol->currentData()=="native"){
-        train->setEnabled(available && session->modelTick()==0);step->setEnabled(canStep);
+    if(nativeActive){
+        train->setEnabled(canStartNative);step->setEnabled(canStep);
+        repeat->setEnabled(canStartNative && nativeRan);
         checkButton->setEnabled(false);
     }
 }
@@ -219,12 +281,19 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         experiments::ExperimentCatalogModel model;model.assign(original);
         auto entry=model.findCard(key);
         require(entry["protocol"].toInt()>0 && entry["protocol"]==study["protocol"],"Missing native study");
-        require(entry["compatibility"].toInt()==view.config.compatibility,
-            trText("Режим расчёта не совпадает с конфигурацией. Открой вариант заново.",
-                   "Compatibility mode does not match the configuration. Reopen the variant."));
         auto idx=protocol->findData("native");
         require(idx>=0,"Open the historical configuration from the catalogue");
         protocol->setCurrentIndex(idx);
+        if((session->modelTick()>0 || nativeRan || QFileInfo::exists(project+"/output_data1.txt")) && !nativeInitial.isEmpty()){
+            QDir dir(project);
+            for(const auto& outFile:dir.entryList({"output_data*.txt"},QDir::Files))
+                QFile::remove(dir.filePath(outFile));
+            session->restore(nativeInitial.toStdString(),nativeStep);
+            view=session->inspect();
+        }
+        require(entry["compatibility"].toInt()==view.config.compatibility,
+            trText("Режим расчёта не совпадает с конфигурацией. Открой вариант заново.",
+                   "Compatibility mode does not match the configuration. Reopen the variant."));
         auto actual=conditions(params->request(),patterns->data(),idx,view);
         auto diff=deviations(study["baseline"].toObject(),actual);
         require(diff.empty(),trText("Исходный протокол использует сохранённые условия. Для изменений выбери интерактивный протокол. ",
@@ -235,7 +304,7 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         require(!QFileInfo::exists(project+"/output_data1.txt"),trText("Серия уже запускалась. Нажми «Сначала».","Reopen the original to repeat."));
         snapshot();
         session->beginHistorical(entry["protocol"].toInt(),entry["limit"].toDouble());
-        nativeRunning=true;
+        nativeRunning=true;nativeRan=true;
         monitor->resetRanges();progress->setValue(0);
         stageProgress=trText("Этапов 0/%1","Stages 0/%1").arg(entry["stages"].toInt());
         addRun();auto& run=runs.at(currentRun);
@@ -356,14 +425,14 @@ void StructuralTrainingWorkspace::finishHistorical(bool complete){
     run.finalModel=QByteArray::fromStdString(session->save(true));
     monitor->showResult(run.result);
     refreshRuns();updateComparison();
-    monitor->tabs->setCurrentWidget(comparisonPage);
+    if(complete){monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);}
     progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
     const int count=study["stages"].toInt();
     stageProgress=trText("Завершено %1/%2 · ответов %3/%4","Completed %1/%2 · responses %3/%4")
         .arg(run.stages.size()).arg(count).arg(run.checks.size()).arg(150*count);
     if(!complete && !epochBits.isEmpty())stageProgress+=trText(" · этап %1 · %2/150"," · stage %1 · %2/150").arg(run.stages.size()+1).arg(epochBits.size());
     setStatus(complete?"complete":limit?"limit":"stopped",(complete?trText("Готово","Complete"):limit?
-        trText("Достигнут лимит","Limit reached"):trText("Остановлено","Stopped"))+" · "+num(session->elapsed())+trText(" с"," s"));
+        trText("Достигнут лимит","Limit reached"):trText("Остановлено. Можно запустить заново или вернуть предыдущую структуру.","Stopped. You can start again or restore the previous graph."))+" · "+num(session->elapsed())+trText(" с"," s"));
 }
 void StructuralTrainingWorkspace::startConsole(){
     ensureIdleChannel();
@@ -429,7 +498,7 @@ void StructuralTrainingWorkspace::startConsole(){
         auto& run=runs.at(currentRun);
         run.console=consoleStages;run.path.clear();
         if(pca)run.study["pcaSpikes"]=study["pcaSpikes"];
-        refreshRuns();updateComparison();monitor->tabs->setCurrentWidget(comparisonPage);
+        refreshRuns();updateComparison();monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);
         progress->setValue(1000);
         setStatus("complete",trText("Контроль завершён. ","Console completed. ")+folder);
         emit experimentFinished(study["name"].toString());

@@ -24,6 +24,7 @@ public:
     void selectRows(const std::vector<int>& rows);
     void openFile(const QString& path, bool raw=false);
     void editRow(int index);
+    void setReadOnly(bool ro);
 signals:
     void changed();
     void picked();
@@ -37,6 +38,7 @@ private:
     QComboBox *spikeRow,*spikeInput;
     QLineEdit* delay;
     QPushButton* applyDelay;
+    bool readOnly=false;
     void syncSpike();
     void changeSpike(int input,double value);
     bool detach(const SpikePattern&);

@@ -85,6 +85,17 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
     auto study=run.study;
     auto published=reference(study,"paper"),archive=reference(study,"archive"),control=reference(study,"control");
     auto labels=study["metrics"].toObject();
+    // The catalog and older saved studies carry Russian metric names.
+    // Localize by stable key when rendering, without rewriting the study.
+    if(trText("ru","en")=="en"){
+        labels={{"D","Dendrite lengths"},{"S","Synapses"},{"seconds","Training, s"},
+                {"steps","Iterations"},{"effective","Effective steps"},{"tail","Final phase"},
+                {"max_ms","Peak shift, ms"},{"error_pct","Amplitude error, %"},
+                {"errors","Errors"},{"fp","False positives"},{"fn","Misses"},
+                {"correct","Correct"},{"wrong","Incorrect"},{"silent","No response"},
+                {"multiple","Multiple classes"},{"n","Tested"},{"spikes","Spikes"},
+                {"series","Errors by stage"},{"first_effective","Effective steps for the first prototype"}};
+    }
     auto& r=run.result;
     bool native=study["action"]=="epochs";
     const auto changes=deviations(study["baseline"].toObject(),run.conditions);
