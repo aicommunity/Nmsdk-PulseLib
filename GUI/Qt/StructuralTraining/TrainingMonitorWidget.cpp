@@ -522,7 +522,7 @@ void TrainingMonitorWidget::showNetwork(const SessionView& view,const Experiment
     for(auto& id:items)
         prototype->addItem(trText("Сигналы прототипа ","Prototype signals ")+id+
             trText("   •   история итераций по первому прототипу","   •   iteration history for the first prototype"));
-    prototype->setCurrentIndex(std::clamp(prior,0,std::max(0,items.size()-1)));
+    prototype->setCurrentIndex(std::clamp(prior,0,std::max(0,prototype->count()-1)));
     if(expanded->isChecked()) tree->expandAll();
     tree->resizeColumnToContents(0);
     tree->setCurrentItem(tree->topLevelItem(0));

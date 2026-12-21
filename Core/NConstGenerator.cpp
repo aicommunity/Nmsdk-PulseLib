@@ -17,10 +17,26 @@ See file license.txt for more information
 #define NCONST_GENERATOR_CPP
 
 #include "NConstGenerator.h"
+#include "ConstantSourceReset.h"
 
 
 
 namespace NMSDK {
+
+namespace {
+thread_local ConstantSourceStart constantSourceStart = ConstantSourceStart::Amplitude;
+}
+
+ConstantSourceResetScope::ConstantSourceResetScope(ConstantSourceStart start) noexcept
+ : previous_(constantSourceStart)
+{
+ constantSourceStart = start;
+}
+
+ConstantSourceResetScope::~ConstantSourceResetScope() noexcept
+{
+ constantSourceStart = previous_;
+}
 
 // Методы
 // --------------------------
@@ -83,9 +99,11 @@ bool NConstGenerator::ABuild(void)
 // Сброс процесса счета.
 bool NConstGenerator::AReset(void)
 {
- // Consumers may run before this source in the first native tick. Publish
- // the model's constant rest value now, rather than retaining old dynamics.
- Output.Assign(1,1,Amplitude.GetData());
+ if(!NSource::AReset()) return false;
+ // Native learners need the rest potential before the first tick.
+ // The original NeuronLab traces start with zero until ACalculate.
+ Output.Assign(1,1,constantSourceStart == ConstantSourceStart::Amplitude
+                     ? Amplitude.GetData() : 0.);
  UpdateOutputFlag=true;
  return true;
 }
