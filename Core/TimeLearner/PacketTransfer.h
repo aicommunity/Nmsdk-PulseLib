@@ -209,4 +209,108 @@ struct Unsplit {
     int count(int j) const {return j==1 || j==site || j==length ? units : 0;}
     double nominal() const {return Selective::UnitResistance;}
 };
+
+// D424. Signed displacements are in quarters of one cable section.
+// Negative integer division truncates toward zero. The remainder moves
+// contacts to the adjacent section in the direction of the displacement.
+struct ContactGroup {
+    int pos=0, quarters=0;
+    int first() const {return pos+quarters/4;}
+    int last() const {return first()+(quarters%4>0)-(quarters%4<0);}
+    int count(int j) const {
+        int n=std::abs(quarters%4);
+        return (j==first() ? 4-n : 0)+(j==last() ? n : 0);
+    }
+    int moved() const {return std::min(4,std::abs(quarters));}
+    int lo() const {return std::min(first(),last());}
+    int hi() const {return std::max(first(),last());}
+};
+
+struct Displacement {
+    ContactGroup tip,mid;
+    static constexpr int units=4;
+    int end() const {return tip.hi();}
+    int count(int j) const {return tip.count(j)+mid.count(j)+units*(j==1);}
+    double nominal() const {return Selective::UnitResistance;}
+    int edits() const {return tip.moved()+mid.moved();}
+    int extra() const {
+        return tip.hi()!=tip.lo() && mid.hi()!=mid.lo() ? mid.hi() : 0;
+    }
+    void validate() const {
+        check(mid.pos>2 && mid.pos+2<tip.pos && tip.pos<512 && tip.hi()<=512 &&
+              mid.lo()>1 && tip.lo()>mid.hi(),"packet_displacement_order");
+    }
+};
+
+// At the original position the derivatives use opposite half contacts
+// one section on either side. The final waveform uses integer counts only.
+struct DisplacedSignal {Curve y,u,v;};
+inline DisplacedSignal displacedSignal(Packet t,const Displacement& b,bool derivative=false) {
+    auto x=transmitter(t,Samples);
+    DisplacedSignal p{Curve(x.size()),Curve(x.size()),Curve(x.size())};
+    const double g=1.e7/Selective::UnitResistance;
+    const auto slope=[&](int origin,int j){
+        return .5*g*((j==origin+1)-(j==origin-1));
+    };
+    for(int j=b.end()+int(derivative);j>=0;--j) {
+        const double a=g*b.count(j);
+        double v=0,du=0,dv=0;
+        for(size_t k=0;k<x.size();++k) {
+            double u=a*x[k], h=1+u, e=p.y[k]+u-h*v;
+            if(derivative) {
+                auto advance=[&](double z,double y,double m){
+                    return z+.2*(m*e+h*(y+m*(1-v)-h*z));
+                };
+                du=advance(du,p.u[k],slope(b.tip.pos,j)*x[k]);
+                dv=advance(dv,p.v[k],slope(b.mid.pos,j)*x[k]);
+                p.u[k]=du; p.v[k]=dv;
+            }
+            v+=.2*h*e;
+            p.y[k]=v;
+        }
+    }
+    return p;
+}
+
+struct SignedFit {
+    Displacement layout;
+    Stability quality;
+    double tip=0,middle=0;
+};
+inline bool singleShift(const Baseline::Proposal& f) {
+    const auto& b=f.model.b;
+    auto& s=f.quality.final;
+    return s.high-s.low<=2*Reserve && s.worst>=1 && s.worst<=4 &&
+           f.quality.proposals==1 && b.contacts==1 && !b.extension &&
+           b.site>2 && b.length<512 && b.length>b.site+2;
+}
+inline SignedFit displace(Packet t,const Baseline::Proposal& base) {
+    check(singleShift(base),"packet_displacement_case");
+    const auto p=stabilityPanel(t);
+    const auto& b=base.model.b;
+    SignedFit f;
+    auto& q=f.layout;
+    q={{b.length,0},{b.site,0}};
+    struct Point {double h,x,y;};
+    std::array<Point,4> v{};
+    for(int i=1;i<=4;++i) {
+        auto z=displacedSignal(p[i],q,true);
+        int k=peak(z.y);
+        v[i-1]={z.y[k],z.u[k],z.v[k]};
+    }
+    auto a=v[0].x-v[2].x, b1=v[0].y-v[2].y, h=v[2].h-v[0].h;
+    auto c=v[3].x-v[1].x, e=v[3].y-v[1].y, g=v[1].h-v[3].h;
+    double det=a*e-b1*c;
+    check(det!=0,"packet_displacement_singular");
+    f.tip=(h*e-b1*g)/det;
+    f.middle=(a*g-h*c)/det;
+    check(std::abs(f.tip)<2048 && std::abs(f.middle)<2048,"packet_displacement_bounds");
+    q.tip.quarters=int(std::round(f.tip));
+    q.mid.quarters=int(std::round(f.middle));
+    q.validate();
+    f.quality.initial=base.quality.initial;
+    f.quality.proposals=base.quality.proposals+1;
+    for(int i=0;i<8;i++)f.quality.final.observe(displacedSignal(p[i],q).y,i);
+    return f;
+}
 } // namespace NMSDK::TimeLearner::ShortPacket::Transfer
