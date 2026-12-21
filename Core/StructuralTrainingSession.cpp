@@ -22,6 +22,27 @@ void check(bool good, std::string message)
 {
     if (!good) throw std::runtime_error(std::move(message));
 }
+void activateSubtree(UContainer* node)
+{
+    if (!node) return;
+    node->Activity = true;
+    node->InvalidateActiveComponentsCache();
+    for (int i=0; i<node->GetNumComponents(); ++i)
+    {
+        auto child = node->GetComponentByIndex(i);
+        if (child) activateSubtree(child.Get());
+    }
+}
+void ensureSubjectActive(UContainer* subject)
+{
+    if (!subject || subject->GetActivity()) return;
+    for (auto* anc = subject->GetOwner().Get(); anc; anc = anc->GetOwner().Get())
+    {
+        if (!anc->GetActivity()) anc->Activity = true;
+        anc->InvalidateActiveComponentsCache();
+    }
+    activateSubtree(subject);
+}
 void initialize(UContainer* node)
 {
     if (!node->GetActivity()) return;
@@ -605,6 +626,7 @@ void StructuralTrainingSession::begin(const TrainingRequest& request)
             p->result.prototypeIds.push_back(rows[0].id);
             p->result.counts.push_back(1);
         }
+        ensureSubjectActive(net.subject.Get());
         initialize(net.subject.Get());
     });
     p->restart();
@@ -660,6 +682,8 @@ void StructuralTrainingSession::present(const SpikePattern& pattern, double thre
     p->current = {};
     p->access([&](Network& net, UNet&) {
         check(!net.training(),"Cannot test an unfinished network");
+        ensureSubjectActive(net.subject.Get());
+        initialize(net.subject.Get());
         net.bind();
         check(int(pattern.seconds.size())==net.inputs,"Pattern width differs from model");
         for (auto& node : net.nodes) p->frozen.push_back(graph(node));

@@ -1,6 +1,7 @@
 #pragma once
 #include "LabTrace.h"
 #include "../../../../../Rdk/GUI/Qt/ExperimentCatalog/ExperimentCatalog.h"
+#include "../../../../../Rdk/GUI/Qt/Plot/StableRange.h"
 #include "NeuronLabDiagram.h"
 namespace NMSDK::lab {
 void expandArticleProperties(Project&);
@@ -11,6 +12,10 @@ public:
     NeuronLabWorkspace& w;
     bool scheme;
     QVector<QPair<QRect,QString>> targets;
+    QStringList pinnedLanes;
+    bool stableY=false;
+    QMap<QString,RDK::Plot::StableRange> yRanges;
+    void resetRanges(){yRanges.clear();}
     int anchor=-1,offset=0;
     void wheelEvent(QWheelEvent*) override;
     NeuronMonitorWidget(NeuronLabWorkspace&,bool);
@@ -34,13 +39,15 @@ struct ExperimentComparisonWidget {
     QDoubleSpinBox *left,*right;
     QLabel* summary;
     QCheckBox *overlay,*zoom,*difference;
+    QPushButton* pinRef=nullptr;
     QTableWidget* results;
 };
 struct NeuronStructureEditor {
     QComboBox *nodes,*source,*action,*dest;
     QLineEdit *find,*watch;
     QTableWidget* props;
-    QLabel* hint;
+    QLabel *hint,*targetNote=nullptr;
+    QWidget* linkRow=nullptr;
     QCheckBox *pair,*more;
     QVector<Project> undo,redo;
 };
@@ -61,7 +68,9 @@ struct ExperimentSeriesWidget {
     int index=-1;
     QWidget* chart;
     QCheckBox* family;
+    QLabel* planSummary=nullptr;
     QVector<QVector<QPointF>> curves;
+    QStringList curveLabels;
 };
 // Keep the menu indicator out of the caption even with compact styles
 // that center the label in the entire tool button.
@@ -99,7 +108,11 @@ protected:
 
 class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogProvider, public experiments::IExperimentLauncher {
 public:
-    QSettings prefs{"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
+    // A test workspace must not inherit another scenario's last diagram or
+    // splitter state. Normal sessions keep their per-application preferences.
+    QSettings prefs{qApp->property("uiTestIni").toString().isEmpty()
+                        ? QSettings::NativeFormat : QSettings::IniFormat,
+                    QSettings::UserScope,"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
     experiments::ExperimentHomeWidget catalog;
     QJsonObject catalogue() const override;
     QString descriptionPath(const QJsonObject&) const override;

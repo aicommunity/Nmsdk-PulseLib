@@ -10,6 +10,10 @@
 namespace NMSDK::lab {
 inline bool russian(){
     auto lang=qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if(lang.isEmpty()){
+        static const QString saved=QSettings("NeuroModeler","NeuroModeler").value("Startup/Language").toString();
+        lang=saved;
+    }
     return lang=="ru" || (lang.isEmpty() && QLocale().language()==QLocale::Russian);
 }
 inline QString trLab(const char* ru,const char* en){return QString::fromUtf8(russian()?ru:en);}

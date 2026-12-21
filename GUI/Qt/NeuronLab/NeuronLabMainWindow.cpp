@@ -64,13 +64,23 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
     auto experiments=menuBar()->addMenu(trLab("Эксперимент","Experiment"));
     experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));});
     experiments->addAction(trLab("Открыть архив или конфигурацию…","Open archive or configuration…"),workspace->findChild<QPushButton*>("open"),&QPushButton::click,QKeySequence::Open);
-    experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
-    experiments->addAction(trLab("Архив с данными…","Export archive…"),this,[this]{
+    auto* saveCopy=experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
+    auto* exportArch=experiments->addAction(trLab("Архив с данными…","Export archive…"),this,[this]{
         workspace->guard([this]{
             if(workspace->process)return;
             auto dest=QFileDialog::getExistingDirectory(this,labScenario().title,home());
             if(!dest.isEmpty())workspace->archive(dest+"/NeuronLab-"+stamp(),trLab("Экспорт","Export"));
         });
+    });
+    experiments->addSeparator();
+    auto* toDesigner=experiments->addAction(trLab("Открыть копию в проектировании","Open copy in Designer"),this,[this]{
+        workspace->guard([this]{workspace->designer();});
+    });
+    connect(experiments,&QMenu::aboutToShow,this,[this,saveCopy,exportArch,toDesigner]{
+        const bool inWork=workspace->stack->currentWidget()==workspace->work && !workspace->model.file.isEmpty() && !workspace->process;
+        saveCopy->setEnabled(inWork);
+        exportArch->setEnabled(inWork);
+        toDesigner->setEnabled(inWork);
     });
     auto* help=menuBar()->addMenu(trLab("Справка","Help"));
     help->setObjectName("menuAbout");
@@ -138,10 +148,8 @@ void NeuronLabWorkspace::setupCatalog(){
         if(!f.isEmpty())openFile(f);
     },"open");
     c.recentButton=button(actions,trLab("Мои исследования","My research"),[this]{
-        recent();auto& c=catalog;
-        if(!c.history->count()){c.recentButton->setChecked(false);QDesktopServices::openUrl(QUrl::fromLocalFile(home()));return;}
-        c.history->setVisible(c.recentButton->isChecked());
-        if(c.history->isVisible()){c.history->setFocus();c.history->setCurrentRow(0);}
+        recent();
+        catalog.openHistoryTab(catalog.recentButton->isChecked());
     });
     c.recentButton->setCheckable(true);
     recent();
@@ -156,6 +164,11 @@ void NeuronLabWorkspace::recent(){
         auto label=meta["name"].toString()+"  ·  "+meta["state"].toString()+"  ·  "+run.lastModified().toString("dd.MM.yy HH:mm");
         catalog.history->addStudy(label,file);
     }
+    if(!catalog.history->count()){
+        auto* placeholder=new QListWidgetItem(trLab("Здесь появятся сохранённые расчёты и серии","Saved runs and series will appear here"),catalog.history);
+        placeholder->setFlags(Qt::NoItemFlags);
+    }
+    if(catalog.kind && catalog.kind->currentIndex()==4)catalog.refreshCatalog();
 }
 void NeuronLabWorkspace::openCatalogExperiment(const QJsonObject& entry,QString topicId){
     Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());

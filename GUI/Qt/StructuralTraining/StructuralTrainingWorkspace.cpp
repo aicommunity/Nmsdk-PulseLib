@@ -150,6 +150,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     actions->setFocusPolicy(Qt::ClickFocus);
     actions->setAccessibleName(trText("Управление обучением","Training controls"));
     layout->addWidget(actions);
+    historicalBar=new QWidget;
+    historicalBar->setObjectName("historicalBanner");
+    historicalBar->setProperty("helpTopic","training-history.html#steps");
+    historicalBar->hide();
+    layout->addWidget(historicalBar);
     auto tool=[this](const char* id, const QString& text, const QString& help={}) {
         auto* b=button(id,text,help);
         b->setAutoRepeat(false);
@@ -255,15 +260,26 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     scores=grid("thresholdSweep",{"θ","TP","TN","FP","FN","BA"});
     t->addWidget(scores,1);
     t->addWidget(apply); t->addWidget(test);
-    monitor->tabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
+    thresholdPage->setProperty("helpTopic","training-results.html#threshold");
+    monitor->recognitionSubTabs->addTab(scroller(thresholdPage),trText("Порог","Threshold"));
 
     auto* results=new QWidget;
     auto* rl=new QVBoxLayout(results);
+    auto* runsSplit=new QSplitter(Qt::Vertical);
     saved=grid("experiments",{trText("Паттерн","Pattern"),trText("Модель","Model"),
         trText("Старт","Initial"),trText("Время, с","Time, s"),"N",trText("Эфф.","Eff."),"D","S"});
     saved->setSelectionBehavior(QAbstractItemView::SelectRows);
     saved->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    rl->addWidget(saved,1);
+    runsSplit->addWidget(saved);
+    runsComparison=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
+    runsComparison->setObjectName("runsComparison");
+    runsComparison->setProperty("helpTopic","training-results.html#archive");
+    runsComparison->table->setObjectName("runsComparisonRows");
+    if(auto* b=runsComparison->findChild<QPushButton*>("enlargeComparison"))b->setObjectName("enlargeRunsComparison");
+    runsComparison->hide();
+    runsSplit->addWidget(runsComparison);
+    runsSplit->setSizes({180,240});
+    rl->addWidget(runsSplit,1);
     comparison=new QLabel;
     comparison->setWordWrap(true);
     rl->addWidget(comparison);
@@ -273,16 +289,16 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     rl->addWidget(fullTraces);
     auto* recover=button("restoreRun",trText("Загрузить выбранную структуру","Load selected structure"));
     rl->addWidget(recover);
-    monitor->tabs->addTab(scroller(results),trText("Эксперименты","Experiments"));
-    auto* topology=new QWidget;
-    auto* mapLayout=new QVBoxLayout(topology);
-    auto* legend=new QLabel(trText("Нажми на прототип, чтобы открыть его структуру. Выбери выход, чтобы увидеть его тормозные связи. Цветом отмечен последний ответ.",
-        "Select a prototype for its structure or an output for its inhibitory links. Filled nodes fired in the last response."));
-    legend->setWordWrap(true);
-    mapLayout->addWidget(legend);
-    mapLayout->addWidget(scroller(monitor->networkMap),1);
-    monitor->tabs->addTab(topology,trText("Сеть","Network"));
-    monitor->tabs->setTabVisible(7,false);
+    auto* archivePage=new QWidget;
+    auto* al=new QVBoxLayout(archivePage);
+    al->setContentsMargins(2,3,2,2);
+    archiveSubTabs=new QTabWidget;
+    archiveSubTabs->setObjectName("archiveViews");
+    archiveSubTabs->setDocumentMode(true);
+    archiveSubTabs->addTab(scroller(results),trText("Запуски","Runs"));
+    archiveSubTabs->tabBar()->setVisible(false);
+    al->addWidget(archiveSubTabs,1);
+    monitor->tabs->addTab(archivePage,trText("Эксперименты","Experiments"));
     auto* footer=new QHBoxLayout;
     statusLabel=new QLabel;statusLabel->setObjectName("trainingStatus");
     statusLabel->setWordWrap(true);
@@ -300,6 +316,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     connect(train,&QPushButton::clicked,this,[this]{guard([this]{training();});});
     connect(repeat,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
+        if(protocol->currentData()=="native"){startHistorical(0);return;}
         require(!repeatJobs.empty() && queue.empty(),"No previous request");
         snapshot();
         queue.assign(repeatJobs.begin(),repeatJobs.end());
@@ -350,8 +367,22 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12));
         candidate.reset();controls();
     });});
-    connect(reset,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();session->reset();reload();});});
-    connect(read,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();reload();});});
+    connect(reset,&QAction::triggered,this,[this]{guard([this]{
+        ensureIdleChannel();
+        if(protocol->currentData()=="native" && study["action"]=="epochs"){
+            if(!nativeInitial.isEmpty()){
+                snapshot();
+                session->restore(nativeInitial.toStdString(),view.config.step);
+                reload();
+                setStatus("ready",trText("Исходная модель исторического протокола восстановлена.","Initial historical model restored."));
+                return;
+            }
+            emit relatedExperiment(study["name"].toString());
+            return;
+        }
+        snapshot();session->reset();reload();
+    });});
+    connect(read,&QAction::triggered,this,[this]{guard([this]{ensureIdleChannel();snapshot();reload();});});
     connect(restore,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
         undoSnapshot();
@@ -367,6 +398,12 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         reload();patterns->replace(run.dataset);
         liveRun=i;
         displayRun(i);
+        if(protocol->currentData()=="native"){
+            const int frozenIdx=protocol->findData("frozen");
+            protocol->setCurrentIndex(frozenIdx>=0?frozenIdx:0);
+            setStatus("ready",trText("Загружена сохранённая структура · переключено из исторического протокола (для повтора с нуля нажми «Сначала»).",
+                                     "Saved structure loaded · switched out of historical protocol (use Reopen to replay from scratch)."));
+        }
     });});
     connect(report,&QPushButton::clicked,this,[this]{guard([this]{
         const auto path=filePath(filePath(project,"Experiments"),runId());
@@ -383,16 +420,64 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         if(!patterns->data().rows.empty()) params->resizeInputs(int(patterns->data().rows.front().seconds.size()));
         candidate.reset();controls();
     });
+    connect(patterns,&PatternDatasetWidget::picked,this,[this]{if(!busy())controls();});
     connect(saved,&QTableWidget::cellDoubleClicked,this,[this](int i,int){displayRun(i);monitor->tabs->setCurrentIndex(0);});
     connect(saved,&QTableWidget::itemSelectionChanged,this,[this]{
         auto selected=saved->selectionModel()->selectedRows();
         if(selected.size()==1) displayRun(selected.first().row());
-        if(selected.size()!=2){comparison->setText(trText("Выбери два эксперимента для сравнения","Select two experiments to compare"));return;}
-        const auto& a=runs.at(std::min(selected[0].row(),selected[1].row())).result;
-        const auto& b=runs.at(std::max(selected[0].row(),selected[1].row())).result;
-        comparison->setText(trText("Δ времени %1 с   •   Δ итераций %2   •   Δ эффективных %3",
-            "Δ time %1 s   •   Δ iterations %2   •   Δ effective %3")
-            .arg(num(b.seconds-a.seconds)).arg(int(b.history.size())-int(a.history.size())).arg(b.effective-a.effective));
+        if(selected.size()<2){
+            comparison->setText(trText("Выбери 2 или более запуска (Ctrl/Shift) для подробного сравнения и графиков сходимости",
+                                       "Select 2 or more runs (Ctrl/Shift) for side-by-side metrics and convergence plots"));
+            if(runsComparison)runsComparison->hide();
+            return;
+        }
+        std::vector<int> idx;
+        for(const auto& item:selected)idx.push_back(item.row());
+        std::sort(idx.begin(),idx.end());
+        const auto& base=runs.at(idx.front()).result;
+        const auto& last=runs.at(idx.back()).result;
+        comparison->setText(trText("Сравнение %1 запусков   •   Δ времени %2 с   •   Δ итераций %3   •   Δ эффективных %4",
+            "Comparing %1 runs   •   Δ time %2 s   •   Δ iterations %3   •   Δ effective %4")
+            .arg(idx.size()).arg(num(last.seconds-base.seconds))
+            .arg(int(last.history.size())-int(base.history.size())).arg(last.effective-base.effective));
+        if(!runsComparison)return;
+        experiments::ComparisonData data;
+        data.note=trText("Δ вычислены относительно первого выделенного запуска (#%1).","Δ values relative to the first selected run (#%1).").arg(idx.front()+1);
+        data.columns=QStringList{trText("Запуск","Run"),trText("Модель","Model"),trText("Время, с","Time, s"),
+                      trText("Δ время, с","Δ time, s"),"N",trText("Эфф.","Eff."),"D","S",trText("Тест","Test")};
+        experiments::ComparisonPlot dtPlot,duPlot;
+        dtPlot.title=trText("Сходимость: ошибка времени Δt, мс","Convergence: timing error Δt, ms");
+        duPlot.title=trText("Сходимость: ошибка амплитуды ΔU","Convergence: amplitude error ΔU");
+        for(int rIndex:idx){
+            const auto& r=runs.at(rIndex).result;
+            const QString tag=QString("#%1 ").arg(rIndex+1)+qs(r.pattern.empty()?r.id:r.pattern);
+            int testTotal=0,testOk=0;
+            for(const auto& resp:r.responses){
+                if(resp.pattern.split!=Split::Test)continue;
+                ++testTotal;
+                const auto winners=resp.decision(r.prototypeIds.size()<=1 && r.labels.size()<=1?Rule::Native:Rule::Native);
+                if(r.prototypeIds.size()<=1 && r.labels.size()<=1){
+                    const bool expect=resp.pattern.role==Role::Target && (r.labels.empty() || resp.pattern.label==r.labels[0]);
+                    if(expect==!winners.empty())++testOk;
+                }else if(winners.size()==1 && winners.front()<int(r.labels.size()) && r.labels[winners.front()]==resp.pattern.label){
+                    ++testOk;
+                }
+            }
+            const QString testText=testTotal?QString("%1/%2 (%3%)").arg(testOk).arg(testTotal).arg(num(100.*testOk/testTotal,3)):QStringLiteral("—");
+            data.rows.append(QStringList{tag,qs(r.backend),num(r.seconds),rIndex==idx.front()?QStringLiteral("0"):num(r.seconds-base.seconds),
+                              QString::number(r.history.size()),QString::number(r.effective),
+                              numbers(r.finalStructure.lengths),numbers(r.finalStructure.synapses),testText});
+            if(!r.history.empty()){
+                QVector<double> dt,du;
+                dt.reserve(int(r.history.size()));du.reserve(int(r.history.size()));
+                for(const auto& h:r.history){dt.append(1000.*h.maxTimeError());du.append(h.maxAmplitudeError());}
+                dtPlot.names.append(tag);dtPlot.series.append(dt);
+                duPlot.names.append(tag);duPlot.series.append(du);
+            }
+        }
+        if(!dtPlot.series.empty()){data.plots.append(dtPlot);data.plots.append(duPlot);}
+        runsComparison->display(data);
+        runsComparison->show();
     });
     connect(monitor->decision,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
         if(currentRun>=0) monitor->showResponses(runs.at(currentRun).result);
@@ -400,6 +485,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     monitor->responsePicked=[this](int i) {
         if(currentRun<0 || i<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
         const auto& row=runs.at(currentRun).result.responses[i];
+        if(row.trace.empty()){
+            setStatus("ready",trText("Для этой записи не сохранены трассы (открой архив с включёнными полными трассами).",
+                                     "No waveforms were saved for this response (save with full traces enabled)."));
+            return;
+        }
         monitor->setPresentation(true);monitor->setAcquisition(0);
         monitor->showTrace(row.trace,row.threshold,&row,&runs.at(currentRun).result.config);
         monitor->networkMap->showResponse(row);
@@ -411,8 +501,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         patterns->findChild<QTableWidget*>("patterns")->setFocus();
     });
     const QStringList topics{"training-plots.html","training-results.html#structure","training-results.html#iterations",
-        "training-results.html#recognition","training-parameters.html","training-results.html#threshold",
-        "training-results.html#archive","training-results.html#network"};
+        "training-results.html#recognition","training-parameters.html","training-results.html#archive"};
     for(int i=0;i<topics.size() && i<monitor->tabs->count();++i)
         monitor->tabs->widget(i)->setProperty("helpTopic",topics[i]);
     connect(monitor->tabs,&QTabWidget::currentChanged,this,[this](int i){
@@ -487,13 +576,17 @@ void StructuralTrainingWorkspace::arrange()
         leftPanel->show();
         panes->setSizes(splitSizes.isEmpty()?QList<int>{335,width()-355}:splitSizes);
     }
+    datasetButton->setVisible(compact);
     monitor->updateNavigation();
     // Geometry depends on available width and font metrics only. Never pack by
     // current caption, enabled state or progress of a running experiment.
     const int space=width()-16, gap=5;
     int lineHeight=32;
     QVector<int> widths;
+    int visibleCount=0;
     for(auto* b:commands){
+        if(b->isHidden()){widths<<0;continue;}
+        ++visibleCount;
         b->ensurePolished();
         auto fm=b->fontMetrics();
         int label=fm.horizontalAdvance(b->text());
@@ -503,15 +596,16 @@ void StructuralTrainingWorkspace::arrange()
         widths<<qMax(56,label+26+arrow);
         lineHeight=qMax(lineHeight,fm.height()+16);
     }
-    int total=(commands.size()-1)*gap+10;
+    int total=qMax(0,visibleCount-1)*gap+10;
     for(auto w:widths)total+=w;
     int x=0,y=0;
     // Keep the four run controls together; put results and utility
     // commands on a new line as a group when the full row does not fit.
     for(int i=0;i<commands.size();++i){
+        if(commands[i]->isHidden())continue;
         const int group=i==4?8:i==8?10:i;
         int span=0;
-        for(int j=i;j<group;++j)span+=widths[j]+(j==i?0:gap);
+        for(int j=i;j<group;++j)if(!commands[j]->isHidden())span+=widths[j]+(span?gap:0);
         if(x && ((i==4 && total>space) || (span<=space && x+span>space) || x+widths[i]>space)){
             x=0;y+=lineHeight+gap;
         }
@@ -520,12 +614,33 @@ void StructuralTrainingWorkspace::arrange()
         if(i==3 || i==7)x+=5;
     }
     actions->setFixedHeight(y+lineHeight);
+    int histHeight=0;
+    if(historicalBar && historicalBar->isVisible()){
+        int hx=0,hy=0,hLine=30;
+        QList<QPushButton*> visibleHist;
+        QVector<int> hw;
+        for(auto* b:historicalCommands){
+            if(b->isHidden())continue;
+            b->ensurePolished();
+            auto fm=b->fontMetrics();
+            hw<<qMax(56,fm.horizontalAdvance(b->text())+24);
+            hLine=qMax(hLine,fm.height()+14);
+            visibleHist.append(b);
+        }
+        for(int i=0;i<visibleHist.size();++i){
+            if(hx && hx+hw[i]>space){hx=0;hy+=hLine+gap;}
+            visibleHist[i]->setGeometry(hx,hy,hw[i],hLine);
+            hx+=hw[i]+gap;
+        }
+        histHeight=visibleHist.isEmpty()?0:(hy+hLine);
+        historicalBar->setFixedHeight(histHeight);
+    }
     // Keep room for a scrollable viewport even in a small dock. Qt otherwise
     // compresses the space between fixed widgets when a status message wraps.
     const int footerHeight=fontMetrics().lineSpacing()*2+6;
     statusLabel->setFixedHeight(footerHeight);
     setMinimumHeight(qMax(270,top+headHeight+(stacked?headHeight+4:0)+
-                          actions->height()+footerHeight+72+32));
+                          actions->height()+histHeight+footerHeight+72+32));
 
 }
 
@@ -538,6 +653,7 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
     if(!queue.empty()) cancel();
     loaded=false;
     rollback.clear();rollbackRun=-1;
+    nativeInitial.clear();nativeStep=0;nativeRan=false;
     currentRun=liveRun=-1;
     runs.clear();
     saved->setRowCount(0);
@@ -676,13 +792,18 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& saved)
         protocol->setCurrentIndex(protocol->findData(key));
     }
     setupComparison();
+    if(action=="epochs" && session && session->modelTick()==0){
+        nativeInitial=QByteArray::fromStdString(session->save());
+        nativeStep=view.config.step;
+        nativeRan=false;
+    }
     if(!study.contains("baseline")){
         study["baseline"]=conditions(params->request(),patterns->data(),protocol->currentIndex(),view);
         auto link=project+"/catalog-link.json";
         if(QFileInfo::exists(link))writeFile(link,QJsonDocument(study).toJson());
     }
     updateComparison();controls();
-    if(action=="epochs"||action=="pca")monitor->tabs->setCurrentWidget(comparisonPage);
+    if(action=="epochs"||action=="pca"){monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);}
     if(card["fromUnit"].toBool())setStatus("ready",trText("С единичной структуры · ","Unit graph · ")+
         params->compatibility->currentText()+trText(" · «Обучить» выполняет весь протокол"," · Train runs the full protocol"));
     title->setToolTip(card["title"].toString());
@@ -695,6 +816,7 @@ void StructuralTrainingWorkspace::refreshFromModel(bool force)
 }
 void StructuralTrainingWorkspace::reload()
 {
+    const bool initialLoad=!loaded;
     stageProgress.clear();progress->setValue(0);
     liveRun=-1;
     view=session->inspect();
@@ -702,26 +824,27 @@ void StructuralTrainingWorkspace::reload()
 
     params->load(view);
     patterns->setStep(view.config.step);
-    patterns->replace(view.dataset,false);
+    if(initialLoad || patterns->data().rows.empty())
+        patterns->replace(view.dataset,false);
     monitor->resetRanges();
     monitor->showNetwork(view);
     bool network=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike || view.kind==ModelKind::PCA;
-    if (network || view.kind==ModelKind::Trainer)
+    if (initialLoad && (network || view.kind==ModelKind::Trainer))
     {
         if(network) {protocol->clear();protocol->addItem(trText("Все прототипы","All prototypes"));}
         else while(protocol->count()>2) protocol->removeItem(protocol->count()-1);
     }
-    monitor->tabs->setTabEnabled(5,view.kind!=ModelKind::PCA);
+    monitor->recognitionSubTabs->setTabEnabled(1,view.kind!=ModelKind::PCA);
     monitor->tabs->setTabEnabled(4,view.kind!=ModelKind::PCA);
     findChild<QWidget*>("networkSweep")->setVisible(network);
     sweepAxis->setEnabled(view.kind==ModelKind::Multiclass);
     if(view.kind!=ModelKind::Multiclass) sweepAxis->setCurrentIndex(0);
-    monitor->tabs->setTabVisible(7,network);
     monitor->updateNavigation();
-    if(network)
+    if(initialLoad && network)
     {
         monitor->signalsBox->setCurrentIndex(6);
-        monitor->tabs->setCurrentIndex(7);
+        monitor->tabs->setCurrentIndex(1);
+        monitor->structureSubTabs->setCurrentIndex(1);
     }
     loaded=true;
     candidate.reset();
@@ -832,7 +955,10 @@ void StructuralTrainingWorkspace::controls()
     repeat->setEnabled(canTrain && idle && !repeatJobs.empty());
     apply->setEnabled(idle && candidate.has_value() && liveRun==currentRun);
     saved->setEnabled(idle);criterion->setEnabled(idle);fpr->setEnabled(idle);sweepFactors->setEnabled(idle);
-    patterns->setEnabled(idle); params->setEnabled(idle);
+    patterns->setEnabled(!consoleProcess); params->setEnabled(!consoleProcess);
+    const bool nativeActive=protocol->currentData()=="native";
+    patterns->setReadOnly(!idle || nativeActive);
+    params->setReadOnly(!idle || nativeActive);
     pause->setAccessibleName(pause->text());
     if(returnStepFocus && (paused || idle) && !stepping){
         if(actions->hasFocus() && step->isEnabled())step->setFocus(Qt::OtherFocusReason);
@@ -841,12 +967,43 @@ void StructuralTrainingWorkspace::controls()
     protocol->setEnabled(idle);
     for(auto id:{"trainPrototype","restoreRun","testSplit","calibrate"})
         if(auto* w=findChild<QPushButton*>(id)) w->setEnabled(idle && loaded);
-    for(auto id:{"testSplit","calibrate","trainPrototype"})
+    for(auto id:{"testSplit","calibrate"})
         findChild<QPushButton*>(id)->setEnabled(idle && loaded && !view.training);
+    if(auto* tp=findChild<QPushButton*>("trainPrototype")){
+        const bool ok=idle && loaded && !view.training && view.kind==ModelKind::Multiclass;
+        tp->setEnabled(ok);
+        tp->setToolTip(ok?trText("Пересобрать выбранный прототип или класс, сохранив остальные","Retrain the selected prototype or class while keeping others")
+                         :trText("Доступно для обученного NClassifier","Available for a trained NClassifier"));
+    }
     sweepAxis->setEnabled(idle && view.kind==ModelKind::Multiclass);
     more->setEnabled(loaded && idle);
     for(auto* action:more->menu()->actions())action->setEnabled(idle && loaded);
     historicalControls();
+    QString trainScope,checkScope;
+    if(loaded && idle){
+        const auto& rows=patterns->data().rows;
+        const auto sel=patterns->selection();
+        const bool net=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike;
+        if(protocol->currentData()=="native"){
+            trainScope=trText("Будет выполнен сохранённый исторический протокол","Will run the saved historical protocol");
+        }else if(net){
+            int trCount=0;QSet<QString> cls;
+            for(const auto& r:rows)if(r.split==Split::Train && r.role==Role::Target){++trCount;cls.insert(qs(r.label));}
+            trainScope=trText("Сеть: %1 обучающих строк / %2 кл.","Network: %1 training rows / %2 classes").arg(trCount).arg(cls.size());
+        }else if(!sel.empty()){
+            const int m=protocol->currentIndex();
+            QStringList ids;
+            for(int i=0;i<int(sel.size()) && i<3;++i)ids<<"#"+qs(rows.at(sel[i]).id);
+            if(sel.size()>3)ids<<"…";
+            trainScope=(m>=4 && sel.size()!=2)?trText("Для этого протокола выбери 2 строки (сейчас %1)","Select 2 rows for this protocol (now %1)").arg(sel.size()):
+                       (m!=1 && m<4 && sel.size()!=1)?trText("Для этого протокола выбери 1 строку (сейчас %1)","Select 1 row for this protocol (now %1)").arg(sel.size()):
+                       trText("Будет обучено: %1 (%2)","Will train: %1 (%2)").arg(sel.size()).arg(ids.join(", "));
+        }else{
+            trainScope=trText("Выбери строку в таблице паттернов","Select a row in the pattern table");
+        }
+        checkScope=sel.empty()?trText("Выбери строки в таблице паттернов","Select rows in the pattern table"):
+                   trText("Будет проверено выделенных строк: %1","Will check selected rows: %1").arg(sel.size());
+    }
     for(auto* b:commands){
         QString reason;
         if(!b->isEnabled()){
@@ -855,9 +1012,19 @@ void StructuralTrainingWorkspace::controls()
             else if(b==pause || b==stopButton)reason=trText("Расчёт не запущен","No running experiment");
             else if(b==report)reason=trText("Нет готового результата","No completed result");
             else if(b==repeat || b==restore)reason=trText("Нет предыдущего запуска","No previous run");
+            else if(protocol->currentData()=="frozen" && (b==train || b==step))
+                reason=trText("Выбран протокол «Без изменения структуры». Используй «Проверить» или выбери другой протокол сверху.",
+                              "Frozen structure protocol selected. Use Check or pick another protocol above.");
+            else if(view.kind==ModelKind::PCA && (b==train || b==step || b==checkButton))
+                reason=trText("Для PCA используется кнопка «Контроль в консоли» ниже.","Use Run console below for PCA replay.");
+            else if(nativeActive && (b==train || b==step) && session && session->modelTick()>0 && nativeInitial.isEmpty())
+                reason=trText("Исторический запуск завершён или остановлен. Нажми «Сначала» для повтора или «Исследовать свободно».",
+                              "Historical run finished or stopped. Click Reopen to run again or Explore freely.");
             else reason=trText("Недоступно в текущем режиме модели","Unavailable in this model state");
         }
         auto hint=b->property("help").toString();
+        if(reason.isEmpty() && b==train && !trainScope.isEmpty())hint=trainScope+"\n"+hint;
+        if(reason.isEmpty() && b==checkButton && !checkScope.isEmpty())hint=checkScope+"\n"+hint;
         b->setToolTip(reason.isEmpty()?hint:reason+"\n"+hint);
         b->setAccessibleDescription(b->toolTip());
     }
@@ -903,8 +1070,10 @@ void StructuralTrainingWorkspace::cancel()
         catch(...) { loaded=false; }
     }
     releaseChannel();
-    queue.clear();started=paused=stepping=false;
-    setStatus("stopped",trText("Остановлено. Можно вернуть предыдущую структуру.","Stopped. The previous graph can be restored."));
+    queue.clear();calibration.clear();started=paused=stepping=false;
+    thresholdInfo->setText(trText("Используется только калибровочная выборка. Тестовые строки зарезервированы для проверки.",
+        "Calibration rows only. Test rows are reserved for evaluation."));
+    setStatus("stopped",trText("Остановлено. Можно запустить заново или вернуть предыдущую структуру.","Stopped. You can start again or restore the previous graph."));
     controls();
 }
 void StructuralTrainingWorkspace::snapshot()
@@ -921,6 +1090,11 @@ void StructuralTrainingWorkspace::undoSnapshot()
     double step=rollbackStep;
     int index=rollbackRun;
     snapshot();
+    if(study["action"]=="epochs" && protocol->currentData()=="native"){
+        QDir dir(project);
+        for(const auto& outFile:dir.entryList({"output_data*.txt"},QDir::Files))
+            QFile::remove(dir.filePath(outFile));
+    }
     session->restore(target.toStdString(),step);
     reload();
     patterns->replace(dataset,false);
@@ -972,6 +1146,9 @@ void StructuralTrainingWorkspace::training(int row,int group)
     else
     {
         const int mode=protocol->currentIndex();
+        if(view.kind==ModelKind::Trainer && !view.training && request.initial==Initial::Existing)
+            require(false,trText("NNeuronTrainer не дообучает уже обученную структуру. Выбери «Единичная» в Параметрах или «Ещё → Сбросить модель».",
+                                 "NNeuronTrainer cannot resume an already trained structure. Choose Unit in Parameters or More → Reset model."));
         require(!selected.empty(),trText("Выбери паттерн","Select a pattern"));
         if(mode>=4) require(selected.size()==2,trText("Выбери два паттерна в порядке обучения",
             "Select two patterns in training order"));
@@ -1047,6 +1224,7 @@ void StructuralTrainingWorkspace::verify(bool testSet)
     activateLiveRun();
     queue.back().finish=true;
     monitor->tabs->setCurrentIndex(3);
+    monitor->recognitionSubTabs->setCurrentIndex(0);
     schedule();
 }
 void StructuralTrainingWorkspace::calibrate()
@@ -1396,9 +1574,14 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
     run.study=displayStudy(run.study,configs);
     if(!run.study.isEmpty() && study.isEmpty())configureStudy(run.study);
     refreshRuns();displayRun(currentRun);
-    monitor->tabs->setCurrentIndex(6);
-    setStatus("ready",trText("Открыт архив. Для восстановления выбери загрузку структуры.",
-        "Archive open. Use Load selected structure to restore it."));
+    monitor->tabs->setCurrentIndex(5);
+    archiveSubTabs->setCurrentIndex(0);
+    if(run.subject!=context.componentClassName)
+        setStatus("ready",trText("Открыт архив другого типа (%1). Просмотр доступен; загрузка структуры требует совместимой модели.",
+            "Opened an archive of another component (%1). Inspection works; loading the structure requires a matching model.").arg(run.subject));
+    else
+        setStatus("ready",trText("Открыт архив. Для восстановления выбери загрузку структуры.",
+            "Archive open. Use Load selected structure to restore it."));
 }
 
 QByteArray StructuralTrainingWorkspace::suspendForDesign()
@@ -1434,13 +1617,19 @@ bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
     timer->stop();releaseChannel();
     started=paused=stepping=false;queue.clear();repeatJobs.clear();
     rollback.clear();rollbackRun=-1;
+    nativeInitial.clear();nativeRan=false;
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
     reload();
     if(!dataset.rows.empty() && !view.dataset.rows.empty() &&
             dataset.rows.front().seconds.size()==view.dataset.rows.front().seconds.size())
         patterns->replace(dataset,false);
-    setStatus("changed",trText("Модель изменилась. Параметры перечитаны. Начни новый эксперимент.",
-        "Model changed. Parameters refreshed. Start a new run."));
+    if(protocol->currentData()=="native"){
+        protocol->setCurrentIndex(0);
+        setStatus("changed",trText("Модель изменена в проектировании · переключено в свободный режим (для эталона нажми «Сначала»).",
+            "Model changed in Design · switched to interactive mode (use Reopen for the original historical study)."));
+    }else
+        setStatus("changed",trText("Модель изменилась. Параметры перечитаны. Начни новый эксперимент.",
+            "Model changed. Parameters refreshed. Start a new run."));
     return true;
 }
 
@@ -1463,7 +1652,7 @@ QString copyTrainingTemplate(RDK::UApplication* app,const QString& key)
 }
 QString copyTrainingProject(RDK::UApplication* app,const QString& source,const QString& key)
 {
-    const auto base=configPath(app)+"/Users/StructuralTraining";
+    const auto base=trainingUserPath(configPath(app));
     require(QDir().mkpath(base),base);
     QTemporaryDir dest(base+"/"+key+"-XXXXXX");
     require(dest.isValid(),dest.errorString());

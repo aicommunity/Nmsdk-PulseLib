@@ -34,7 +34,9 @@ void TrainingPlot::showLines(std::vector<Line> data, const QString& x, const QSt
     structure = {};
     lines = std::move(data);
     xLabel=x; yLabel=y;
-    key=id+"|"+y;
+    const QString nextKey=id+"|"+y;
+    if(nextKey!=key){xZoomed=false;xDragging=false;}
+    key=nextKey;
     xMin=1e300;xMax=-1e300;
     extents.clear();
     for(const auto& l:lines){
@@ -45,6 +47,7 @@ void TrainingPlot::showLines(std::vector<Line> data, const QString& x, const QSt
         }
         extents.push_back(e);
     }
+    if(xZoomed && (viewXMin>=xMax || viewXMax<=xMin || viewXMax<=viewXMin))xZoomed=false;
     recalculate(window);
     setAccessibleName(y+" / "+x);
     update();
@@ -143,7 +146,7 @@ bool TrainingPlot::event(QEvent* e)
 {
     if(e->type()==QEvent::PaletteChange || e->type()==QEvent::FontChange ||
        e->type()==QEvent::StyleChange || e->type()==QEvent::Resize)plotImage=QPixmap();
-    if(e->type()==QEvent::Leave){cursor=QPoint(-1,-1);update();}
+    if(e->type()==QEvent::Leave || e->type()==QEvent::FocusOut){cursor=QPoint(-1,-1);xDragging=false;update();}
     if(e->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(e)->key()==Qt::Key_F2 && !lines.empty()){
         showLegend();return true;
     }
@@ -151,14 +154,22 @@ bool TrainingPlot::event(QEvent* e)
         auto* ev=static_cast<QHelpEvent*>(e);
         QStringList tips;
         for(auto& c:captions)if(c.first.contains(ev->pos()))tips<<describe(c.second);
+        const double vxMin=activeXMin(),vxMax=activeXMax();
         for(auto& m:markers){
-            const auto x=bounds.left()+bounds.width()*(m.peak.x()-xMin)/(xMax==xMin?1.:xMax-xMin);
+            if(m.peak.x()<vxMin || m.peak.x()>vxMax)continue;
+            const auto x=bounds.left()+bounds.width()*(m.peak.x()-vxMin)/(vxMax==vxMin?1.:vxMax-vxMin);
             if(std::abs(x-ev->pos().x())<9 && std::abs((m.top?bounds.top():bounds.bottom())-ev->pos().y())<12)
                 tips<<markerText(m);
         }
         if(tips.isEmpty() && ev->pos().y()<bounds.top())tips=readings();
+        if(tips.isEmpty() && bounds.contains(ev->pos())){
+            const double xv=xValue(ev->pos().x());
+            tips<<num(xv,6)+" "+xLabel;
+            tips<<sampleAt(xv,8);
+            if(xZoomed)tips<<trText("Двойной щелчок — сбросить масштаб X","Double-click — reset X zoom");
+        }
         if(!tips.isEmpty()){
-            QToolTip::showText(ev->globalPos(),tips.mid(0,8).join("\n")+trText("\nF2 — все сигналы","\nF2 — all signals"),this);
+            QToolTip::showText(ev->globalPos(),tips.mid(0,10).join("\n")+trText("\nF2 — все сигналы","\nF2 — all signals"),this);
             return true;
         }
     }
@@ -172,7 +183,7 @@ void TrainingPlot::showRaster(const std::vector<SpikePattern>& patterns, double 
     for(const auto& row:rows)for(double v:row.seconds)xMax=std::max(xMax,1100*v);
     step = dt;
     const int fh=fontMetrics().height();
-    setMinimumHeight(std::max(96, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+18));
+    setMinimumHeight(std::max(84, int(rows.empty()?0:rows.front().seconds.size())*(fh+1)+2*fh+10));
     update();
 }
 void TrainingPlot::showStructure(const NeuronStructureSnapshot& graph, const NeuronStructureSnapshot& prior)
@@ -184,7 +195,39 @@ void TrainingPlot::showStructure(const NeuronStructureSnapshot& graph, const Neu
 }
 double TrainingPlot::xValue(int x) const
 {
-    return std::clamp((x-bounds.left())/std::max(1.,bounds.width()),0.,1.)*(xMax-xMin)+xMin;
+    const double lo=activeXMin(),hi=activeXMax();
+    return std::clamp((x-bounds.left())/std::max(1.,bounds.width()),0.,1.)*(hi-lo)+lo;
+}
+QStringList TrainingPlot::sampleAt(double x, int limit) const
+{
+    QStringList out;
+    if(rasterLanes>0)return out;
+    for(const auto& l:lines){
+        if(out.size()>=limit)break;
+        if(l.points.isEmpty())continue;
+        int best=-1;double dist=1e300;
+        for(int i=0;i<l.points.size();++i){
+            const auto& pt=l.points[i];
+            if(!std::isfinite(pt.x()) || !std::isfinite(pt.y()))continue;
+            const double d=std::abs(pt.x()-x);
+            if(d<dist){dist=d;best=i;}
+        }
+        if(best>=0){
+            double y=l.points[best].y();
+            // Linearly interpolate between adjacent samples when bracketing x.
+            if(best+1<l.points.size() && l.points[best].x()<=x && l.points[best+1].x()>x &&
+               std::isfinite(l.points[best+1].y())){
+                const double t=(x-l.points[best].x())/(l.points[best+1].x()-l.points[best].x());
+                y+=t*(l.points[best+1].y()-y);
+            }else if(best>0 && l.points[best-1].x()<x && l.points[best].x()>=x &&
+                     std::isfinite(l.points[best-1].y())){
+                const double t=(x-l.points[best-1].x())/(l.points[best].x()-l.points[best-1].x());
+                y=l.points[best-1].y()+t*(y-l.points[best-1].y());
+            }
+            out<<(l.name+": "+num(y,5)+(yLabel.isEmpty()?"":" "+yLabel));
+        }
+    }
+    return out;
 }
 void TrainingPlot::paintEvent(QPaintEvent*)
 {
@@ -203,14 +246,46 @@ void TrainingPlot::paintEvent(QPaintEvent*)
         paintData(imagePainter);
     }
     p.drawPixmap(0,0,plotImage);
+    if(xDragging && std::abs(zoomEndX-zoomStartX)>=4){
+        const double x0=std::clamp(double(std::min(zoomStartX,zoomEndX)),bounds.left(),bounds.right());
+        const double x1=std::clamp(double(std::max(zoomStartX,zoomEndX)),bounds.left(),bounds.right());
+        QColor sel=palette().highlight().color();sel.setAlpha(42);
+        p.fillRect(QRectF(x0,bounds.top(),x1-x0,bounds.height()),sel);
+        p.setPen(QPen(palette().highlight().color(),1));
+        p.drawRect(QRectF(x0,bounds.top(),x1-x0,bounds.height()));
+    }
+    if(xZoomed){
+        const QString badge=trText("× масштаб X (2× клик — сброс)","X zoom (double-click to reset)");
+        const double bw=fontMetrics().horizontalAdvance(badge)+12;
+        const double bh=fontMetrics().height()+2;
+        QRectF pill(bounds.right()-bw-4,bounds.top()+3,bw,bh);
+        QColor bg=palette().alternateBase().color();bg.setAlpha(215);
+        p.fillRect(pill,bg);p.setPen(palette().mid().color());p.drawRect(pill);
+        p.setPen(palette().text().color());p.drawText(pill,Qt::AlignCenter,badge);
+    }
     if(bounds.contains(cursor)){
         p.setPen(QPen(palette().text().color(),1,Qt::DotLine));
         p.drawLine(QPointF(cursor.x(),bounds.top()),QPointF(cursor.x(),bounds.bottom()));
-        const QString value=num(xValue(cursor.x()),6)+" "+xLabel;
+        const double xv=xValue(cursor.x());
+        const QString value=num(xv,6)+" "+xLabel;
         const double w=fontMetrics().horizontalAdvance(value)+12;
         QRectF tip(std::clamp(cursor.x()-w/2,0.,std::max(0.,width()-w)),
                    bounds.bottom()+2,w,fontMetrics().height()+2);
         p.fillRect(tip,palette().base());p.drawText(tip,Qt::AlignCenter,value);
+        const auto vals=sampleAt(xv,3);
+        if(!vals.isEmpty() && bounds.height()>fontMetrics().height()*3){
+            const QString readout=vals.join("   ·   ");
+            const double rw=std::min(bounds.width()-8,double(fontMetrics().horizontalAdvance(readout)+12));
+            const double rh=fontMetrics().height()+2;
+            const double rx=(cursor.x()<bounds.center().x())?bounds.right()-rw-4:bounds.left()+4;
+            const double ry=bounds.top()+(xZoomed?rh+6:3);
+            QRectF box(rx,ry,rw,rh);
+            QColor bg=palette().base().color();bg.setAlpha(220);
+            p.fillRect(box,bg);p.setPen(palette().mid().color());p.drawRect(box);
+            p.setPen(palette().text().color());
+            p.drawText(box.adjusted(4,0,-4,0),Qt::AlignVCenter|Qt::AlignLeft,
+                       fontMetrics().elidedText(readout,Qt::ElideRight,int(rw-8)));
+        }
     }
 }
 void TrainingPlot::paintData(QPainter& p)
@@ -273,7 +348,8 @@ void TrainingPlot::paintData(QPainter& p)
     }
 
     const double lo=range.lo, hi=range.hi;
-    if(xMax<xMin)return;
+    const double vxMin=activeXMin(),vxMax=activeXMax();
+    if(vxMax<vxMin)return;
     const bool integers=xLabel=="№";
     int ny=std::clamp((height()-2*fh-20)/std::max(28,fh+6),1,6);
     if(yLabel=="D" || yLabel=="S"){
@@ -290,21 +366,34 @@ void TrainingPlot::paintData(QPainter& p)
         ny=std::clamp(int(bounds.height()/(fh+3)),1,6);
     }else bounds=QRectF(left,fh+7,width()-left-12,height()-2*fh-18);
     if(bounds.width()<5 || bounds.height()<5 || width()<68)return;
-    auto X=[&](double v){return bounds.left()+bounds.width()*(v-xMin)/(xMax==xMin?1.:xMax-xMin);};
+    auto X=[&](double v){return bounds.left()+bounds.width()*(v-vxMin)/(vxMax==vxMin?1.:vxMax-vxMin);};
     auto Y=[&](double v){return bounds.bottom()-bounds.height()*(v-lo)/(hi-lo);};
     const int nx=std::clamp(int(bounds.width()/82),1,8);
-    double previous=-1e300;
-    for(int i=0;i<=nx;++i)
-    {
-        auto v=xMin+(xMax-xMin)*i/nx;
-        if(integers)v=std::round(v);
-        if(v==previous)continue;
-        previous=v;
-        p.setPen(faint);
-        p.drawLine(QPointF(X(v),bounds.top()),QPointF(X(v),bounds.bottom()));
-        p.setPen(ink);
-        double tx=std::clamp(X(v)-33,0.,double(width()-67));
-        label({tx,bounds.bottom()+5,66,double(fh)},num(v,4));
+    const double span=vxMax-vxMin;
+    if(span>0){
+        const double raw=span/nx;
+        const double mag=std::pow(10.,std::floor(std::log10(raw)));
+        const double norm=raw/mag;
+        double stepX=(norm<=1.?1.:norm<=2.?2.:norm<=2.5?2.5:norm<=5.?5.:10.)*mag;
+        if(integers)stepX=std::max(1.,std::ceil(stepX));
+        const double first=std::ceil((vxMin-1e-12*span)/stepX)*stepX;
+        double previous=-1e300;
+        auto drawTick=[&](double v){
+            if(std::abs(v)<1e-12*stepX)v=0.;
+            if(integers)v=std::round(v);
+            if(v<vxMin-1e-9*span || v>vxMax+1e-9*span || std::abs(v-previous)<1e-9*stepX)return;
+            previous=v;
+            p.setPen(faint);
+            p.drawLine(QPointF(X(v),bounds.top()),QPointF(X(v),bounds.bottom()));
+            p.setPen(ink);
+            double tx=std::clamp(X(v)-33,0.,double(width()-67));
+            label({tx,bounds.bottom()+5,66,double(fh)},num(v,4));
+        };
+        for(double v=first;v<=vxMax+1e-9*span;v+=stepX)drawTick(v);
+        if(previous<vxMin)drawTick(vxMin);
+    }else{
+        p.setPen(faint);p.drawLine(QPointF(X(vxMin),bounds.top()),QPointF(X(vxMin),bounds.bottom()));
+        p.setPen(ink);label({std::clamp(X(vxMin)-33,0.,double(width()-67)),bounds.bottom()+5,66,double(fh)},num(vxMin,4));
     }
     p.setPen(ink);
     if(metric){
@@ -388,6 +477,7 @@ void TrainingPlot::paintData(QPainter& p)
         }
     }
     for(const auto& m:markers){
+        if(m.peak.x()<vxMin || m.peak.x()>vxMax)continue;
         double x=X(m.peak.x()),y=m.top?bounds.top():bounds.bottom(),h=m.top?8:-8;
         p.setBrush(color(objectName()=="convergenceAmplitude"?1:m.line));p.setPen(ink);
         p.drawPolygon(QPolygonF()<<QPointF(x,y)<<QPointF(x-5,y+h)<<QPointF(x+5,y+h));
@@ -398,6 +488,10 @@ void TrainingPlot::mousePressEvent(QMouseEvent* e)
 {
     if (!structure.lengths.empty() && selected)
         selected(std::clamp(int((e->y()-32)*int(structure.lengths.size())/(height()-46.)),0,int(structure.lengths.size())-1));
+    if (!lines.empty() && bounds.contains(e->pos()) && e->button()==Qt::LeftButton){
+        xDragging=true;zoomStartX=zoomEndX=e->x();
+        return;
+    }
     if (rows.empty() || rows.front().seconds.empty() || !bounds.contains(e->pos()) || e->button()!=Qt::LeftButton) return;
     const int count=int(rows.front().seconds.size());
     const int input=std::clamp(int((e->y()-bounds.top())*count/bounds.height()),0,count-1);
@@ -427,6 +521,11 @@ QPoint TrainingPlot::spikePoint(int row,int input) const
 void TrainingPlot::mouseMoveEvent(QMouseEvent* e)
 {
     cursor=e->pos();
+    if(xDragging && (e->buttons()&Qt::LeftButton)){
+        zoomEndX=e->x();
+        update();
+        return;
+    }
     if(pending && (e->buttons()&Qt::LeftButton) &&
        (cursor-pressed).manhattanLength()>=QApplication::startDragDistance())drag=activeInput;
     if(drag>=0)dragTime=xValue(e->x())*.001;
@@ -435,9 +534,28 @@ void TrainingPlot::mouseMoveEvent(QMouseEvent* e)
 void TrainingPlot::mouseReleaseEvent(QMouseEvent* e)
 {
     if(e->button()!=Qt::LeftButton)return;
+    if(xDragging){
+        xDragging=false;
+        if(std::abs(zoomEndX-zoomStartX)>=10 && xMax>xMin){
+            const double a=xValue(std::min(zoomStartX,zoomEndX));
+            const double b=xValue(std::max(zoomStartX,zoomEndX));
+            if(b>a){viewXMin=a;viewXMax=b;xZoomed=true;plotImage=QPixmap();}
+        }
+        update();
+        return;
+    }
     const int input=drag;
     drag=-1;pending=false;
     if(input>=0 && moved)moved(input,xValue(e->x())*.001);
     update();
+}
+void TrainingPlot::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    if(e->button()==Qt::LeftButton && !lines.empty() && xZoomed){
+        xZoomed=false;xDragging=false;plotImage=QPixmap();update();
+        e->accept();
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(e);
 }
 }
