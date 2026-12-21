@@ -252,7 +252,8 @@ void StructuralTrainingWorkspace::historicalControls(){
         params->compatibility->setToolTip(trText("Условия зафиксированы историческим протоколом. Нажми «Исследовать свободно» или выбери другой вариант.",
                                                 "Conditions are fixed by the historical protocol. Click Explore freely or choose another variant."));
     else params->compatibility->setToolTip(params->compatibility->property("profileHint").toString());
-    bool canStep=!consoleProcess && ((available && session->modelTick()==0) || (nativeRunning && paused));
+    const bool canStartNative=available && (session->modelTick()==0 || !nativeInitial.isEmpty());
+    bool canStep=!consoleProcess && (canStartNative || (nativeRunning && paused));
     nextStage->setEnabled(canStep);nextAnswer->setEnabled(canStep);
     consoleButton->setEnabled(available);reopen->setEnabled(available);
     unlockButton->setEnabled(available);
@@ -264,7 +265,8 @@ void StructuralTrainingWorkspace::historicalControls(){
     }
     if(protocol->currentData()=="frozen"){train->setEnabled(false);step->setEnabled(false);}
     if(nativeActive){
-        train->setEnabled(available && session->modelTick()==0);step->setEnabled(canStep);
+        train->setEnabled(canStartNative);step->setEnabled(canStep);
+        repeat->setEnabled(canStartNative && nativeRan);
         checkButton->setEnabled(false);
     }
 }
@@ -279,12 +281,19 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         experiments::ExperimentCatalogModel model;model.assign(original);
         auto entry=model.findCard(key);
         require(entry["protocol"].toInt()>0 && entry["protocol"]==study["protocol"],"Missing native study");
-        require(entry["compatibility"].toInt()==view.config.compatibility,
-            trText("Режим расчёта не совпадает с конфигурацией. Открой вариант заново.",
-                   "Compatibility mode does not match the configuration. Reopen the variant."));
         auto idx=protocol->findData("native");
         require(idx>=0,"Open the historical configuration from the catalogue");
         protocol->setCurrentIndex(idx);
+        if((session->modelTick()>0 || nativeRan || QFileInfo::exists(project+"/output_data1.txt")) && !nativeInitial.isEmpty()){
+            QDir dir(project);
+            for(const auto& outFile:dir.entryList({"output_data*.txt"},QDir::Files))
+                QFile::remove(dir.filePath(outFile));
+            session->restore(nativeInitial.toStdString(),nativeStep);
+            view=session->inspect();
+        }
+        require(entry["compatibility"].toInt()==view.config.compatibility,
+            trText("Режим расчёта не совпадает с конфигурацией. Открой вариант заново.",
+                   "Compatibility mode does not match the configuration. Reopen the variant."));
         auto actual=conditions(params->request(),patterns->data(),idx,view);
         auto diff=deviations(study["baseline"].toObject(),actual);
         require(diff.empty(),trText("Исходный протокол использует сохранённые условия. Для изменений выбери интерактивный протокол. ",
@@ -295,7 +304,7 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         require(!QFileInfo::exists(project+"/output_data1.txt"),trText("Серия уже запускалась. Нажми «Сначала».","Reopen the original to repeat."));
         snapshot();
         session->beginHistorical(entry["protocol"].toInt(),entry["limit"].toDouble());
-        nativeRunning=true;
+        nativeRunning=true;nativeRan=true;
         monitor->resetRanges();progress->setValue(0);
         stageProgress=trText("Этапов 0/%1","Stages 0/%1").arg(entry["stages"].toInt());
         addRun();auto& run=runs.at(currentRun);
@@ -416,14 +425,14 @@ void StructuralTrainingWorkspace::finishHistorical(bool complete){
     run.finalModel=QByteArray::fromStdString(session->save(true));
     monitor->showResult(run.result);
     refreshRuns();updateComparison();
-    monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);
+    if(complete){monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);}
     progress->setValue(1000*run.checks.size()/(study["stages"].toInt()*150));
     const int count=study["stages"].toInt();
     stageProgress=trText("Завершено %1/%2 · ответов %3/%4","Completed %1/%2 · responses %3/%4")
         .arg(run.stages.size()).arg(count).arg(run.checks.size()).arg(150*count);
     if(!complete && !epochBits.isEmpty())stageProgress+=trText(" · этап %1 · %2/150"," · stage %1 · %2/150").arg(run.stages.size()+1).arg(epochBits.size());
     setStatus(complete?"complete":limit?"limit":"stopped",(complete?trText("Готово","Complete"):limit?
-        trText("Достигнут лимит","Limit reached"):trText("Остановлено · «Вернуть» или «Сначала» — запустить заново","Stopped · Restore or Reopen to run again"))+" · "+num(session->elapsed())+trText(" с"," s"));
+        trText("Достигнут лимит","Limit reached"):trText("Остановлено. Можно запустить заново или вернуть предыдущую структуру.","Stopped. You can start again or restore the previous graph."))+" · "+num(session->elapsed())+trText(" с"," s"));
 }
 void StructuralTrainingWorkspace::startConsole(){
     ensureIdleChannel();

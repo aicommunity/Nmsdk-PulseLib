@@ -86,10 +86,11 @@ private:
     QElapsedTimer uiTime;
     bool started=false,paused=false,stepping=false,loaded=false;
     int stepFrom=0,currentRun=-1;
-    QByteArray rollback;
+    QByteArray rollback,nativeInitial;
     PatternDataset rollbackDataset;
-    double rollbackStep=0;
+    double rollbackStep=0,nativeStep=0;
     int rollbackRun=-1;
+    bool nativeRan=false;
     void releaseChannel();
     void undoSnapshot();
     QJsonObject study;

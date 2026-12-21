@@ -316,6 +316,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     connect(train,&QPushButton::clicked,this,[this]{guard([this]{training();});});
     connect(repeat,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
+        if(protocol->currentData()=="native"){startHistorical(0);return;}
         require(!repeatJobs.empty() && queue.empty(),"No previous request");
         snapshot();
         queue.assign(repeatJobs.begin(),repeatJobs.end());
@@ -640,6 +641,7 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
     if(!queue.empty()) cancel();
     loaded=false;
     rollback.clear();rollbackRun=-1;
+    nativeInitial.clear();nativeStep=0;nativeRan=false;
     currentRun=liveRun=-1;
     runs.clear();
     saved->setRowCount(0);
@@ -778,6 +780,11 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& saved)
         protocol->setCurrentIndex(protocol->findData(key));
     }
     setupComparison();
+    if(action=="epochs" && session && session->modelTick()==0){
+        nativeInitial=QByteArray::fromStdString(session->save());
+        nativeStep=view.config.step;
+        nativeRan=false;
+    }
     if(!study.contains("baseline")){
         study["baseline"]=conditions(params->request(),patterns->data(),protocol->currentIndex(),view);
         auto link=project+"/catalog-link.json";
@@ -987,9 +994,14 @@ void StructuralTrainingWorkspace::controls()
             else if(b==pause || b==stopButton)reason=trText("Расчёт не запущен","No running experiment");
             else if(b==report)reason=trText("Нет готового результата","No completed result");
             else if(b==repeat || b==restore)reason=trText("Нет предыдущего запуска","No previous run");
-            else if(nativeActive && (b==train || b==step) && session && session->modelTick()>0)
-                reason=trText("Исторический запуск завершён или остановлен. Нажми «Вернуть» или «Сначала» для повтора, либо «Исследовать свободно».",
-                              "Historical run finished or stopped. Click Restore or Reopen to run again, or Explore freely.");
+            else if(protocol->currentData()=="frozen" && (b==train || b==step))
+                reason=trText("Выбран протокол «Без изменения структуры». Используй «Проверить» или выбери другой протокол сверху.",
+                              "Frozen structure protocol selected. Use Check or pick another protocol above.");
+            else if(view.kind==ModelKind::PCA && (b==train || b==step || b==checkButton))
+                reason=trText("Для PCA используется кнопка «Контроль в консоли» ниже.","Use Run console below for PCA replay.");
+            else if(nativeActive && (b==train || b==step) && session && session->modelTick()>0 && nativeInitial.isEmpty())
+                reason=trText("Исторический запуск завершён или остановлен. Нажми «Сначала» для повтора или «Исследовать свободно».",
+                              "Historical run finished or stopped. Click Reopen to run again or Explore freely.");
             else reason=trText("Недоступно в текущем режиме модели","Unavailable in this model state");
         }
         auto hint=b->property("help").toString();
@@ -1040,8 +1052,10 @@ void StructuralTrainingWorkspace::cancel()
         catch(...) { loaded=false; }
     }
     releaseChannel();
-    queue.clear();started=paused=stepping=false;
-    setStatus("stopped",trText("Остановлено. Можно вернуть предыдущую структуру.","Stopped. The previous graph can be restored."));
+    queue.clear();calibration.clear();started=paused=stepping=false;
+    thresholdInfo->setText(trText("Используется только калибровочная выборка. Тестовые строки зарезервированы для проверки.",
+        "Calibration rows only. Test rows are reserved for evaluation."));
+    setStatus("stopped",trText("Остановлено. Можно запустить заново или вернуть предыдущую структуру.","Stopped. You can start again or restore the previous graph."));
     controls();
 }
 void StructuralTrainingWorkspace::snapshot()
@@ -1114,6 +1128,9 @@ void StructuralTrainingWorkspace::training(int row,int group)
     else
     {
         const int mode=protocol->currentIndex();
+        if(view.kind==ModelKind::Trainer && !view.training && request.initial==Initial::Existing)
+            require(false,trText("NNeuronTrainer не дообучает уже обученную структуру. Выбери «Единичная» в Параметрах или «Ещё → Сбросить модель».",
+                                 "NNeuronTrainer cannot resume an already trained structure. Choose Unit in Parameters or More → Reset model."));
         require(!selected.empty(),trText("Выбери паттерн","Select a pattern"));
         if(mode>=4) require(selected.size()==2,trText("Выбери два паттерна в порядке обучения",
             "Select two patterns in training order"));
@@ -1578,6 +1595,7 @@ bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
     timer->stop();releaseChannel();
     started=paused=stepping=false;queue.clear();repeatJobs.clear();
     rollback.clear();rollbackRun=-1;
+    nativeInitial.clear();nativeRan=false;
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
     reload();
     if(!dataset.rows.empty() && !view.dataset.rows.empty() &&
