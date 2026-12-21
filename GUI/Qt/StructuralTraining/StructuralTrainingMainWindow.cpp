@@ -136,7 +136,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         auto* act=menu->addAction(label,this,[this,fn]{run(fn);});act->setObjectName(id);
         act->setShortcut(shortcut);return act;
     };
-    auto* homeAct=add(file,trText("Каталог","Home"),"trainingHomeAction",[this]{landing();},QKeySequence("Alt+Home"));
+    auto* homeAct=add(file,trText("Каталог","Catalog"),"trainingHomeAction",[this]{landing();},QKeySequence("Alt+Home"));
     toolbar->addAction(homeAct);
     toolbar->addAction(add(file,projectText,"openProjectAction",open,QKeySequence::Open));
     add(file,archiveText,"openArchiveAction",archive);
@@ -213,7 +213,7 @@ void StructuralTrainingMainWindow::landing()
 {
     if(work && work->ready() && work->busy())work->suspendForDesign();
     stack->setCurrentIndex(0);
-    setWindowTitle("NeuroModeler  ·  "+trainingScenario().title+"  —  "+trText("Каталог","Catalogue"));
+    setWindowTitle("NeuroModeler  ·  "+trainingScenario().title+"  —  "+trText("Каталог","Catalog"));
     bool supported=false;
     if(app.GetProjectOpenFlag())
         for(int i=0;i<app.GetNumChannels() && !supported;++i)supported=!trainingSubjects(i).empty();

@@ -108,7 +108,11 @@ protected:
 
 class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogProvider, public experiments::IExperimentLauncher {
 public:
-    QSettings prefs{"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
+    // A test workspace must not inherit another scenario's last diagram or
+    // splitter state. Normal sessions keep their per-application preferences.
+    QSettings prefs{qApp->property("uiTestIni").toString().isEmpty()
+                        ? QSettings::NativeFormat : QSettings::IniFormat,
+                    QSettings::UserScope,"NeuroModeler",QCoreApplication::applicationName()+"/NeuronLab"};
     experiments::ExperimentHomeWidget catalog;
     QJsonObject catalogue() const override;
     QString descriptionPath(const QJsonObject&) const override;

@@ -109,6 +109,8 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     });
     stack=new QStackedWidget;box->addWidget(stack,1);
     canvas=new UModernDiagramDocumentView(this);canvas->setObjectName("labCanvas");
+    // Reserve room for the scene as well as both scroll bars above the plot.
+    canvas->setMinimumHeight(100);
     sections=new NeuronMonitorWidget(w,true);
     stack->addWidget(canvas);stack->addWidget(sections);
     reading=new DiagramReadout;reading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
@@ -330,7 +332,10 @@ void NeuronLabDiagram::updateActions(){
 }
 void NeuronLabDiagram::rememberView(){
     if(awaitingFit||canvas->nodes.isEmpty()||!canvas->isVisible())return;
-    auto p=canvas->mapToScene(canvas->viewport()->rect().center());
+    // QGraphicsView::centerOn uses half the viewport extent. QRect::center()
+    // is one pixel short on even widths, accumulating drift on each return.
+    auto size=canvas->viewport()->size();
+    auto p=canvas->viewportTransform().inverted().map(QPointF(size.width()/2.,size.height()/2.));
     cameras[level]=QJsonArray{canvas->transform().m11(),p.x(),p.y()};
 }
 void NeuronLabDiagram::scheduleView(){

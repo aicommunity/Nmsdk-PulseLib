@@ -259,6 +259,7 @@ void NeuronLabWorkspace::properties(){
         int i=e.props->rowCount();row(e.props,{description(key),v,unitOf(key)});
         auto cell=e.props->item(i,0);cell->setData(Qt::UserRole,id);
         cell->setToolTip(category(key)+" · "+key+"   ·   "+description(key)+"   ·   "+trLab("Исходное ","Original ")+base);
+        e.props->item(i,1)->setToolTip(v+" "+unitOf(key)+"\n"+cell->toolTip());
         for(int j:{0,2})e.props->item(i,j)->setFlags(Qt::ItemIsSelectable|Qt::ItemIsEnabled);
         if(base!=v)e.props->item(i,1)->setForeground(QColor("#de8547"));
     }
