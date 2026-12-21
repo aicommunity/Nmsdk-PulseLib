@@ -158,8 +158,7 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family,Baseline::Proposa
 // projection budget can open the paired construction after a failed fit.
 inline QJsonObject train(const QString&,Packet,std::vector<Projection>*,bool);
 
-inline QJsonObject trainStaged(Packet t) {
-    auto simple=trainSingle(false,t,9);
+inline QJsonObject continueStaged(Packet t,const QJsonObject& simple) {
     auto result=simple;
     int stage=9;
     std::vector<Projection> history;
@@ -184,6 +183,10 @@ inline QJsonObject trainStaged(Packet t) {
     result["structural_edits"]=simple["edits"].toInt();
     result["projection_steps"]=int(history.size());
     return result;
+}
+
+inline QJsonObject trainStaged(Packet t) {
+    return continueStaged(t,trainSingle(false,t,9));
 }
 
 // D400. Determine attachments once, without changing any RC value.
@@ -232,7 +235,7 @@ inline QJsonObject trainDisplaced(Packet t,const Baseline::Proposal& initial) {
 }
 
 // D421. Only contact locations can change. Decide before calibration.
-inline QJsonObject trainFixed(Packet t,int family) {
+inline QJsonObject trainFixed(Packet t,int family,bool keepRejected=false) {
     Baseline::Proposal initial;
     auto first=trainSingle(false,t,9,&initial);
     auto result=first;
@@ -250,7 +253,9 @@ inline QJsonObject trainFixed(Packet t,int family) {
         result=trainDisplaced(t,initial);
         selected=18;
     }
-    if(selected==9) {
+    // A failed training proposal can be used as evidence without
+    // constructing its physical twelve-contact representation.
+    if(selected==9 && !(keepRejected && !result["separated"].toBool())) {
         auto q=result["request"].toObject();
         if(!q.contains("branch_counts")) {
             check(q["middle_contacts"].toInt()==1 && !q.contains("tip") &&
@@ -270,9 +275,36 @@ inline QJsonObject trainFixed(Packet t,int family) {
     return result;
 }
 
+// D430/A357. Policy 19 chooses before calibration, using the same
+// training controls and parameters as the individual rules.
+inline QJsonObject trainStructuralFirst(bool axon,Packet t) {
+    QJsonObject result;
+    if(axon) {
+        Packet original{},competing{};
+        const int collision=Restricted::collision(t,original,competing);
+        result=trainSingle(true,t,collision ? 7 : 8);
+        check(result["collision"].toInt()==collision,"packet_policy_collision");
+    } else {
+        const auto fixed=trainFixed(t,18,true);
+        if(fixed["separated"].toBool()) {
+            result=fixed;
+        } else {
+            // Do not run the split or the two-site fit a second time.
+            result=continueStaged(t,fixed);
+            result["failed_rule"]=fixed["selected_baseline"];
+            result["first_trial"]=fixed["structural_trial"];
+            result["first_edits"]=fixed["structural_edits"];
+        }
+    }
+    result["policy_source"]=result["baseline"];
+    result["baseline"]=19;
+    return result;
+}
+
 // D349. Make the choice once, using only the training panel. The
 // calibration and test stages are never a reason to try another family.
 inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
+    if(family==19)return trainStructuralFirst(axon,t);
     if(family==14 || family==15 || family==16) {
         check(!axon,"packet_baseline");
         return trainTransfer(t,family);
