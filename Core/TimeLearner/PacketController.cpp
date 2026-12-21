@@ -565,7 +565,7 @@ struct PacketController::Session {
             spec.inputs.push_back({j,b.count(j),nominal});
         // The builder uses one slot per stimulus. Two identical slots
         // on a shared attachment refer to a single physical bank.
-        if((baseline==17 || baseline==18 || baseline==19) && spec.inputs.size()==3 && !extra)
+        if((baseline==17 || baseline==18 || baseline==19 || baseline==21) && spec.inputs.size()==3 && !extra)
             spec.inputs.push_back(spec.inputs.back());
         Require(spec.inputs.size()==4,"packet_transfer_slots");
         const auto built=ConstructNativeLearnerModel(*model,spec);
@@ -838,7 +838,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require((baseline>=0 && baseline<=(axon ? 8 : 20)) || baseline==19,"packet_baseline");
+            Require((baseline>=0 && baseline<=(axon ? 8 : 21)) || baseline==19,"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -930,7 +930,26 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             Require(!proposal.contains("branch_counts") || (selected==9 && !axon),
                     "packet_structural_mode");
             ShortPacket::Transfer::Displacement displaced;
-            if(selected==18) {
+            ShortPacket::Transfer::CloseGroups close;
+            if(selected==21) {
+                Require(!axon && family==21 && ticks[2]-ticks[1]<=60 && proposal.size()==7 &&
+                        Number(proposal["resistance"])==close.nominal(),"packet_close_binding");
+                const auto steps=[&](const char* estimate,const char* key) {
+                    const double x=Number(s.fitted[estimate]);
+                    Require(std::abs(x)<8.5 && Number(proposal[key])==std::round(x),
+                            "packet_close_steps");
+                    return int(std::round(x));
+                };
+                close={int(Count(proposal["length"],6,511)),int(Count(proposal["site"],3,508)),
+                       steps("tip_estimate","tip_eighths"),steps("middle_estimate","middle_eighths")};
+                close.validate();
+                const auto stability=Object(s.fitted["stability"]);
+                const bool initial=Number(stability["initial_high"])-Number(stability["initial_low"])>
+                                   2*ShortPacket::Reserve;
+                Require(stability["proposals"]==QJsonValue(initial?1:2) &&
+                        (!initial || !close.edits()) && s.fitted["edits"]==QJsonValue(close.edits()),
+                        "packet_close_edits");
+            } else if(selected==18) {
                 const auto trial=Object(s.fitted["structural_trial"]);
                 Count(trial["limiter"],1,4);
                 Require(family==18 && proposal.size()==7 &&
@@ -1060,6 +1079,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             if(axon)s.stemGraph(proposal);
             else if(selected==14 || selected==15 || selected==16)s.transferGraph(proposal,selected);
+            else if(selected==21)s.buildGroups(proposal,close,close.extra());
             else if(selected==18)s.buildGroups(proposal,displaced,displaced.extra());
             else if((family==17 || family==18) && !proposal.contains("tip")) {
                 const int site=int(Count(proposal["site"],2,511));

@@ -585,13 +585,7 @@ inline Packet earlyMaximum(Packet early,const Branch& b) {
     return early;
 }
 
-// D437. The restricted paired fit varies only cable capacitances.
-enum class PairedFit { Full, Capacitances };
-inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitude,
-                                   PairedFit mode=PairedFit::Full, int* acceptedStep=nullptr) {
-    const bool capacitive=mode==PairedFit::Capacitances;
-    check(!capacitive || t[2]-t[1]<=60,"packet_close_interval");
-    auto p=panel(t);
+inline Branch innerContactGeometry(Packet t,int anchor,int ref) {
     const int gap=t[2]-t[1];
     // Initial spacing estimate only. A unit cable section contributes
     // 20 ticks^2 of variance, the transmitter and pulse about 380+33.
@@ -604,6 +598,18 @@ inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitu
     base.length=int(std::round(center+(span+gap)/8));
     check(base.site>1 && base.site<base.length && base.length<=512,"invalid paired geometry");
     check(valid({20,t[1]+1,t[2]+1,520}),"invalid paired neighbour");
+    return base;
+}
+
+// D437. The restricted paired fit varies only cable capacitances.
+enum class PairedFit { Full, Capacitances };
+inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitude,
+                                   PairedFit mode=PairedFit::Full, int* acceptedStep=nullptr) {
+    const bool capacitive=mode==PairedFit::Capacitances;
+    check(!capacitive || t[2]-t[1]<=60,"packet_close_interval");
+    auto p=panel(t);
+    const int gap=t[2]-t[1];
+    Branch base=innerContactGeometry(t,anchor,ref);
     // Ratio of the middle and distal conductances, keeping one at baseline.
     auto make=[&](Point x){
         Branch b=base;
