@@ -1,4 +1,7 @@
-#include "iostream"
+#include <iostream>
+#include <cmath>
+#include <stdexcept>
+#include <limits>
 #include "AutoPreset.h"
 #include "RecommendedPar.h"
 
@@ -6,7 +9,7 @@ bool Auto_Preset::validation(const std::vector<double>& pattern){
 
   bool err = false;
 
-  if (tau < 0.0) {
+  if (!std::isfinite(tau) || tau < 0.0) {
     // добавить вывод ошибки
     std::cout << "tau < 0!" <<'\n';
     err = true;
@@ -17,8 +20,8 @@ bool Auto_Preset::validation(const std::vector<double>& pattern){
 
     t_bias.resize(pattern.size());
     recom_T.assign(pattern.size(), 0.0);
-    recomDendrite.resize(dendrite.size());
-    peakErr.resize(pattern.size());
+    recomDendrite = dendrite;
+    peakErr.assign(pattern.size(),0.0);
 
     t_max = *std::max_element(pattern.begin(), pattern.end());
 
@@ -29,7 +32,7 @@ bool Auto_Preset::validation(const std::vector<double>& pattern){
 
     for (std::size_t i = 0; i < dendrite.size(); i++)
     {
-      if (T[i] <= 0.0) {
+      if (!std::isfinite(pattern[i]) || !std::isfinite(dendrite[i]) || dendrite[i] < 1.0 || !std::isfinite(T[i]) || T[i] <= 0.0) {
         // добавить вывод ошибки
         std::cout << "error: T_" << i << " <= 0!" <<'\n';
         err = true;
@@ -66,8 +69,8 @@ void Auto_Preset::findDendriteLength() {
   {
     double N;
 
-    if (t_bias[i] == 0.0) {
-      dendrite[i] = 1.0;
+    if (t_bias[i] <= tau) {
+      recomDendrite[i] = 1.0;
       continue;
     }
 
@@ -75,10 +78,12 @@ void Auto_Preset::findDendriteLength() {
       N = t_bias[i] / T[i] + 1.0;
     }
     else{
-      N = (-tau / ( T[i] * std::log(1.0 - (tau / t_bias[i]))) ) + 1.0;
+      N = (-tau / ( T[i] * std::log1p(-tau / t_bias[i])) ) + 1.0;
     }
 
-    recomDendrite[i] = round(N);
+    if (!std::isfinite(N) || N > std::numeric_limits<int>::max())
+      throw std::invalid_argument("Invalid dendrite length");
+    recomDendrite[i] = std::round(N);
 
   }
 }
@@ -87,7 +92,10 @@ void Auto_Preset::findRecommendedT(const std::vector<double>& dendrite){
   for(std::size_t i = 0; i < dendrite.size(); i++)
   {
     if(dendrite[i] >= 2){
-      recom_T[i] = -tau /( (dendrite[i] - 1.0) * std::log( 1.0 - (tau / t_bias[i]) ) );
+      if (t_bias[i] <= tau)
+        throw std::invalid_argument("No positive time constant for this delay");
+      recom_T[i] = deltaFn ? t_bias[i] / (dendrite[i]-1.0)
+          : -tau / ((dendrite[i]-1.0) * std::log1p(-tau/t_bias[i]));
     }
     else{
       recom_T[i] = T[i];
@@ -98,7 +106,9 @@ void Auto_Preset::findRecommendedT(const std::vector<double>& dendrite){
 void Auto_Preset::findPeakErr(const std::vector<double>& pattern){
   for (std::size_t i = 0; i < pattern.size(); i++){
     double N = dendrite[i];
-      peakErr[i] = pattern[i] - (tau/(1 - (1.0 - std::exp(-tau / (T[i] * (N - 1.0))))));
+      const double scale = T[i] * (N - 1.0);
+      const double peak = N == 1.0 ? tau : (deltaFn ? scale : -tau / std::expm1(-tau / scale));
+      peakErr[i] = pattern[i] + peak - (t_max + tau);
 
   }
 }
@@ -158,13 +168,15 @@ void Auto_Preset::setFirstState(const PushParam& param)
   }
 
 
+  if (T.size()!=param.pattern->size() || dendrite.size()!=param.pattern->size())
+    throw std::invalid_argument("Parameter vector length does not match pattern");
   if (!validation(param.pattern.value())) {
     throw std::invalid_argument("Invalid pattern data");
   }
   else if(flagD == false && flagT == false){
     throw std::invalid_argument("Invalid T and dendrite data");
   }
-  else if(flagD == true and flagT == true){
+  else if(flagD && flagT){
     findPeakErr(param.pattern.value());
   }
   else if(flagT == true){

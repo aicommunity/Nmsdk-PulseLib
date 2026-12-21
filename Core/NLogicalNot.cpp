@@ -351,7 +351,26 @@ bool NLogicalNot::AAddComponent(UEPtr<UContainer> comp, UEPtr<UIPointer> pointer
 // существует в списке компонент
 bool NLogicalNot::ADelComponent(UEPtr<UContainer> comp)
 {
-
+ // Detached children may immediately be reused by another network. Default()
+ // invokes setters before BuildStructure() binds the new children.
+ if(comp.Get() == NeuronTrainer.Get())
+  NeuronTrainer = 0;
+ if(comp.Get() == OutputNeuron.Get())
+  OutputNeuron = 0;
+ if(comp.Get() == Generator.Get())
+  Generator = 0;
+ if(comp.Get() == PatternGenerator.Get())
+  PatternGenerator = 0;
+ if(comp.Get() == GeneratorNeuron1.Get())
+ {
+  GeneratorNeuron1 = 0;
+  synapses1.clear();
+ }
+ if(comp.Get() == GeneratorNeuron2.Get())
+ {
+  GeneratorNeuron2 = 0;
+  synapses2.clear();
+ }
  return true;
 }
 // --------------------------
@@ -581,6 +600,8 @@ bool NLogicalNot::BuildStructure(int structure_build_mode, const string &pulse_g
 // Сброс процесса счета.
 bool NLogicalNot::AReset(void)
 {
+  if(!GeneratorNeuron1 || !GeneratorNeuron2 || !NeuronTrainer || !PatternGenerator)
+      return false;
      bool res(true);
 
   //Настройка Neuron1
@@ -774,24 +795,30 @@ bool NLogicalNot::ADefault(void)
 // в случае успешной сборки
 bool NLogicalNot::ABuild(void)
 {
- if(StructureBuildMode>0)
+ if(StructureBuildMode != 1)
  {
-  bool res=BuildStructure(StructureBuildMode, PulseGeneratorClassName,
+  // For a manually supplied graph, bind only children of this instance.
+  Generator = GetComponentL<NPulseGeneratorTransit>(std::string("Source"), true);
+  GeneratorNeuron1 = GetComponentL<NPulseNeuron>(std::string("Neuron1"), true);
+  GeneratorNeuron2 = GetComponentL<NPulseNeuron>(std::string("Neuron2"), true);
+  NeuronTrainer = GetComponentL<NNeuronTrainer>(std::string("NeuronTrainer"), true);
+  PatternGenerator = GetComponentL<NPulseGeneratorTransit>(std::string("PatternSource"), true);
+  OutputNeuron = GetComponentL<NPulseNeuron>(std::string("Neuron"), true);
+  return Generator && GeneratorNeuron1 && GeneratorNeuron2 && NeuronTrainer && PatternGenerator && OutputNeuron;
+ }
+ return BuildStructure(StructureBuildMode, PulseGeneratorClassName,
                           NeuronClassName, NumInputDendrite,
                           SpikesFrequency,
                           NumExcSynapsesNGen1,NumExcSynapsesNGen2,
                           DendriteLengthNGen1, DendriteLengthNGen2,
                           InputPattern);
-  if(!res)
-   return false;
- }
-
- return true;
 }
 
 // Выполняет расчет этого объекта
 bool NLogicalNot::ACalculate(void)
 {
+    if(!NeuronTrainer)
+        return false;
     IsNeedToTrain = NeuronTrainer->IsNeedToTrain;
 
 	return true;
