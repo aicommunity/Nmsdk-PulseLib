@@ -152,9 +152,45 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     return result;
 }
 
+// D395. Decide before calibration. Only exhaustion of the original
+// projection budget can open the paired construction after a failed fit.
+inline QJsonObject train(const QString&,Packet,std::vector<Projection>*,bool);
+
+inline QJsonObject trainStaged(Packet t) {
+    auto simple=trainSingle(false,t,9);
+    auto result=simple;
+    int stage=9;
+    std::vector<Projection> history;
+    if(!simple["separated"].toBool()) {
+        try {
+            result=train("branch",t,&history,true);
+            stage=0;
+            const auto stats=result["stability"].toObject();
+            check(stats["high"].toDouble()-stats["low"].toDouble()>2*Reserve,
+                  "unseparated full fit");
+            result["separated"]=true;
+            result["edits"]=0;
+        } catch(const ProjectionBudget&) {
+            if(history.size()!=14 || !Selective::hasMiddlePair(t))throw;
+            result=trainSingle(false,t,12);
+            stage=12;
+        }
+    }
+    result["baseline"]=13;
+    result["selected_baseline"]=stage;
+    result["structural_trial"]=simple["stability"].toObject();
+    result["structural_edits"]=simple["edits"].toInt();
+    result["projection_steps"]=int(history.size());
+    return result;
+}
+
 // D349. Make the choice once, using only the training panel. The
 // calibration and test stages are never a reason to try another family.
 inline QJsonObject trainBaseline(bool axon, Packet t, int family) {
+    if(family==13) {
+        check(!axon,"packet_baseline");
+        return trainStaged(t);
+    }
     if(family!=10)return trainSingle(axon,t,family);
     check(!axon,"packet_baseline");
     auto simple=trainSingle(false,t,9);

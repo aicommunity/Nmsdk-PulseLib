@@ -748,7 +748,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 8 : 12),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 8 : 13),"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -787,8 +787,17 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             auto proposal=Object(s.fitted["request"]);
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
             int selected=baseline;
-            if(baseline==10) {
-                selected=int(Count(s.fitted["selected_baseline"],8,9));
+            if(baseline==10 || baseline==13) {
+                selected=int(Count(s.fitted["selected_baseline"],0,12));
+                if(baseline==10) {
+                    Require(selected==8 || selected==9,"packet_stage_choice");
+                } else {
+                    const int steps=int(Count(s.fitted["projection_steps"],0,14));
+                    Require((selected==9 && steps==0) ||
+                            (selected==0 && s.fitted.contains("prefix")) ||
+                            (selected==12 && steps==14 && ShortPacket::Selective::hasMiddlePair(ticks)),
+                            "packet_projection_choice");
+                }
                 const auto trial=Object(s.fitted["structural_trial"]);
                 const bool accepts=Number(trial["high"])-Number(trial["low"])>2*ShortPacket::Reserve;
                 Require(accepts==(selected==9) &&
@@ -848,7 +857,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 Require((!step || lag==3) && s.fitted["isolated_timing_ok"]==QJsonValue(lag<=2),
                         "packet_branch_timing");
-            } else if(baseline>=6 && !axon) {
+            } else if(selected>=6 && !axon) {
                 const int step=int(Count(s.fitted["fallback_step"],0,selected==8 ? 14 : 2));
                 const double lag=std::abs(Number(s.fitted["isolated_offset_ticks"]));
                 const bool paired=s.fitted["paired_contacts"].toBool();

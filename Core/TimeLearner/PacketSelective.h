@@ -155,10 +155,13 @@ inline Fit coupledBranch(Packet t,Coupling mode=Coupling::Saturated,bool restore
 // D384. Direct paired construction, with no attempt to recover an
 // earlier solution. The isolated response remains a diagnostic. Separation
 // must hold for the entire training panel, including the middle pair.
-inline Fit directBranch(Packet t) {
+inline bool hasMiddlePair(Packet t) {
     const auto probe=middlePair(t);
-    check(valid(probe) && t[1]-t[0]<t[2]-t[1] && probe[1]-t[1]>20,
-          "no distinct middle pair");
+    return valid(probe) && t[1]-t[0]<t[2]-t[1] && probe[1]-t[1]>20;
+}
+inline Fit directBranch(Packet t) {
+    check(hasMiddlePair(t),"no distinct middle pair");
+    const auto probe=middlePair(t);
     Branch proximal;
     proximal.site=1;
     const auto y=response(proximal,transmitter(t,1400),true);
