@@ -585,7 +585,12 @@ inline Packet earlyMaximum(Packet early,const Branch& b) {
     return early;
 }
 
-inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitude) {
+// D437. The restricted paired fit varies only cable capacitances.
+enum class PairedFit { Full, Capacitances };
+inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitude,
+                                   PairedFit mode=PairedFit::Full, int* acceptedStep=nullptr) {
+    const bool capacitive=mode==PairedFit::Capacitances;
+    check(!capacitive || t[2]-t[1]<=60,"packet_close_interval");
     auto p=panel(t);
     const int gap=t[2]-t[1];
     // Initial spacing estimate only. A unit cable section contributes
@@ -618,6 +623,7 @@ inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitu
             check(std::abs(b.middle-1)<=.02 && std::abs(b.distal-1)<=.04,
                   "paired section scales");
         }
+        if(capacitive)return b;
         b.resistance=int(std::round(86e6/(1+.08*std::max(0.,x[2]))));
         b.sharedResistance=int(std::round(86e6/(1+.08*std::max(0.,-x[2]))));
         return b;
@@ -649,12 +655,14 @@ inline Branch balanceInnerContacts(Packet t, int anchor, int ref, double amplitu
             check(k>anchor-60 && k<anchor+60,"paired peak not localized");
             b.isolatedOffset=k-anchor;
             b.amplitudeError=solo[k]-amplitude;
+            if(acceptedStep)*acceptedStep=pass;
             return b;
         }
         // Project the deficits of all active peaks onto the three
         // physical coordinates. Remeasure after each bounded correction.
         std::array<Point,9> slopes{};
-        for(int j=0;j<3;++j) {
+        // The unused derivative is zero and the third coordinate stays zero.
+        for(int j=0;j<(capacitive?2:3);++j) {
             auto q=x; q[j]+=.001;
             auto next=gaps(make(q));
             for(int i=0;i<9;++i)slopes[i][j]=(next[i]-v[i])/.001;
