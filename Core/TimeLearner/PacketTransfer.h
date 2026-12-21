@@ -53,8 +53,13 @@ struct Fit {
     double lower=0,upper=0;
 };
 
-inline Fit fit(Packet t) {
-    const auto base=Baseline::fit(t,false,1);
+// Only this failure permits extrapolation. Geometry and nonunique
+// solutions must never cause a retry at another scale.
+struct EmptyInterval final : std::invalid_argument {
+    EmptyInterval():std::invalid_argument("empty transfer interval"){}
+};
+
+inline Fit fit(Packet t,const Baseline::Proposal& base) {
     const auto& b=base.model.b;
     auto p=stabilityPanel(t);
     const auto& s=base.quality.initial;
@@ -80,7 +85,7 @@ inline Fit fit(Packet t) {
         else if(slope<0)hi=std::min(hi,(2*Reserve-gap)/slope);
         else check(gap>2*Reserve,"transfer flat constraint");
     }
-    check(lo<hi && lo<3 && hi>0,"empty transfer interval");
+    if(!(lo<hi && lo<3 && hi>0))throw EmptyInterval();
     const int n=int(std::floor(lo))+1;
     check(n==int(std::ceil(hi))-1 && n>=0 && n<=3,"nonunique transfer");
     f.lower=lo;f.upper=hi;
@@ -91,6 +96,7 @@ inline Fit fit(Packet t) {
     else for(int i=0;i<8;i++)f.quality.final.observe(signal(f.layout,p[i]).y,i);
     return f;
 }
+inline Fit fit(Packet t) {return fit(t,Baseline::fit(t,false,1));}
 // D403. Same initial group conductances. Work in half units throughout
 // the physical graph. One half-step back after an overshoot only.
 inline Fit halfStep(Packet t) {
@@ -116,8 +122,7 @@ struct Translation {
     int origin=0,steps=0;
     bool corrected=false;
 };
-inline Translation translate(Packet t) {
-    auto base=Baseline::fit(t,false,1);
+inline Translation translate(Packet t,const Baseline::Proposal& base) {
     const auto& b=base.model.b;
     auto p=stabilityPanel(t);
     const auto& s=base.quality.initial;
@@ -185,4 +190,23 @@ inline Translation translate(Packet t) {
     for(int i=0;i<8;i++)outcome.observe(signal(q,p[i]).y,i);
     return r;
 }
+inline Translation translate(Packet t) {return translate(t,Baseline::fit(t,false,1));}
+
+// D421. A rejected split leaves the initial geometry unchanged. Reuse
+// the measured proposal, including its limiting training input.
+inline bool jointShift(Packet t,const Baseline::Proposal& base) {
+    const auto& s=base.quality.initial;
+    const auto& b=base.model.b;
+    const auto other=stabilityPanel(t)[s.worst];
+    int d=other[1]-t[1];
+    return s.high-s.low<=2*Reserve && std::abs(d)==1 && d==other[2]-t[2] &&
+           b.contacts==1 && !b.extension;
+}
+struct Unsplit {
+    int site,length;
+    static constexpr int units=4;
+    int end() const {return length;}
+    int count(int j) const {return j==1 || j==site || j==length ? units : 0;}
+    double nominal() const {return Selective::UnitResistance;}
+};
 } // namespace NMSDK::TimeLearner::ShortPacket::Transfer
