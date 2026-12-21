@@ -6,15 +6,16 @@ namespace NMSDK::TimeLearner::ShortPacket::Transfer {
 // attachment only. The derivative is taken with respect to the number
 // of extra distal contacts transferred, at one transfer in each group.
 struct Layout {
-    int site=0,length=0,direction=0,moved=0;
+    int site=0,length=0,direction=0,moved=0,units=4;
+    double nominal() const { return units*86e6; }
     int end() const { return length+(direction>0); }
     int count(int j) const {
-        return j==1?4:j==site?3:j==site+direction?1:
-               j==length?4-moved:j==length+direction?moved:0;
+        return j==1?units:j==site?3*units/4:j==site+direction?units/4:
+               j==length?units-moved:j==length+direction?moved:0;
     }
     void validate() const {
         check((direction==1 || direction==-1) && site>2 && length-site>2 &&
-              end()<=512 && moved>=1 && moved<=4,"transfer geometry");
+              end()<=512 && (units==4 || units==8) && moved>=1 && moved<=units,"transfer geometry");
     }
 };
 
@@ -23,7 +24,7 @@ inline Trace signal(const Layout& b,Packet t) {
     auto x=transmitter(t,Samples);
     Trace z{Curve(x.size()),Curve(x.size())};
     for(int j=b.end();j>=0;--j) {
-        const double g=b.count(j)*1.e7/Selective::UnitResistance;
+        const double g=b.count(j)*1.e7/b.nominal();
         const double dg=((j==b.length+b.direction)-(j==b.length))*1.e7/Selective::UnitResistance;
         double v=0,dv=0;
         for(size_t k=0;k<x.size();++k) {
@@ -81,6 +82,23 @@ inline Fit fit(Packet t) {
     f.quality.proposals=1+int(n!=0);
     if(!n)f.quality.final=first;
     else for(int i=0;i<8;i++)f.quality.final.observe(signal(f.layout,p[i]).y,i);
+    return f;
+}
+// D403. Same initial group conductances. Work in half units throughout
+// the physical graph. One half-step back after an overshoot only.
+inline Fit halfStep(Packet t) {
+    auto f=fit(t);
+    const auto& s=f.quality.final;
+    const auto d=f.layout.direction;
+    check(s.high-s.low<=2*Reserve && s.worst==(d>0?1:3) && f.layout.moved>1,
+          "no transfer overshoot");
+    f.layout.units=8;
+    f.layout.moved=2*f.layout.moved-1;
+    f.layout.validate();
+    const auto p=stabilityPanel(t);
+    f.quality.final=Separation{};
+    ++f.quality.proposals;
+    for(int i=0;i<8;i++)f.quality.final.observe(signal(f.layout,p[i]).y,i);
     return f;
 }
 } // namespace NMSDK::TimeLearner::ShortPacket::Transfer

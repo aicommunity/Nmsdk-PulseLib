@@ -484,7 +484,7 @@ struct PacketController::Session {
         // Qt can keep a Linux temporary file anonymous until its name is requested.
         Require(!trace->fileName().isEmpty(),"packet_trace_name");
         trace->setAutoRemove(false);
-        const auto revision=baseline==14 ? transferRevision : branch ? QString::fromStdString(branch->modelRevision) :
+        const auto revision=(baseline==14 || baseline==15) ? transferRevision : branch ? QString::fromStdString(branch->modelRevision) :
             NmsdkTools::IdentifyModel(model.Get())["sha256"].toString();
         Require(revision.size()==64,"packet_trace_identity");
         const QJsonObject header{{"version",1},{"request",request},{"revision",revision},
@@ -537,9 +537,9 @@ struct PacketController::Session {
         const auto ticks=ReadTicks(Array(proposal["ticks"]));
         Transfer::Layout b{int(Count(proposal["site"],3,512)),
                            int(Count(proposal["length"],6,512)),0,
-                           int(Count(proposal["moved"],1,4))};
+                           int(Count(proposal["moved"],1,8)),baseline==15?8:4};
         const double direction=Number(proposal["direction"]);
-        Require(std::abs(direction)==1 && Number(proposal["resistance"])==Selective::UnitResistance,
+        Require(std::abs(direction)==1 && Number(proposal["resistance"])==b.nominal(),
                 "packet_transfer_parameters");
         b.direction=int(direction);
         b.validate();
@@ -555,8 +555,8 @@ struct PacketController::Session {
                 "packet_transfer_spec");
         spec.inputs.clear();
         spec.allocatedCableLengths={b.end()};
-        const int extra=b.moved==4 ? 0 : b.site+b.direction;
-        constexpr double nominal=Selective::UnitResistance;
+        const int extra=b.moved==b.units ? 0 : b.site+b.direction;
+        const double nominal=b.nominal();
         for(int j=b.end();j>=1;--j)if(b.count(j) && j!=extra)
             spec.inputs.push_back({j,b.count(j),nominal});
         Require(spec.inputs.size()==4,"packet_transfer_slots");
@@ -575,13 +575,15 @@ struct PacketController::Session {
         };
         if(extra) {
             auto m=membrane(extra);
-            m->NumExcitatorySynapses=1;
+            m->NumExcitatorySynapses=b.count(extra);
             m->Build();
-            auto syn=m->GetComponentL<NPulseSynapseCommon>("ExcSynapse1",true);
-            Require(syn && syn->Input.GetDataSources().empty(),"packet_transfer_not_free");
-            syn->Resistance=nominal;
-            int slot=0;
-            source->Connect(syn.Get(),"Output","Input",slot,true);
+            for(int i=1;i<=b.count(extra);++i) {
+                auto syn=m->GetComponentL<NPulseSynapseCommon>("ExcSynapse"+std::to_string(i),true);
+                Require(syn && syn->Input.GetDataSources().empty(),"packet_transfer_not_free");
+                syn->Resistance=nominal;
+                int slot=0;
+                source->Connect(syn.Get(),"Output","Input",slot,true);
+            }
         }
         neuron->Init();
         int count=0;
@@ -602,7 +604,7 @@ struct PacketController::Session {
             Require(driven==b.count(j),"packet_transfer_count");
             count+=driven;
         }
-        Require(count==12,"packet_transfer_total");
+        Require(count==3*b.units,"packet_transfer_total");
         const auto assessment=AssessNativeIntegration(neuron,source->Amplitude.GetData());
         Require(assessment.valid,assessment.reason.c_str());
         auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
@@ -635,7 +637,7 @@ struct PacketController::Session {
         zone->Threshold=threshold;
         dataset->MatrixData=matrix;
         Require(dataset->Build(),"packet_dataset_build");
-        if(branch || baseline==14){
+        if(branch || (baseline==14 || baseline==15)){
             dataset->Init();neuron->Init();dataset->Reset();neuron->Reset();
             dataset->Delay=1.5001;dataset->AdvanceSampleAfterBurst=false;dataset->StateGeneration=2;
         }else{
@@ -657,7 +659,7 @@ struct PacketController::Session {
     void evaluate(Result& r){
         const auto& pattern=panel.at(index);
         if(!tick)begin(pattern,pass?r.threshold:.99);
-        if(branch || baseline==14){dataset->Calculate();neuron->Calculate();}
+        if(branch || (baseline==14 || baseline==15)){dataset->Calculate();neuron->Calculate();}
         else model->Calculate();
         NmsdkTools::RequireNativeOperationsUnchanged(*model,marker);
         r.stimulus=Scalar(source->Output.GetData());
@@ -828,7 +830,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
-            Require(baseline>=0 && baseline<=(axon ? 8 : 14),"packet_baseline");
+            Require(baseline>=0 && baseline<=(axon ? 8 : 15),"packet_baseline");
             s.baseline=baseline;
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
@@ -886,9 +888,11 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             Require(!proposal.contains("branch_counts") || (selected==9 && !axon),
                     "packet_structural_mode");
-            if(selected==14) {
-                const int moved=int(Count(proposal["moved"],1,4));
-                Require(!axon && s.fitted["edits"]==QJsonValue(1+moved) &&
+            if(selected==14 || selected==15) {
+                const int split=selected==15?2:1;
+                const int moved=int(Count(proposal["moved"],1,4*split));
+                Require(!axon && (split==1 || (moved>=3 && moved%2==1)) &&
+                        s.fitted["edits"]==QJsonValue(split+moved) &&
                         !proposal.contains("branch_counts") &&
                         proposal.size()==7,"packet_transfer_binding");
             } else if(selected==12) {
@@ -967,7 +971,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                         !proposal.contains("tip"),"packet_fixed_capacity");
             }
             if(axon)s.stemGraph(proposal);
-            else if(baseline==14)s.transferGraph(proposal);
+            else if((baseline==14 || baseline==15))s.transferGraph(proposal);
             else s.branchGraph(proposal);
             s.startTrace(traceDirectory,proposal);
             s.marker=s.model->OperationFailureSequence();
