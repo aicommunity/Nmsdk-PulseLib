@@ -152,6 +152,33 @@ inline Fit coupledBranch(Packet t,Coupling mode=Coupling::Saturated,bool restore
     return f;
 }
 
+// D384. Direct paired construction, with no attempt to recover an
+// earlier solution. The isolated response remains a diagnostic. Separation
+// must hold for the entire training panel, including the middle pair.
+inline Fit directBranch(Packet t) {
+    const auto probe=middlePair(t);
+    check(valid(probe) && t[1]-t[0]<t[2]-t[1] && probe[1]-t[1]>20,
+          "no distinct middle pair");
+    Branch proximal;
+    proximal.site=1;
+    const auto y=response(proximal,transmitter(t,1400),true);
+    const int anchor=peak(y,t[3]),third=peak(y,t[2],t[3]);
+    check(third>t[2] && third+1<t[3] && y[third]>std::max(y[third-1],y[third+1]),
+          "unresolved third reference");
+    Fit fit;
+    auto& p=fit.proposal;
+    p.model.dendrite=true;
+    auto& b=p.model.b;
+    b=balanceInnerContacts(t,anchor,third,y[third]);
+    p.quality=refineBranch(t,b);
+    auto& s=p.quality;
+    s.final.observe(Baseline::signal(p.model,probe),12);
+    s.finish();
+    check(Stability::margin(s.final)>=Stability::margin(s.initial),"paired guard margin");
+    b.threshold=s.final.threshold();
+    return fit;
+}
+
 // D341: subdivide each structural contact into four identical synapses.
 // A transferred synapse changes attachment only. Group size is fixed by
 // the four-tick nominal lag of one cable section at 20 kHz.

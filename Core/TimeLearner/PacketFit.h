@@ -69,6 +69,9 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     Selective::Banks banks{};
     if(axon && family==8) {
         proposal=Selective::joint(t,true).proposal;
+    } else if(family==12) {
+        check(!axon,"packet_baseline");
+        proposal=Selective::directBranch(t).proposal;
     } else if(family==11) {
         check(!axon,"packet_baseline");
         proposal=balanceScales(t);
@@ -100,13 +103,13 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family) {
     const bool separated=s.final.high-s.final.low>2*Reserve;
     QJsonObject result{{"baseline",family},{"stability",stabilityRecord(s)},
                        {"edits",m.acceptedEdits},{"separated",separated}};
-    if((family>=4 && family<=8) && !axon) {
+    if(((family>=4 && family<=8) || family==12) && !axon) {
         result["fallback_step"]=fallbackStep;
         result["isolated_offset_ticks"]=m.b.isolatedOffset;
         result["isolated_amplitude_error"]=m.b.amplitudeError;
         result["isolated_timing_ok"]=std::abs(m.b.isolatedOffset)<=2;
     }
-    if(family>=6 && family<=8 && !axon)result["paired_contacts"]=m.b.paired;
+    if(((family>=6 && family<=8) || family==12) && !axon)result["paired_contacts"]=m.b.paired;
     if((family==3 || family==6 || family==7) && axon) {
         result["collision"]=extra.collision;
         QJsonArray original,other;
