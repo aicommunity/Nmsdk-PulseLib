@@ -572,9 +572,9 @@ inline Packet earlyMaximum(Packet early,const Branch& b) {
     if(y>=std::max(left,right)) return early;
     int direction=right>=left ? 1 : -1;
     if(direction<0 && early[2]==101) {early[2]=100;return early;}
-    double far=amplitude(2*direction);
-    double curvature=y-2*std::max(left,right)+far;
-    int step=curvature<0 ? int(std::round(std::min(8.,std::max(1.,1+(y-far)/(2*curvature))))) : 2;
+    double secondAmplitude=amplitude(2*direction);
+    double curvature=y-2*std::max(left,right)+secondAmplitude;
+    int step=curvature<0 ? int(std::round(std::min(8.,std::max(1.,1+(y-secondAmplitude)/(2*curvature))))) : 2;
     int best=0;
     for(int shift: {direction,2*direction,direction*(step-1),direction*step,direction*(step+1)}) {
         if(early[2]+shift<100 || early[2]+shift>480) continue;

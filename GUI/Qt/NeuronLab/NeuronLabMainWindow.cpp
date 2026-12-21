@@ -1,0 +1,195 @@
+#include "NeuronLabWorkspace.h"
+#include "UiDensity.h"
+#include "UContextHelp.h"
+#include "../../../../../Rdk/Deploy/Include/rdk_init.h"
+#include "../../../../../Rdk/Deploy/Include/rdk_cpp_init.h"
+#include "../../../../../Rdk/Core/Application/UApplication.h"
+#include "../../../../../Rdk/GUI/Qt/UModernDiagramNodeItem.h"
+namespace NMSDK::lab {
+scenarios::ScenarioDescriptor labScenario(){
+    return {"neuron-lab",trLab("Нейронные эксперименты","Neuron experiments"),
+        trLab("Повторите эксперимент из статьи, измените устройство клетки и сравните отклики нейронов на общих графиках.",
+              "Replay published experiments, modify a cell and compare neural responses on shared time axes."),
+        [](QPainter& p,QRectF rect){
+            p.save();p.setRenderHint(QPainter::Antialiasing);p.translate(rect.topLeft());p.scale(rect.width()/330,rect.height()/160);
+            p.setPen(QPen(QColor("#117b97"),5,Qt::SolidLine,Qt::RoundCap));
+            for(int i=0;i<3;i++){
+                QPointF base(76,38+42*i);
+                p.drawLine(base,QPointF(136,80));
+                for(int sign:{-1,1})p.drawLine(base,QPointF(35,base.y()+sign*15));
+            }
+            p.setBrush(QColor("#97dfcf"));p.drawEllipse(QPointF(136,80),23,23);
+            p.setPen(QPen(QColor("#ec9455"),4));
+            QPainterPath line;line.moveTo(160,80);
+            for(int x:{172,221,270}){
+                line.cubicTo(x,80,x,26,x+8,26);line.cubicTo(x+18,26,x+17,120,x+28,110);line.lineTo(x+41,80);
+            }
+            p.drawPath(line);p.restore();
+        },"Neuron Experiments"};
+}
+void installLabCopyAction(QMainWindow& w,RDK::UApplication& app,std::function<void(QString)> start){
+    auto* menu=w.findChild<QMenu*>("menuFile");
+    if(!menu)return;
+    auto* study=new QAction("Open Model Copy in Neuron Experiments",menu);
+    menu->insertAction(w.findChild<QAction*>("actionCloseConfig"),study);
+    study->setStatusTip("Copy the entire model, including unsaved edits. The selected component gets focus.");
+    QObject::connect(menu,&QMenu::aboutToShow,&w,[study,&app]{
+        study->setEnabled(app.GetProjectOpenFlag()&&!app.IsChannelStarted(0));
+    });
+    QObject::connect(study,&QAction::triggered,&w,[&w,&app,start]{
+        try{
+            using namespace RDK;
+            require(app.GetProjectOpenFlag()&&!app.IsChannelStarted(0),trLab("Откройте конфигурацию и остановите расчёт.","Open a configuration and stop the simulation."));
+            Project project;project.open(QDir(QString::fromLocal8Bit(app.GetProjectPath().c_str())).filePath(QString::fromLocal8Bit(app.GetProjectFileName().c_str())));
+            QByteArray xml=MModel_SaveComponent(0,"",ptPubParameter|ptPubSysParameter);
+            project.model=Project::parse(xml);project.params=project.model.cloneNode(true).toDocument();
+            project.params.documentElement().setTagName("SaveProperties");
+            auto e=root(project.params);e.removeChild(e.firstChildElement("Links"));
+            QString selected;
+            for(auto view:w.findChildren<QGraphicsView*>())if(view->isVisible() && view->scene())
+                for(auto obj:view->scene()->selectedItems())if(auto item=dynamic_cast<UModernDiagramNodeItem*>(obj))selected=item->nodeName;
+            auto dir=home()+"/Designer-"+stamp();
+            auto path=project.publish(dir);
+            save(dir+"/selection.txt",selected.toUtf8());start(path);
+        }catch(std::exception& e){if(qEnvironmentVariableIsSet("NMSDK_LAB_TEST"))qWarning()<<e.what();else QMessageBox::warning(&w,labScenario().title,QString::fromUtf8(e.what()));}
+    });
+    study->setObjectName("neuronLabCopy");
+}
+NeuronLabMainWindow::NeuronLabMainWindow(){
+    setObjectName("NeuronLab");setWindowTitle(labScenario().title+" · NeuroModeler");
+    workspace=new NeuronLabWorkspace(this);setCentralWidget(workspace);
+    auto view=menuBar()->addMenu(trLab("Вид","View"));
+    view->setObjectName("workspaceView");
+    Gui::UiDensityController::instance()->addMenu(view,russian());
+    auto experiments=menuBar()->addMenu(trLab("Эксперимент","Experiment"));
+    experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));});
+    experiments->addAction(trLab("Открыть архив или конфигурацию…","Open archive or configuration…"),workspace->findChild<QPushButton*>("open"),&QPushButton::click,QKeySequence::Open);
+    experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
+    experiments->addAction(trLab("Архив с данными…","Export archive…"),this,[this]{
+        workspace->guard([this]{
+            if(workspace->process)return;
+            auto dest=QFileDialog::getExistingDirectory(this,labScenario().title,home());
+            if(!dest.isEmpty())workspace->archive(dest+"/NeuronLab-"+stamp(),trLab("Экспорт","Export"));
+        });
+    });
+    auto* help=menuBar()->addMenu(trLab("Справка","Help"));
+    help->setObjectName("menuAbout");
+    auto* manual=new UContextHelp(this,nullptr,"neuron-lab.html",russian()?"ru":"en");
+    help->addAction(trLab("Нейронные эксперименты (F1)","Neuron experiments (F1)"),this,[manual]{manual->open();});
+    help->addAction(trLab("Все разделы NeuroModeler","All NeuroModeler guides"),this,[manual]{manual->open("index.html");});
+}
+bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
+    context=ctx;
+    if(first){first=false;if(!restoreGeometry(workspace->prefs.value("geometry").toByteArray()))showMaximized();}
+    show();raise();activateWindow();
+    if(!ctx.config.isEmpty()){
+        bool loaded=false;
+        workspace->guard([&]{
+            require(!workspace->process,trLab("Перед открытием копии остановите расчёт в нейронных экспериментах.",
+                                             "Stop the running neuron experiment before opening another copy."));
+            workspace->openFile(ctx.config);loaded=true;
+        });
+        if(!loaded){hide();return false;}
+    }
+    return true;
+}
+void NeuronLabMainWindow::suspend(){
+    workspace->diagram->popout(false);
+    workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());hide();
+}
+bool NeuronLabMainWindow::canExit(){
+    if(workspace->process && QMessageBox::question(this,windowTitle(),trLab("Остановить расчёт перед выходом?","Stop calculation before exiting?"))!=QMessageBox::Yes)return false;
+    workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());
+    if(workspace->changed && !workspace->model.file.isEmpty()){
+        try{workspace->archive({},trLab("Черновик","Draft"));}catch(std::exception& e){QMessageBox::warning(this,windowTitle(),QString::fromUtf8(e.what()));return false;}
+    }
+    return true;
+}
+void NeuronLabMainWindow::closeEvent(QCloseEvent* e){e->ignore();if(context.exit)context.exit();}
+void NeuronLabWorkspace::guard(std::function<void()> f){
+    try{f();}catch(const std::exception& e){
+        setStatus(QString::fromUtf8(e.what()));
+        if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST"))QMessageBox::warning(this,labScenario().title,QString::fromUtf8(e.what()));
+        else qWarning()<<e.what();
+    }
+}
+QPushButton* NeuronLabWorkspace::button(QLayout* l,QString title,std::function<void()> f,QString id){
+    auto b=new QPushButton(title);b->setObjectName(id);b->ensurePolished();b->setMinimumWidth(qMax(b->sizeHint().width(),b->fontMetrics().horizontalAdvance(title)+24));
+    b->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
+    connect(b,&QPushButton::clicked,this,[this,f]{guard(f);});l->addWidget(b);return b;
+}
+QJsonObject NeuronLabWorkspace::catalogue() const {
+    auto data=json(assets()+"/catalog.json");
+    require(!data["publications"].toArray().isEmpty(),trLab("Обновите каталог лаборатории.","Update the laboratory catalogue."));
+    return data;
+}
+QString NeuronLabWorkspace::descriptionPath(const QJsonObject& entry) const {
+    return QFileInfo(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString()).absolutePath()+"/README.md";
+}
+void NeuronLabWorkspace::setupCatalog(){
+    auto& c=catalog;
+    c.notify=[this](QString s){setStatus(s);};
+    c.error=[this](QString s){guard([&]{require(false,s);});};
+    c.setup(labScenario().title,prefs,*this,*this,russian());
+    auto actions=c.commands;
+    button(actions,trLab("+ Новый эксперимент","+ New experiment"),[this]{newProject();},"new");
+    button(actions,trLab("Открыть…","Open…"),[this]{
+        auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"NeuroModeler (*.ini *.xml *.json *.csv *.tsv *.txt *.log);;* (*)");
+        if(!f.isEmpty())openFile(f);
+    },"open");
+    c.recentButton=button(actions,trLab("Мои исследования","My research"),[this]{
+        recent();auto& c=catalog;
+        if(!c.history->count()){c.recentButton->setChecked(false);QDesktopServices::openUrl(QUrl::fromLocalFile(home()));return;}
+        c.history->setVisible(c.recentButton->isChecked());
+        if(c.history->isVisible()){c.history->setFocus();c.history->setCurrentRow(0);}
+    });
+    c.recentButton->setCheckable(true);
+    recent();
+}
+void NeuronLabWorkspace::recent(){
+    catalog.history->clear();
+    QDir().mkpath(home());
+    for(auto run:QDir(home()).entryInfoList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Time)){
+        auto file=run.absoluteFilePath()+"/experiment.json";
+        if(!QFile::exists(file))continue;
+        auto meta=QJsonDocument::fromJson(load(file)).object();
+        auto label=meta["name"].toString()+"  ·  "+meta["state"].toString()+"  ·  "+run.lastModified().toString("dd.MM.yy HH:mm");
+        catalog.history->addStudy(label,file);
+    }
+}
+void NeuronLabWorkspace::openCatalogExperiment(const QJsonObject& entry,QString topicId){
+    Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());
+    // Start from the article so its measurement window is applied and
+    // switching the diagram off returns to the same explanation.
+    attach(p,entry,{},4);
+    int lesson=article.lesson->findData(topicId);
+    if(lesson>=0 && lesson!=article.lesson->currentIndex()){
+        article.lesson->setCurrentIndex(lesson);
+        explain();
+    }
+    showPanel(true);
+    if(width()<1000)panels->setSizes({width()/3,width()*2/3});
+    diagram->withPlot->setChecked(true);
+    view->setCurrentIndex(5);
+}
+void NeuronLabWorkspace::newProject(){
+    QStringList names={"SingleComparison","Fig5","N02Six","N05Return","N02Tree","N02Electric","IaFComparison","CableNeuronMulti"};
+    QStringList titles={trLab("Составной нейрон и его аналог","Cell and equivalent"),"IaF + CSNM",trLab("Взаимное возбуждение","Reciprocal excitation"),trLab("Возвратное торможение","Recurrent inhibition"),trLab("Ветвление дендрита","Branch"),trLab("Электрический вход","Electrical input"),"IaF","Cable"};
+    names<<"SingleComparison"<<"SingleComparison"<<"Fig5";
+    titles<<trLab("Одна составная клетка","Single composite cell")<<trLab("Цепочка из двух клеток","Two-cell chain")<<trLab("Один NArticleNeuron","Single NArticleNeuron");
+    bool ok=false;auto title=QInputDialog::getItem(this,labScenario().title,trLab("Шаблон","Template"),titles,0,false,&ok);if(!ok)return;
+    auto e=findCard(names[titles.indexOf(title)]);Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+e["path"].toString());
+    attach(p,e,{},0);changed=true;
+    int which=titles.indexOf(title);
+    if(which>=8){
+        for(QString target:QStringList{"Recorder",which==10?"IaF":"Single"}){
+            editor.nodes->setCurrentText(target);editor.action->setCurrentIndex(5);transform();
+        }
+        if(which==9){
+            editor.nodes->setCurrentText("NSingle");editor.action->setCurrentIndex(0);transform();
+            editor.source->setCurrentText("NSingle");editor.dest->setCurrentText("Cell1");editor.action->setCurrentIndex(6);transform();
+        }
+        editor.nodes->setCurrentText(which==10?"CSNM":"NSingle.Soma1");
+    }
+}
+}

@@ -23,35 +23,6 @@ See file license.txt for more information
 
 namespace NMSDK {
 
-namespace {
-// Default Modern Diagram layout (Dendrite1_85 exemplar for N=1).
-// Synapses in a left column; channel to the right at mid-Y of that column.
-constexpr double kMemSynX0     = 0.3;
-constexpr double kMemBlockW    = 7.0;   // ~one diagram card width in Coord
-// Was Syn→Channel ΔX≈7; add 1.5 blocks so multi-synapse links stay readable.
-constexpr double kMemChannelX  = kMemSynX0 + kMemBlockW + 1.5 * kMemBlockW; // 17.8
-constexpr double kMemExcRowY0  = 1.6;
-constexpr double kMemInhRowY0  = 5.25;
-constexpr double kMemSynPitchY = 3.5;
-
-inline MVector<double,3> membraneSynapseCoord(double rowY0, int index)
-{
- return MVector<double,3>(kMemSynX0, rowY0 + index * kMemSynPitchY, 0.0);
-}
-
-inline MVector<double,3> membraneChannelCoord(double rowY0, int numSynapses)
-{
- const int n = numSynapses > 0 ? numSynapses : 1;
- return MVector<double,3>(kMemChannelX, rowY0 + (n - 1) * kMemSynPitchY * 0.5, 0.0);
-}
-
-inline double membraneInhRowY0(int numExcSynapses)
-{
- const int nExc = numExcSynapses > 0 ? numExcSynapses : 0;
- return std::max(kMemInhRowY0, kMemExcRowY0 + nExc * kMemSynPitchY);
-}
-} // namespace
-
 // Методы
 // --------------------------
 // Конструкторы и деструкторы
@@ -401,9 +372,6 @@ bool NPulseMembrane::ABuild(void)
  UEPtr<NPulseChannelCommon> exc_channel;
  UEPtr<NPulseChannelCommon> inh_channel;
  bool res=true;
-
- const int num_exc = int(NumExcitatorySynapses);
- const int num_inh = int(NumInhibitorySynapses);
 
  if(!ExcChannelClassName->empty())
  {
