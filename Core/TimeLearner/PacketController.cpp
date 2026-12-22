@@ -1,5 +1,6 @@
 #include "PacketController.h"
 #include "PacketGraphs.h"
+#include "TimeLearner/PacketLimits.h"
 #include <QFile>
 #include <QDataStream>
 #include <QDir>
@@ -465,6 +466,41 @@ struct PacketController::Session {
     bool prefixWindow=false,matched=false;
     std::array<double,3> firstPotentials{};
     std::vector<Ticks> panel;
+    // Frozen inference only. Labels, target roles and matching rules stay on
+    // the reader node. One row is one continuous run without interior resets.
+    std::vector<ShortPacket::Limits::Events> physicalInputs;
+    bool physicalFormat=false;
+    bool formatLocked=false;
+
+    void readInputs(const Ticks* diagnostic) {
+        const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(inputs));
+        const bool requested=doc.isObject();
+        Require(!formatLocked || physicalFormat==requested,"packet_trace_format_changed");
+        physicalFormat=requested;
+        physicalInputs.clear();
+        if(!requested){
+            panel=inputs.empty()?std::vector<Ticks>{}:PanelRows(inputs,diagnostic);
+            return;
+        }
+        const auto object=doc.object();
+        Require(object.size()==2 && object["version"]==QJsonValue(2),"packet_input_version");
+        const auto rows=Array(object["windows"]);
+        Require(!rows.empty() && rows.size()<=1024,"packet_panel");
+        for(const auto& row:rows) {
+            const auto values=Array(row);
+            Require(!values.empty() && values.size()<=ShortPacket::Limits::MaxEvents,"packet_input_size");
+            ShortPacket::Limits::Events events;
+            for(const auto& value:values)
+                events.push_back(int(Count(value,1,ShortPacket::Samples-ShortPacket::Limits::Width-1)));
+            Require(ShortPacket::Limits::physical(events),"packet_input_edges");
+            physicalInputs.push_back(std::move(events));
+        }
+        panel.clear();
+    }
+
+    int windowCount() const {
+        return int(physicalFormat ? physicalInputs.size() : panel.size());
+    }
     std::array<double,16> foils{};
     double early=0,late=0,maximum=0;
     int tick=0,index=0,pass=0,onsets=0,confirmed=-1;
@@ -476,6 +512,7 @@ struct PacketController::Session {
     std::unique_ptr<QTemporaryFile> trace;
     std::unique_ptr<QDataStream> samples;
     void startTrace(const std::string& directory,const QJsonObject& request){
+        formatLocked=true;
         if(directory.empty())return;
         const QDir folder(QString::fromStdString(directory));
         Require(folder.exists(),"packet_trace_directory");
@@ -487,8 +524,11 @@ struct PacketController::Session {
         const auto revision=!transferRevision.isEmpty() ? transferRevision : branch ? QString::fromStdString(branch->modelRevision) :
             NmsdkTools::IdentifyModel(model.Get())["sha256"].toString();
         Require(revision.size()==64,"packet_trace_identity");
-        const QJsonObject header{{"version",1},{"request",request},{"revision",revision},
+        QJsonObject header{{"version",1},{"request",request},{"revision",revision},
                                  {"frequency",20000},{"samples",ShortPacket::Samples}};
+        // v2 belongs to the historical C17R instrument. v3 records every
+        // interval preceded by its count (qint32), including insertions.
+        if(physicalFormat)header["version"]=3;
         const auto bytes=QJsonDocument(header).toJson(QJsonDocument::Compact)+'\n';
         Require(trace->write(bytes)==bytes.size() && trace->flush(),"packet_trace_header");
         samples=std::make_unique<QDataStream>(trace.get());
@@ -638,9 +678,19 @@ struct PacketController::Session {
     }
     void begin(const Ticks& ticks,double threshold){
         MDMatrix<double> matrix;
-        matrix.Assign(4,1,0.);
-        for(int i=0;i<4;++i)
-            matrix(i,0)=ticks[i]<0 ? -1. : (ticks[i]-(i?ticks[i-1]:0))/20000.;
+        if(physicalFormat) {
+            const auto& row=physicalInputs.at(index);
+            const int count=int(row.size());
+            // MatrixData has exactly NumSamples * MaxSpikesPerFeature rows.
+            if(int(dataset->MaxSpikesPerFeature)!=count)dataset->MaxSpikesPerFeature=count;
+            matrix.Assign(count,1,0.);
+            for(int i=0;i<count;++i)
+                matrix(i,0)=double(row[i]-(i?row[i-1]:0))/ShortPacket::Limits::Frequency;
+        }else{
+            matrix.Assign(4,1,0.);
+            for(int i=0;i<4;++i)
+                matrix(i,0)=ticks[i]<0 ? -1. : (ticks[i]-(i?ticks[i-1]:0))/20000.;
+        }
         environment->GetTime().SetTime(0);
         zone->Threshold=threshold;
         dataset->MatrixData=matrix;
@@ -657,26 +707,43 @@ struct PacketController::Session {
         if(samples){
             *samples << qint32(pass) << qint32(index) << zone->Threshold.GetData();
             const auto& data=dataset->MatrixData.GetData();
-            Require(data.GetRows()==4 && data.GetCols()==1,"packet_trace_shape");
-            for(int i=0;i<4;++i)*samples << data(i,0);
+            if(physicalFormat) {
+                const int count=int(physicalInputs.at(index).size());
+                Require(data.GetRows()==count && data.GetCols()==1,"packet_trace_shape");
+                *samples << qint32(count);
+                for(int i=0;i<count;++i)*samples << data(i,0);
+            }else{
+                Require(data.GetRows()==4 && data.GetCols()==1,"packet_trace_shape");
+                for(int i=0;i<4;++i)*samples << data(i,0);
+            }
         }
         maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
         origin=matchTick=-1;firstPotentials={};matched=false;
     }
 
     void evaluate(Result& r){
-        const auto& pattern=panel.at(index);
+        const Ticks pattern=physicalFormat ? Ticks{} : panel.at(index);
         if(!tick)begin(pattern,pass?r.threshold:.99);
         if(branch || !transferRevision.isEmpty()){dataset->Calculate();neuron->Calculate();}
         else model->Calculate();
         NmsdkTools::RequireNativeOperationsUnchanged(*model,marker);
         r.stimulus=Scalar(source->Output.GetData());
         if(r.stimulus>0 && !pulse){
-            Require(onsets<4 && pattern[onsets]==tick,"packet_stimulus_tick");
+            if(physicalFormat) {
+                const auto& row=physicalInputs.at(index);
+                Require(onsets<int(row.size()) && row[onsets]==tick,"packet_stimulus_tick");
+            }else{
+                Require(onsets<4 && pattern[onsets]==tick,"packet_stimulus_tick");
+            }
             if(!onsets)origin=tick;
             ++onsets;
         }
         pulse=r.stimulus>0;
+        if(physicalFormat){
+            const auto& row=physicalInputs.at(index);
+            const bool expected=onsets && tick<row[onsets-1]+ShortPacket::Limits::Width;
+            Require(r.stimulus==double(expected),"packet_stimulus_width");
+        }
         r.potential=zone->Potential.GetData();
         Require(std::isfinite(r.potential),"packet_voltage");
         // Tap the observed source, never the scheduled time or the future
@@ -719,7 +786,10 @@ struct PacketController::Session {
         }
         environment->IncreaseModelTimeByStep();
         if(++tick!=ShortPacket::Samples)return;
-        Require(onsets==(pattern[3]<0 ? 3 : 4),"packet_stimulus_count");
+        if(physicalFormat)
+            Require(onsets==int(physicalInputs.at(index).size()),"packet_stimulus_count");
+        else
+            Require(onsets==(pattern[3]<0 ? 3 : 4),"packet_stimulus_count");
         tick=0;
         ++r.completed;
         if(pass==3){
@@ -735,7 +805,7 @@ struct PacketController::Session {
             responses.append(events);
             r.spikes+=events.size();
             r.responses=QJsonDocument(responses).toJson(QJsonDocument::Compact).toStdString();
-            if(++index==int(panel.size()))r.phase="Done";
+            if(++index==windowCount())r.phase="Done";
             return;
         }
         if(!pass || index){
@@ -807,10 +877,10 @@ struct PacketController::Session {
             cue.radius=Number(data["radius"]);
             Require(cue.radius>=0 && cue.radius<1,"packet_prefix_radius");
         }
-        panel=inputs.empty()?std::vector<Ticks>{}:PanelRows(inputs,diagnostic ? &center : nullptr);
+        readInputs(diagnostic ? &center : nullptr);
         prefixTicks=QJsonArray{};r.prefixTicks="[]";
         responses=QJsonArray{};r.responses="[]";r.spikes=0;
-        r.phase=panel.empty()?"Done":"Recognize";
+        r.phase=!windowCount()?"Done":"Recognize";
     }
 };
 
@@ -848,6 +918,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
             if(start){
                 s.panel={ticks};
+                Require(!QJsonDocument::fromJson(QByteArray::fromStdString(patterns)).isObject(),
+                        "packet_physical_requires_frozen_model");
                 auto rows=PanelRows(calibration);
                 Require(rows.size()==16,"packet_requires_16_foils");
                 for(const auto& row:rows){
