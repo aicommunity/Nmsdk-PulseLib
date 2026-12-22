@@ -51,6 +51,7 @@ struct Epoch {
     // Intervals measured on the two examples currently limiting separation.
     // A positive early peak can also set the lower bound. It is not a distractor.
     std::array<int,3> weakest{},distractor{};
+    std::array<int,3> requiredArrival{},otherArrival{};
     bool negativeLimits=false;
     std::array<double,3> residual{};
     std::array<double,3> local{};
@@ -69,6 +70,14 @@ struct Epoch {
                 const int lag=x.input.back()-x.input[i];
                 if(bounds.upperRow==row)weakest[i]=lag;
                 if(bounds.lowerRow==row)distractor[i]=lag;
+            }
+        }
+        if(axon) {
+            if(bounds.lowerRow==row)negativeLimits=label==Label::Negative;
+            for(int i=0;i<3;i++) {
+                const int time=x.arrivals[i][i]-x.arrivals[3].back();
+                if(bounds.upperRow==row)requiredArrival[i]=time;
+                if(bounds.lowerRow==row)otherArrival[i]=time;
             }
         }
         if(label!=Label::Positive)return;
@@ -205,6 +214,23 @@ inline State adjacent(State s,int path,int delta) {
     check(p[0]>p[1] && p[1]>p[2] && p[2]>(s.dendrite?1:40) &&
           p[0]<=(s.dendrite?512:1024),"presentation_adjacent_bounds");
     return s;
+}
+
+// Compare the limiting front times relative to the reference terminal.
+// Matching fronts give no evidence in favour of a delay change.
+inline std::vector<State> arrivalProbes(State origin,const Epoch& e) {
+    std::vector<State> candidates;
+    if(origin.dendrite || !e.negativeLimits || e.margin()>0.)return candidates;
+    for(int path:{2,1}) {
+        const int difference=e.otherArrival[path]-e.requiredArrival[path];
+        if(!difference)continue;
+        const int step=difference>0?1:-1;
+        const int next=origin.a.delays[path]+step;
+        if(next>=origin.a.delays[path-1] || next<=origin.a.delays[path+1])continue;
+        origin=adjacent(origin,path,step);
+        candidates.push_back(origin);
+    }
+    return candidates;
 }
 
 inline State electrical(State s,int direction) {
