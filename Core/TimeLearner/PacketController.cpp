@@ -2,6 +2,7 @@
 #include "PacketGraphs.h"
 #include "TimeLearner/PacketLimits.h"
 #include "TimeLearner/PacketPresentation.h"
+#include "TimeLearner/BoundedTraining.h"
 #include <QFile>
 #include <QDataStream>
 #include <QDir>
@@ -520,9 +521,8 @@ struct PacketController::Session {
         // Only this driver knows the order of the episodes. The learning
         // rule gets a measured trace and a label after each complete trial.
         namespace P=ShortPacket::Presentation;
-        auto state=P::initial(axon);
+        const auto seed=P::initial(axon);
         QJsonArray history;
-        int edits=0;
         auto measure=[&](const P::State& plan,const char* purpose) {
             Session probe;
             probe.prepare(owner);
@@ -567,16 +567,17 @@ struct PacketController::Session {
                             {"mean_error",error},{"local_increment",local},{"local_events",updates}});
             return epoch;
         };
-        const auto initial=measure(state,"initial");
-        auto best=initial;
-        int selected=0;
+        const auto initial=measure(seed,"initial");
+        // Initial, arrival correction, two adjacent and at most two
+        // electrical proposals. Never spend the last two on geometry.
+        BoundedPanelTraining<P::State,P::Epoch> search(seed,initial,
+            plastic ? (baseline==2 ? 6 : 4) : 1);
+        const auto& state=search.state();
+        const auto& best=search.measurement();
         auto test=[&](const P::State& trial,const char* purpose) {
-            const auto observed=measure(trial,purpose);
-            if(observed.margin()>best.margin()) {
-                state=trial;best=observed;selected=history.size()-1;++edits;
-                return true;
-            }
-            return false;
+            return search.propose(trial,[&](const P::State& candidate){
+                return measure(candidate,purpose);
+            });
         };
         if(plastic) {
             const auto aligned=P::align(state,initial);
@@ -595,13 +596,14 @@ struct PacketController::Session {
                     test(P::electrical(parent,1),"increase");
             }
         }
+        Require(history.size()==search.passes(),"packet_panel_history");
         QJsonObject score{{"initial_low",initial.bounds.low},{"initial_high",initial.bounds.high},
             {"low",best.bounds.low},{"high",best.bounds.high},{"limiter",best.bounds.lowerRow},
             {"weakest",best.bounds.upperRow},{"proposals",history.size()-1},
             {"first_contact",!axon},{"fixed_geometry",!plastic}};
-        return {{"baseline",baseline},{"label_version",3},{"stability",score},{"edits",edits},
+        return {{"baseline",baseline},{"label_version",3},{"stability",score},{"edits",search.edits()},
                 {"request",PacketFit::baselineRequest(state,anchor,axon,.99)},
-                {"passes",history},{"selected",selected},{"presentations",history.size()*trainingCount}};
+                {"passes",history},{"selected",search.selectedPass()},{"presentations",history.size()*trainingCount}};
     }
 
     void readCalibration(const Ticks& goal,const QJsonObject& spec,bool axon) {
