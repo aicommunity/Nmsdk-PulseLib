@@ -1,6 +1,7 @@
 #include "PacketController.h"
 #include "PacketGraphs.h"
 #include "PacketElectrical.h"
+#include "PacketHistory.h"
 #include "TimeLearner/PacketLimits.h"
 #include "TimeLearner/PacketPresentation.h"
 #include "TimeLearner/BoundedTraining.h"
@@ -492,6 +493,47 @@ struct PacketController::Session {
     bool plastic=false;
     bool continuing=false;
     bool study=false;
+    std::vector<PacketHistory::Fragment> fragments;
+    int penalty=1;
+    void readFragments(const QJsonObject& extra) {
+        penalty=int(Count(extra["penalty"],1,8));
+        const auto array=Array(extra["fragments"]);
+        Require(array.size()>=4 && array.size()<=16 &&
+                (adjust=="threshold" || adjust=="history" || adjust=="historyRC"),
+                "packet_history_design");
+        int flags=0;
+        std::set<L::Events> seen;
+        for(const auto item:array) {
+            const auto o=Object(item);
+            PacketHistory::Fragment f;
+            Require(o.size()==3 && (o["label"]=="accept" || o["label"]=="reject") &&
+                    (o["role"]=="train" || o["role"]=="calibration"),"packet_history_schema");
+            f.positive=o["label"]=="accept";
+            f.calibration=o["role"]=="calibration";
+            flags|=1<<(int(f.positive)+2*int(f.calibration));
+            const auto train=Array(o["ticks"]);
+            Require(train.size()>=1 && train.size()<=16,"packet_history_length");
+            for(auto t:train) {
+                const int time=int(Count(t,20,PacketHistory::Boundary));
+                Require(f.expected.empty() || time-f.expected.back()>=L::MinInterval,"packet_history_order");
+                f.expected.push_back(time);
+            }
+            Require(seen.insert(f.expected).second,"packet_history_repeat");
+            fragments.push_back(f);
+        }
+        Require(flags==15,"packet_history_labels");
+    }
+    double thresholdFor(double lo,double hi) const {
+        if(fragments.empty())return (lo+hi)*.5;
+        const auto epochs=Array(fitted["passes"]);
+        const int chosen=int(Count(fitted["selected"],0,5));
+        Require(chosen<epochs.size(),"packet_history_selection");
+        const auto observations=Array(epochs[chosen].toObject()["fragments"]);
+        Require(int(observations.size())==int(fragments.size()),"packet_history_fragments");
+        const auto p=PacketHistory::choose(lo,hi,observations,penalty,true);
+        Require(p.theta>lo && p.theta<=hi,"packet_history_empty");
+        return p.theta;
+    }
     int scope=4,rank=0;
     QJsonObject parentModel;
     QString adjust;
@@ -511,14 +553,16 @@ struct PacketController::Session {
         const double lo=Number(bounds["low"]),hi=Number(bounds["high"]);
         adjust=extra["mode"].toString();
         study=extra["version"]==QJsonValue(2);
+        if(extra["version"]==QJsonValue(3))readFragments(extra);
         if(study) {
             scope=int(Count(extra["scope"],1,4));
             rank=int(Count(extra["rank"],0,3));
             Require((scope==1 || scope==2 || scope==4) && rank%scope==0 && rank+scope<=4 &&
-                    (adjust=="fixed" || adjust=="joint" || (adjust=="structure" && scope==4)) &&
+                    (adjust=="fixed" || adjust=="joint" ||
+                     ((adjust=="structure" || adjust=="single") && scope==4)) &&
                     !options.fixedGeometry,"packet_experiment_mode");
         }
-        Require(baseline==2 && extra.size()==(study?6:4) && (study ||
+        Require(baseline==2 && extra.size()==(study || !fragments.empty()?6:4) && (study || !fragments.empty() ||
                 (extra["version"]==QJsonValue(1) &&
                 (adjust=="zero" || adjust=="R" || adjust=="C" || adjust=="RC"))) &&
                 !options.customStem && QJsonDocument::fromJson(calibration.toUtf8())==QJsonDocument(spec) &&
@@ -544,6 +588,25 @@ struct PacketController::Session {
         Require(fitted["origin"]==parentModel["sha256"] && fitted["adjust"]==adjust &&
                 fitted["baseline"]==QJsonValue(2),"packet_continuation_binding");
         const auto start=Object(parentModel["request"]);
+        if(!fragments.empty()) {
+            const auto passes=Array(fitted["passes"]);
+            const int chosen=int(Count(fitted["selected"],0,5));
+            Require(passes.size()<=6 && chosen<passes.size() &&
+                    Object(passes[chosen].toObject()["request"])==proposal &&
+                    Object(passes[0].toObject()["request"])==start,"packet_history_origin");
+            bool valid=false;
+            for(int step:{0,-1,1}) {
+                if(step && adjust=="threshold")continue;
+                const auto base=step?PacketHistory::move(start,axon,step):start;
+                if(base.isEmpty())continue;
+                if(proposal==base)valid=true;
+                if(adjust=="historyRC")for(int dc:{-1,1})for(int dr:{0,-1})
+                    if(proposal==PacketElectrical::change(base,axon,dr,dc))valid=true;
+            }
+            Require(valid,"packet_history_geometry");
+            PacketElectrical::validate(proposal,axon);
+            return;
+        }
         if(study) {
             const auto passes=Array(fitted["passes"]);
             const int chosen=int(Count(fitted["selected"],0,4));
@@ -652,6 +715,7 @@ struct PacketController::Session {
         namespace P=ShortPacket::Presentation;
         const auto seed=P::initial(axon);
         QJsonArray history;
+        std::vector<PacketHistory::Point> points;
         auto measureRequest=[&](const QJsonObject& request,const char* purpose) {
             Session probe;
             probe.prepare(owner);
@@ -690,9 +754,32 @@ struct PacketController::Session {
                 local.append(epoch.local[i]/epoch.bounds.positives);
                 updates.append(epoch.localEvents[i]);
             }
-            history.append(QJsonObject{{"purpose",QLatin1String(purpose)},{"request",request},
+            QJsonObject passData{{"purpose",QLatin1String(purpose)},{"request",request},
                             {"observations",traces},{"score",epoch.margin()},
-                            {"mean_error",error},{"local_increment",local},{"local_events",updates}});
+                            {"mean_error",error},{"local_increment",local},{"local_events",updates}};
+            if(!fragments.empty()) {
+                QJsonArray observed;
+                probe.physicalFormat=true;
+                for(const auto& task:fragments) {
+                    probe.physicalInputs={task.expected};
+                    probe.begin(anchor,.99);
+                    PacketHistory::Recording recording;
+                    for(int k=0;k<ShortPacket::DevelopmentSamples;++k) {
+                        if(axon)probe.model->Calculate();
+                        else {probe.dataset->Calculate();probe.neuron->Calculate();}
+                        NmsdkTools::RequireNativeOperationsUnchanged(*probe.model,mark);
+                        recording.sample(Scalar(probe.source->Output.GetData())>0,
+                                         Scalar(probe.neuron->Output.GetData())>0,
+                                         probe.zone->Potential.GetData());
+                        probe.environment->IncreaseModelTimeByStep();
+                    }
+                    observed.append(recording.finish(task));
+                }
+                passData["fragments"]=observed;
+                points.push_back(PacketHistory::choose(epoch.bounds.low,epoch.bounds.high,
+                                                       observed,penalty,false));
+            }
+            history.append(passData);
             return epoch;
         };
         if(!parentModel.isEmpty()) {
@@ -707,11 +794,24 @@ struct PacketController::Session {
             auto compare=[&](const QJsonObject& trial,const char* purpose) {
                 if(trial.isEmpty())return;
                 const auto epoch=measureRequest(trial,purpose);
-                if(epoch.margin()>best.margin()) {
+                if(fragments.empty()?epoch.margin()>best.margin():points.back().better(points.at(choice))) {
                     selected=trial;best=epoch;choice=history.size()-1;
                 }
             };
-            if(study) {
+            if(!fragments.empty()) {
+                if(adjust!="threshold") {
+                    compare(PacketHistory::move(start,axon,-1),"shorter");
+                    compare(PacketHistory::move(start,axon,1),"longer");
+                }
+                if(adjust=="historyRC") {
+                    const auto base=selected;
+                    compare(PacketElectrical::change(base,axon,0,-1),"capacity-minus");
+                    compare(PacketElectrical::change(base,axon,0,1),"capacity-plus");
+                    const int end=int(points.size())-1;
+                    const int dc=points.at(end).better(points.at(end-1))?1:-1;
+                    compare(PacketElectrical::change(base,axon,-1,dc),"coupled");
+                }
+            } else if(study) {
                 // Pick the interior path with the largest lag contrast
                 // between the measured limiting inputs. No evaluation panel.
                 auto direction=[&]() {
@@ -722,7 +822,12 @@ struct PacketController::Session {
                     const int path=std::abs(one)>std::abs(two)?1:2;
                     return std::make_pair(path,(path==1?one:two)>0?1:-1);
                 };
-                if(adjust=="structure") {
+                if(adjust=="single") {
+                    const auto dir=direction();
+                    auto q=PacketElectrical::move(start,axon,dir.first,dir.second);
+                    if(q.isEmpty())q=PacketElectrical::move(start,axon,dir.first,-dir.second);
+                    compare(q,"relocate");
+                } else if(adjust=="structure") {
                     const int priority=direction().first;
                     for(int i:{priority,3-priority}) {
                         const auto base=selected;
@@ -1485,7 +1590,7 @@ struct PacketController::Session {
             fitted["separated"]=bounds.low<bounds.high;
             r.evidence=QJsonDocument(fitted).toJson(QJsonDocument::Compact).toStdString();
             Require(bounds.low<bounds.high,"packet_training_gap");
-            r.threshold=bounds.threshold();
+            r.threshold=fragments.empty()?bounds.threshold():thresholdFor(bounds.low,bounds.high);
             r.phase="Confirm";
         }else if(pass==2)r.phase="Repeat";
         else{
@@ -1605,7 +1710,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 if(s.labelled) {
                     const auto b=Object(s.fitted["bounds"]);
                     const auto lo=Number(b["low"]),hi=Number(b["high"]);
-                    Require(lo<hi && Number(s.fitted["threshold"])==(lo+hi)*.5 &&
+                    Require(lo<hi && Number(s.fitted["threshold"])==s.thresholdFor(lo,hi) &&
                             Array(s.fitted["confirmed_events"]).size()==int(s.labels.size()),
                             "packet_labelled_binding");
                 }
