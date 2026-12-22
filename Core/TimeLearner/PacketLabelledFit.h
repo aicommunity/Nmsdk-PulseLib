@@ -26,6 +26,7 @@ struct Options {
     std::vector<Packet> additional;
     bool customStem=false;
     bool firstContact=false;
+    bool fixedGeometry=false;
     Axon stemSettings;
 };
 inline Panel trainingPanel(Packet target,Rule rule,const Options& options) {
@@ -51,11 +52,15 @@ inline Fit fit(Packet target,Rule rule,bool axon,int family,const Options& optio
         m.a.gain=a.gain;
         m.a.turnOn=a.turnOn;
     }
+    // Frozen control chosen before comparing targets. The reference has
+    // almost equal intervals, 167, 166 and 167 ticks. Calibration still
+    // sees the assigned class labels.
+    const Packet geometry=options.fixedGeometry ? Packet{20,187,353,520} : target;
     if(axon) {
-        const auto ref=stem(target,m.a).rise;
+        const auto ref=stem(geometry,m.a).rise;
         for(int i=0;i<4;++i)m.a.delays[i]=40+ref[3]-ref[i];
         result.coincident=Restricted::opposingFronts(p,m.a);
-    } else m=Baseline::structuralDSeed(target);
+    } else m=Baseline::structuralDSeed(geometry);
     if(options.firstContact) {
         // Nominal cable propagation is about four ticks per section.
         // Keep the existing distal group and attach one more physical
@@ -125,7 +130,7 @@ inline Fit fit(Packet target,Rule rule,bool axon,int family,const Options& optio
         return true;
     };
     if(result.coincident.first<0) {
-        for(int i=0;i<(axon?1:3);++i)if(!step(false))break;
+        if(!options.fixedGeometry)for(int i=0;i<(axon?1:3);++i)if(!step(false))break;
         if(family==2)for(int i=0;i<3;++i)if(!step(true))break;
     }
     return result;
