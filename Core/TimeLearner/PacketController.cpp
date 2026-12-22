@@ -546,7 +546,11 @@ struct PacketController::Session {
     // Export an isolated reconstruction after confirmation. The working
     // model must survive downstream serialization and I/O failures.
     void exportGraph(const std::string& directory,double threshold) {
-        Require(labelled && (baseline==1 || baseline==2),"packet_export_family");
+        // Historical grouped receivers can be checked in a plain project too.
+        // The fit has already validated each bank and the number of driven synapses.
+        const bool groups=!transferRevision.isEmpty() ||
+            (branch && baseline==9 && fitted["request"].toObject().contains("branch_counts"));
+        Require((labelled && (baseline==1 || baseline==2)) || groups,"packet_export_family");
         const QDir folder(QString::fromStdString(directory));
         Require(folder.exists() && !folder.exists("network"),"packet_export_directory");
         QTemporaryDir stage(folder.filePath(".packet-XXXXXX"));
