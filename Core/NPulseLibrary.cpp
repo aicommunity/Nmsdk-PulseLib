@@ -2242,7 +2242,7 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateNewSimplePulseNeuron(UStorage *storage,
  UEPtr<UContainer> membr=0,ltmembr=0;
  UEPtr<NPulseChannel> channel1, channel2, ltchannel1,ltchannel2;
  UEPtr<NPulseNeuron> n;
- UEPtr<NNet> ltzone;
+ UEPtr<UNet> ltzone;
  bool res;
  RDK::ULinkSide item,conn;
  vector<UEPtr<NPulseHebbSynapse> > synapse_list;
@@ -2256,7 +2256,9 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateNewSimplePulseNeuron(UStorage *storage,
   return 0;
 
 
- ltzone=static_pointer_cast<NNet>(storage->TakeObject(ltzone_class));
+ ltzone=dynamic_pointer_cast<UNet>(storage->TakeObject(ltzone_class));
+ if(!ltzone)
+  return 0;
  ltzone->SetName("LTZone");
  n->AddComponent(ltzone);//,&n->LTZone);
 
@@ -2399,7 +2401,7 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateCustomNewSimplePulseNeuron(UStorage *st
  UEPtr<UContainer> membr=0,ltmembr=0;
  UEPtr<NPulseChannel> channel1, channel2, ltchannel1,ltchannel2, channel1temp,channel2temp;
  UEPtr<NPulseNeuron> n;
- UEPtr<NNet> ltzone;
+ UEPtr<UNet> ltzone;
  bool res;
  RDK::ULinkSide item,conn;
 
@@ -2412,7 +2414,9 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateCustomNewSimplePulseNeuron(UStorage *st
   return 0;
 
 
- ltzone=static_pointer_cast<NNet>(storage->TakeObject(ltzone_class));
+ ltzone=dynamic_pointer_cast<UNet>(storage->TakeObject(ltzone_class));
+ if(!ltzone)
+  return 0;
  ltzone->SetName("LTZone");
  n->AddComponent(ltzone);//,&n->LTZone);
 
@@ -2522,7 +2526,7 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateSimplePulseNeuron(UStorage *storage, co
  UEPtr<UContainer> membr=0;
  UEPtr<NPulseChannel> channel1, channel2;
  UEPtr<NPulseNeuron> n;
- UEPtr<NNet> ltzone;
+ UEPtr<UNet> ltzone;
  bool res;
  RDK::ULinkSide item,conn;
 
@@ -2535,7 +2539,9 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateSimplePulseNeuron(UStorage *storage, co
   return 0;
 
 
- ltzone=static_pointer_cast<NNet>(storage->TakeObject(ltzone_class));
+ ltzone=dynamic_pointer_cast<UNet>(storage->TakeObject(ltzone_class));
+ if(!ltzone)
+  return 0;
  ltzone->SetName("LTZone");
  n->AddComponent(ltzone);//,&n->LTZone);
 
@@ -2616,7 +2622,7 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateCustomSimplePulseNeuron(UStorage *stora
  UEPtr<UContainer> membr=0;
  UEPtr<NPulseChannel> channel1, channel2, channel1temp, channel2temp;
  UEPtr<NPulseNeuron> n;
- UEPtr<NNet> ltzone;
+ UEPtr<UNet> ltzone;
  bool res;
  RDK::ULinkSide item,conn;
 
@@ -2629,7 +2635,9 @@ UEPtr<NPulseNeuron> NPulseLibrary::CreateCustomSimplePulseNeuron(UStorage *stora
   return 0;
 
 
- ltzone=static_pointer_cast<NNet>(storage->TakeObject(ltzone_class));
+ ltzone=dynamic_pointer_cast<UNet>(storage->TakeObject(ltzone_class));
+ if(!ltzone)
+  return 0;
  ltzone->SetName("LTZone");
  n->AddComponent(ltzone);//,&n->LTZone);
 
