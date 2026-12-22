@@ -47,6 +47,7 @@ inline State initial(bool axon) {
 
 struct Epoch {
     Calibration bounds;
+    std::vector<TrainingPeak> contactPeaks;
     // Intervals measured on the two examples currently limiting separation.
     // A positive early peak can also set the lower bound. It is not a distractor.
     std::array<int,3> weakest{},distractor{};
@@ -61,6 +62,8 @@ struct Epoch {
         bounds.observe(row,label,x.early,
             label==Label::Negative ? std::max(x.late,x.tail) : x.late);
         if(!axon) {
+            contactPeaks.push_back({{x.input[0],x.input[1],x.input[2],x.input[3]},label,
+                x.early,label==Label::Negative ? std::max(x.late,x.tail) : x.late});
             if(bounds.lowerRow==row)negativeLimits=label==Label::Negative;
             for(int i=0;i<3;i++) {
                 const int lag=x.input.back()-x.input[i];
@@ -149,6 +152,45 @@ inline State moveContact(State s,int path,int step) {
     check(canMove(s,path,step),"presentation_contact_bounds");
     (path==1?s.b.length:s.b.site)+=step;
     return s;
+}
+
+// Keep the weakest two required and the strongest two unwanted responses.
+// The second contrast resolves a tie at the first one. Timing differences
+// suggest directions only: retention requires a measured physical pass.
+struct ContactDirections {
+    std::array<int,2> sign{};
+    bool conflict=false;
+};
+inline ContactDirections directions(const Epoch& e) {
+    ContactDirections result;
+    if(!e.negativeLimits)return result;
+    const auto shift=estimateShift(e.contactPeaks);
+    if(shift.supported && e.bounds.low+shift.negative<e.bounds.high-shift.positive)return result;
+    std::vector<const TrainingPeak*> accept,reject;
+    for(const auto& row:e.contactPeaks)
+        (row.label==Label::Positive?accept:reject).push_back(&row);
+    std::stable_sort(accept.begin(),accept.end(),[](auto p,auto q){return p->after<q->after;});
+    std::stable_sort(reject.begin(),reject.end(),[](auto p,auto q){
+        return std::max(p->before,p->after)>std::max(q->before,q->after);
+    });
+    const auto lag=[](const TrainingPeak* p,int path){return p->ticks[3]-p->ticks[path];};
+    for(int path=1;path<=2;++path) {
+        int& sign=result.sign[path-1];
+        for(int k=0;k<2;++k) {
+            const auto pos=accept.at(k && accept.size()>1 ? 1 : 0);
+            const auto neg=reject.at(k && reject.size()>1 ? 1 : 0);
+            const auto dx=lag(pos,path)-lag(neg,path);
+            if(sign*dx<0)result.conflict=true;
+            if(!sign && dx)sign=dx>0?1:-1;
+        }
+        // Two pairs may coincide on one path. Use the nearest limiting
+        // positive with a distinct lag before giving up on that coordinate.
+        if(!sign)for(auto row:accept) {
+            const auto dx=lag(row,path)-lag(reject.front(),path);
+            if(dx){sign=dx>0?1:-1;break;}
+        }
+    }
+    return result;
 }
 
 // A single adjacent change is tested on identical measurements for each

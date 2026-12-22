@@ -484,6 +484,7 @@ struct PacketController::Session {
     L::Options options;
     L::Rule rule=L::Rule::Exact;
     bool groupedThreshold=false;
+    bool contactSearch=false;
     L::Priority priority=L::Priority::None;
     QJsonArray measuredPeaks;
     bool approximate() const { return priority!=L::Priority::None; }
@@ -529,7 +530,7 @@ struct PacketController::Session {
     }
     L::BoundShift groupCorrection(const QJsonObject& fit) const {
         const auto epochs=Array(fit["passes"]);
-        const int chosen=int(Count(fit["selected"],0,7));
+        const int chosen=int(Count(fit["selected"],0,contactSearch?8:7));
         Require(chosen<epochs.size(),"packet_shift_selection");
         const auto epoch=Object(epochs[chosen]);
         const auto rows=Array(epoch["observations"]);
@@ -741,7 +742,10 @@ struct PacketController::Session {
             Require(approximate() && !continuing && !groupedThreshold && baseline==1,
                     "presentation_approximation");
         }
-        Require(spec.size()==4+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate()) &&
+        contactSearch=spec.contains("contact_search");
+        Require(!contactSearch || (!axon && (baseline==1 || continuing) && spec["plastic"]==QJsonValue(true) &&
+                spec["contact_search"]=="paired"),"presentation_contact_search");
+        Require(spec.size()==4+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate())+int(contactSearch) &&
                 spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
         rule=spec["rule"]=="exact" ? L::Rule::Exact : L::Rule::Tolerant;
@@ -938,7 +942,7 @@ struct PacketController::Session {
         // Initial, alignment, two adjacent probes, up to two directed
         // dendritic probes and (in family 2 only) two electrical probes.
         BoundedPanelTraining<P::State,P::Epoch> search(seed,initial,
-            plastic ? (axon?4:6)+(baseline==2?2:0) : 1);
+            plastic ? (axon?4:6)+(baseline==2?2:0)+(contactSearch?3:0) : 1);
         const auto& state=search.state();
         const auto& best=search.measurement();
         auto test=[&](const P::State& trial,const char* purpose) {
@@ -972,6 +976,31 @@ struct PacketController::Session {
                    best.margin()<=0. && std::abs(move.step)>1 &&
                    P::canMove(origin,move.path,move.step))
                     test(P::moveContact(origin,move.path,move.step),"contrast-extension");
+            }
+            if(contactSearch) {
+                const auto origin=state;
+                const auto plan=P::directions(best);
+                auto tried=[&](const P::State& trial) {
+                    const auto request=presentationRequest(trial,anchor,false);
+                    for(const auto& pass:history)
+                        if(pass.toObject()["request"]==request)return true;
+                    return false;
+                };
+                const bool first=P::canMove(origin,1,plan.sign[0]);
+                const bool second=P::canMove(origin,2,plan.sign[1]);
+                bool improved=false;
+                auto probe=[&](const P::State& trial,const char* purpose) {
+                    if(!tried(trial) && test(trial,purpose))improved=true;
+                };
+                // Singles and their joint move always have the same parent.
+                if(first)probe(P::moveContact(origin,1,plan.sign[0]),"contact-length");
+                if(second)probe(P::moveContact(origin,2,plan.sign[1]),"contact-site");
+                if(first && second && (improved || plan.conflict)) {
+                    const auto a=P::moveContact(origin,1,plan.sign[0]);
+                    if(P::canMove(a,2,plan.sign[1]))
+                        probe(P::moveContact(a,2,plan.sign[1]),
+                              plan.conflict?"contact-conflict":"contact-pair");
+                }
             }
             if(baseline==2) {
                 const auto parent=state;
