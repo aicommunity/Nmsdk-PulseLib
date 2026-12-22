@@ -28,6 +28,7 @@
 #include "TimeLearner/NativeRecognitionObservationValidation.h"
 #include "TimeLearner/CapacitanceRegion.h"
 #include <iomanip>
+#include <set>
 
 static void LoadPacketResources() {
     Q_INIT_RESOURCE(ShortPacketProfiles);
@@ -488,9 +489,22 @@ struct PacketController::Session {
 
     bool fromExamples=false;
     bool plastic=false;
+    QString topology;
+    QJsonObject presentationRequest(const ShortPacket::Presentation::State& plan,
+                                    const Ticks& anchor,bool axon) const {
+        auto request=PacketFit::baselineRequest(plan,anchor,axon,.99);
+        if(!topology.isEmpty())request["topology"]=topology;
+        return request;
+    }
     // The source owns the input schedule. A packet target is not accepted.
     void presentations(const QJsonObject& spec,bool axon) {
-        Require(spec.size()==4 && spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
+        if(spec.contains("topology")) {
+            topology=spec["topology"].toString();
+            Require(!axon && baseline==1 && (topology=="soma" || topology=="fork"),
+                    "presentation_topology");
+        }
+        Require(spec.size()==4+int(spec.contains("topology")) &&
+                spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
         fromExamples=labelled=true;
         plastic=spec["plastic"].toBool();
@@ -527,7 +541,7 @@ struct PacketController::Session {
             Session probe;
             probe.prepare(owner);
             probe.baseline=baseline;
-            const auto request=PacketFit::baselineRequest(plan,anchor,axon,.99);
+            const auto request=presentationRequest(plan,anchor,axon);
             if(axon)probe.stemGraph(request);else probe.branchGraph(request);
             const auto mark=probe.model->OperationFailureSequence();
             P::Epoch epoch;
@@ -618,7 +632,7 @@ struct PacketController::Session {
             {"weakest",best.bounds.upperRow},{"proposals",history.size()-1},
             {"first_contact",!axon},{"fixed_geometry",!plastic}};
         return {{"baseline",baseline},{"label_version",3},{"stability",score},{"edits",search.edits()},
-                {"request",PacketFit::baselineRequest(state,anchor,axon,.99)},
+                {"request",presentationRequest(state,anchor,axon)},
                 {"passes",history},{"selected",search.selectedPass()},{"presentations",history.size()*trainingCount}};
     }
 
@@ -938,6 +952,114 @@ struct PacketController::Session {
         transferRevision=id["sha256"].toString();
         Require(id["valid"].toBool() && transferRevision.size()==64,"packet_transfer_identity");
     }
+    // Separate the two distal contacts from the driven intermediate section.
+    // The added cable is passive. The number and depth of contacts, source,
+    // common soma, output zone and integration step remain unchanged.
+    void separatePaths(const QJsonObject& proposal) {
+        const int tip=int(Count(proposal["tip"],4,512));
+        const int split=int(Count(proposal["site"],2,tip-2));
+        Count(proposal["length"],split+1,tip-1);
+        const int join=proposal["topology"]=="soma"?0:1;
+        Require((!join || proposal["topology"]=="fork") &&
+                proposal["middle_contacts"]==QJsonValue(1) &&
+                Number(proposal["middle_scale"])==1 && Number(proposal["distal_scale"])==1 &&
+                Number(proposal["resistance"])==86e6 &&
+                neuron->NumSomaMembraneParts.GetData()==1 && neuron->UseAverageDendritesPotential.GetData(),
+                "packet_fork_settings");
+        auto name=[](int depth,bool side=false)->std::string {
+            return depth ? std::string(side?"Dendrite2_":"Dendrite1_")+std::to_string(depth) : "Soma1";
+        };
+        auto channel=[&](const std::string& n) {
+            auto c=neuron->GetComponentL<NPulseChannel>(n,true);
+            Require(bool(c),"packet_fork_channel");
+            return c;
+        };
+        neuron->StructureBuildMode=0;
+        Require(neuron->StructureBuildMode.GetData()==0,"packet_fork_mode");
+        for(int i=split;i>join;--i) {
+            auto existing=neuron->GetComponentL<NPulseMembrane>(name(i),true);
+            Require(existing && !neuron->GetComponent(name(i,true),true),"packet_fork_collision");
+            auto side=neuron->AddMissingComponent<NPulseMembrane>(name(i,true),
+                                        storage->FindClassName(existing->GetClass()));
+            Require(side && side->BuildForWiring(),"packet_fork_section");
+            side->SetActivity(true);
+            if(!side->IsInit())side->Init();
+            for(const std::string suffix:{".ExcChannel",".InhChannel"}) {
+                auto src=channel(name(i)+suffix),dst=channel(name(i,true)+suffix);
+                dst->Capacity=src->Capacity.GetData();
+                dst->Resistance=src->Resistance.GetData();
+                dst->UseAveragePotential=src->UseAveragePotential.GetData();
+                Require(dst->Capacity.GetData()==src->Capacity.GetData() &&
+                        dst->Resistance.GetData()==src->Resistance.GetData(),"packet_fork_passive");
+            }
+        }
+        auto senders=[&](const std::string& target) {
+            auto c=channel(target);
+            std::vector<UCItem> all;
+            c->GetCItem("ChannelInputs",all);
+            std::set<std::string> result;
+            for(const auto& item:all) {
+                Require(item.Item && item.Name=="Output","packet_fork_sender");
+                result.insert(item.Item->GetLongName(neuron.Get()));
+            }
+            Require(result.size()==all.size() && all.size()==c->ChannelInputs.GetDataSources().size(),
+                    "packet_fork_duplicate");
+            return result;
+        };
+        for(const std::string suffix:{".ExcChannel",".InhChannel"}) {
+            auto path=[&](int depth,bool side=false){return name(depth,side)+suffix;};
+            const std::string generator=suffix==".ExcChannel"?"NegGenerator":"PosGenerator";
+            const auto upper=path(split+1),lower=path(split);
+            Require(senders(lower)==std::set<std::string>{upper} &&
+                    neuron->BreakLink(upper,"Output",lower,"ChannelInputs") && senders(lower).empty(),
+                    "packet_fork_detach");
+            Require(neuron->CreateLink(generator,"Output",lower,"ChannelInputs") &&
+                    senders(lower)==std::set<std::string>{generator},"packet_fork_rest");
+            for(int i=split;i>=join;--i) {
+                const auto from=i==split ? upper : path(i+1,true);
+                const auto to=path(i,i!=join);
+                std::set<std::string> expected;
+                if(i==join)expected.insert(path(i+1));
+                Require(senders(to)==expected && neuron->CreateLink(from,"Output",to,"ChannelInputs"),
+                        "packet_fork_connect");
+                expected.insert(from);
+                Require(senders(to)==expected,"packet_fork_connectivity");
+            }
+        }
+        int index=0;
+        auto place=[&](const std::string& label) {
+            neuron->SetComponentPosition(label,index);
+            auto component=neuron->GetComponentByIndex(index++);
+            Require(component && component->GetName()==label,"packet_fork_order");
+        };
+        for(int i=tip;i>split;--i)place(name(i));
+        for(int i=split;i>join;--i)place(name(i,true));
+        for(int i=split;i>=0;--i)place(name(i));
+        place("LTZone");
+        Require(neuron->Build(),"packet_fork_build");
+        neuron->Init();
+        Require(!neuron->UseElementDefaults.GetData() && !neuron->StructureBuildMode.GetData() &&
+                neuron->UseAverageDendritesPotential.GetData(),"packet_fork_defaults");
+        for(int i=split;i>join;--i) {
+            for(const std::string suffix:{".ExcChannel",".InhChannel"}) {
+                auto src=channel(name(i)+suffix),dst=channel(name(i,true)+suffix);
+                Require(dst->Capacity.GetData()==src->Capacity.GetData() &&
+                        dst->Resistance.GetData()==src->Resistance.GetData() &&
+                        dst->FBResistance.GetData()==src->FBResistance.GetData() &&
+                        dst->RestingResistance.GetData()==src->RestingResistance.GetData() &&
+                        dst->UseAveragePotential.GetData()==src->UseAveragePotential.GetData() &&
+                        dst->UseAverageSynapsis.GetData()==src->UseAverageSynapsis.GetData() &&
+                        dst->Type.GetData()==src->Type.GetData(),"packet_fork_readback");
+            }
+        }
+        const auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
+        if(!id["valid"].toBool()) {
+            const auto issues=QJsonDocument(id["diagnostics"].toArray()).toJson(QJsonDocument::Compact);
+            throw std::invalid_argument("packet_fork_identity "+issues.left(384).toStdString());
+        }
+        Require(id["sha256"].toString().size()==64,"packet_fork_revision");
+        branch->modelRevision=id["sha256"].toString().toStdString();
+    }
     void branchGraph(const QJsonObject& proposal) {
         const auto document=PacketGraphs::InitialBranch(Array(proposal["ticks"]));
         auto configuration=Object(document["configuration"]);
@@ -954,6 +1076,7 @@ struct PacketController::Session {
         zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
         source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
         Require(zone && source,"packet_branch_graph");
+        if(proposal.contains("topology"))separatePaths(proposal);
     }
     void begin(const Ticks& ticks,double threshold){
         MDMatrix<double> matrix;
@@ -1302,6 +1425,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
+            Require(proposal.contains("topology")==!s.topology.isEmpty() &&
+                    proposal.value("topology").toString()==s.topology,"packet_topology_binding");
             if(s.labelled)Require(Object(s.fitted["stability"])["fixed_geometry"].toBool()==s.options.fixedGeometry,
                                   "packet_geometry_binding");
             if(s.labelled && !axon) {
