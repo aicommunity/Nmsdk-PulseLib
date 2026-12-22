@@ -568,10 +568,10 @@ struct PacketController::Session {
             return epoch;
         };
         const auto initial=measure(seed,"initial");
-        // Initial, arrival correction, two adjacent and at most two
-        // electrical proposals. Never spend the last two on geometry.
+        // Initial, alignment, two adjacent probes, up to two directed
+        // dendritic probes and (in family 2 only) two electrical probes.
         BoundedPanelTraining<P::State,P::Epoch> search(seed,initial,
-            plastic ? (baseline==2 ? 6 : 4) : 1);
+            plastic ? (axon?4:6)+(baseline==2?2:0) : 1);
         const auto& state=search.state();
         const auto& best=search.measurement();
         auto test=[&](const P::State& trial,const char* purpose) {
@@ -587,8 +587,24 @@ struct PacketController::Session {
             if(best.margin()<=0.) {
                 const auto parent=state;
                 const int path=axon?1:2;
-                if(!test(P::adjacent(parent,path,-1),"previous") && best.margin()<=0.)
-                    test(P::adjacent(parent,path,1),"next");
+                if(axon) {
+                    if(!test(P::adjacent(parent,path,-1),"previous") && best.margin()<=0.)
+                        test(P::adjacent(parent,path,1),"next");
+                } else {
+                    if(P::canMove(parent,path,-1))test(P::moveContact(parent,path,-1),"previous");
+                    if(best.margin()<=0. && P::canMove(parent,path,1))
+                        test(P::moveContact(parent,path,1),"next");
+                }
+            }
+            if(!axon && best.margin()<=0.) {
+                const auto move=P::separatingMove(best);
+                const auto origin=state;
+                const int sign=move.step>0?1:-1;
+                if(P::canMove(origin,move.path,sign) &&
+                   test(P::moveContact(origin,move.path,sign),"contrast") &&
+                   best.margin()<=0. && std::abs(move.step)>1 &&
+                   P::canMove(origin,move.path,move.step))
+                    test(P::moveContact(origin,move.path,move.step),"contrast-extension");
             }
             if(baseline==2) {
                 const auto parent=state;

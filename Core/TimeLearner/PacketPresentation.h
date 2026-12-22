@@ -47,14 +47,27 @@ inline State initial(bool axon) {
 
 struct Epoch {
     Calibration bounds;
+    // Intervals measured on the two examples currently limiting separation.
+    // A positive early peak can also set the lower bound. It is not a distractor.
+    std::array<int,3> weakest{},distractor{};
+    bool negativeLimits=false;
     std::array<double,3> residual{};
     std::array<double,3> local{};
     std::array<int,3> localEvents{};
     int count=0;
     void add(const Observation& x,Label label,bool axon) {
         x.validate(axon);
-        bounds.observe(count++,label,x.early,
+        const int row=count++;
+        bounds.observe(row,label,x.early,
             label==Label::Negative ? std::max(x.late,x.tail) : x.late);
+        if(!axon) {
+            if(bounds.lowerRow==row)negativeLimits=label==Label::Negative;
+            for(int i=0;i<3;i++) {
+                const int lag=x.input.back()-x.input[i];
+                if(bounds.upperRow==row)weakest[i]=lag;
+                if(bounds.lowerRow==row)distractor[i]=lag;
+            }
+        }
         if(label!=Label::Positive)return;
         if(!axon) {
             for(int i=0;i<3;i++)residual[i]+=x.input.back()-x.input[i];
@@ -105,6 +118,37 @@ inline State align(State s,const Epoch& e) {
 inline std::array<int,3> layout(const State& s) {
     if(s.dendrite)return {s.b.extension,s.b.length,s.b.site};
     return {s.a.delays[0],s.a.delays[1],s.a.delays[2]};
+}
+
+// For a fixed span, move the contact whose input interval differs most
+// between the limiting examples. Move towards the weak positive relative
+// to the average positive delay, away from the negative. A second trial
+// is allowed only after the one-section trial actually improves separation.
+struct ContactMove {
+    int path=-1, step=0;
+};
+inline ContactMove separatingMove(const Epoch& e) {
+    if(!e.negativeLimits || !e.bounds.positives || e.bounds.low<e.bounds.high)return {};
+    int path=1;
+    const auto contrast=[&](int i){return e.weakest[i]-e.distractor[i];};
+    if(std::abs(contrast(2))>std::abs(contrast(1)))path=2;
+    const int diff=contrast(path);
+    if(!diff)return {};
+    const int sign=diff>0?1:-1;
+    const double mean=e.residual[path]/e.bounds.positives;
+    const int distance=int(std::round(sign*(e.weakest[path]-mean)/4.));
+    return {path,sign*std::clamp(distance,1,3)};
+}
+inline bool canMove(const State& s,int path,int step) {
+    if(!s.dendrite || path<1 || path>2 || !step || step < -3 || step>3)return false;
+    auto sites=layout(s);
+    sites[path]+=step;
+    return sites[0]>sites[1] && sites[1]>sites[2] && sites[2]>1 && sites[0]<=512;
+}
+inline State moveContact(State s,int path,int step) {
+    check(canMove(s,path,step),"presentation_contact_bounds");
+    (path==1?s.b.length:s.b.site)+=step;
+    return s;
 }
 
 // A single adjacent change is tested on identical measurements for each
