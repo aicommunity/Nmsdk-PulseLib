@@ -1,6 +1,7 @@
 #include "PacketController.h"
 #include "PacketGraphs.h"
 #include "TimeLearner/PacketLimits.h"
+#include "TimeLearner/PacketPresentation.h"
 #include <QFile>
 #include <QDataStream>
 #include <QDir>
@@ -483,6 +484,125 @@ struct PacketController::Session {
     L::Calibration bounds;
     QJsonArray examples,skipped,confirmedEvents;
     double before=0,after=0;
+
+    bool fromExamples=false;
+    bool plastic=false;
+    // The source owns the input schedule. A packet target is not accepted.
+    void presentations(const QJsonObject& spec,bool axon) {
+        Require(spec.size()==4 && spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
+                (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
+        fromExamples=labelled=true;
+        plastic=spec["plastic"].toBool();
+        options.firstContact=!axon;
+        options.fixedGeometry=!plastic;
+        const auto rows=Array(spec["rows"]);
+        Require(rows.size()>=3 && rows.size()<=32,"presentation_count");
+        bool calibrationStarted=false,yes=false,no=false;
+        for(const auto& item:rows) {
+            const auto row=Object(item);
+            const auto x=ReadTicks(Array(row["ticks"]));
+            Require(row.size()==3 && (row["label"]=="accept" || row["label"]=="reject") &&
+                    (row["role"]=="train" || row["role"]=="calibration"),"presentation_record");
+            Require(std::find(panel.begin(),panel.end(),x)==panel.end(),"packet_duplicate");
+            if(row["role"]=="train") {
+                Require(!calibrationStarted && trainingCount<20,"presentation_order");
+                ++trainingCount;
+                if(row["label"]=="accept")yes=true;else no=true;
+            } else calibrationStarted=true;
+            panel.push_back(x);
+            labels.push_back(row["label"]=="accept"?L::Label::Positive:L::Label::Negative);
+            examples.append(row);
+        }
+        Require(yes && no && calibrationStarted,"presentation_classes");
+    }
+
+    QJsonObject fitPresentations(UNet& owner,bool axon,const Ticks& anchor) {
+        // Only this driver knows the order of the episodes. The learning
+        // rule gets a measured trace and a label after each complete trial.
+        namespace P=ShortPacket::Presentation;
+        auto state=P::initial(axon);
+        QJsonArray history;
+        int edits=0;
+        auto measure=[&](const P::State& plan,const char* purpose) {
+            Session probe;
+            probe.prepare(owner);
+            probe.baseline=baseline;
+            const auto request=PacketFit::baselineRequest(plan,anchor,axon,.99);
+            if(axon)probe.stemGraph(request);else probe.branchGraph(request);
+            const auto mark=probe.model->OperationFailureSequence();
+            P::Epoch epoch;
+            QJsonArray traces;
+            for(int j=0;j<trainingCount;j++) {
+                probe.begin(panel.at(j),.99);
+                P::Observation observation;
+                for(int k=0;k<ShortPacket::DevelopmentSamples;k++) {
+                    if(axon)probe.model->Calculate();
+                    else {probe.dataset->Calculate();probe.neuron->Calculate();}
+                    NmsdkTools::RequireNativeOperationsUnchanged(*probe.model,mark);
+                    std::array<bool,4> levels{};
+                    if(axon)for(int path=0;path<4;path++)
+                        levels[path]=Scalar(probe.paths.at(path).delay2->Output.GetData())>0;
+                    observation.sample(Scalar(probe.source->Output.GetData())>0,
+                        Scalar(probe.neuron->Output.GetData())>0,levels,probe.zone->Potential.GetData());
+                    probe.environment->IncreaseModelTimeByStep();
+                }
+                epoch.add(observation,labels.at(j),axon);
+                auto list=[](const auto& items) {
+                    QJsonArray a;for(auto item:items)a.append(item);return a;
+                };
+                QJsonArray terminals;
+                if(axon)for(const auto& a:observation.arrivals)terminals.append(list(a));
+                traces.append(QJsonObject{{"source",list(observation.input)},{"arrivals",terminals},
+                    {"label",ClassName(labels.at(j))},{"early",observation.early},
+                    {"late",observation.late},{"tail",observation.tail}});
+            }
+            QJsonArray error,local,updates;
+            for(int i=0;i<3;i++) {
+                error.append(epoch.residual[i]/epoch.bounds.positives);
+                local.append(epoch.local[i]/epoch.bounds.positives);
+                updates.append(epoch.localEvents[i]);
+            }
+            history.append(QJsonObject{{"purpose",QLatin1String(purpose)},{"request",request},
+                            {"observations",traces},{"score",epoch.margin()},
+                            {"mean_error",error},{"local_increment",local},{"local_events",updates}});
+            return epoch;
+        };
+        const auto initial=measure(state,"initial");
+        auto best=initial;
+        int selected=0;
+        auto test=[&](const P::State& trial,const char* purpose) {
+            const auto observed=measure(trial,purpose);
+            if(observed.margin()>best.margin()) {
+                state=trial;best=observed;selected=history.size()-1;++edits;
+                return true;
+            }
+            return false;
+        };
+        if(plastic) {
+            const auto aligned=P::align(state,initial);
+            if(P::layout(aligned)!=P::layout(state))test(aligned,"arrival");
+            // Probe one neighbouring site only when the two classes overlap.
+            // Both signs are referred to the same parent and same input order.
+            if(best.margin()<=0.) {
+                const auto parent=state;
+                const int path=axon?1:2;
+                if(!test(P::adjacent(parent,path,-1),"previous") && best.margin()<=0.)
+                    test(P::adjacent(parent,path,1),"next");
+            }
+            if(baseline==2) {
+                const auto parent=state;
+                if(!test(P::electrical(parent,-1),"decrease"))
+                    test(P::electrical(parent,1),"increase");
+            }
+        }
+        QJsonObject score{{"initial_low",initial.bounds.low},{"initial_high",initial.bounds.high},
+            {"low",best.bounds.low},{"high",best.bounds.high},{"limiter",best.bounds.lowerRow},
+            {"weakest",best.bounds.upperRow},{"proposals",history.size()-1},
+            {"first_contact",!axon},{"fixed_geometry",!plastic}};
+        return {{"baseline",baseline},{"label_version",3},{"stability",score},{"edits",edits},
+                {"request",PacketFit::baselineRequest(state,anchor,axon,.99)},
+                {"passes",history},{"selected",selected},{"presentations",history.size()*trainingCount}};
+    }
 
     void readCalibration(const Ticks& goal,const QJsonObject& spec,bool axon) {
         Require(spec.size()==3+int(spec.contains("training"))+int(spec.contains("stem"))+
@@ -1092,7 +1212,13 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             session=std::make_unique<Session>();
             auto& s=*session;
             s.target=target;s.calibration=calibration;s.inputs=patterns;
-            const auto ticks=ReadTicks(QJsonDocument::fromJson(QByteArray::fromStdString(target)).array());
+            const auto spec=QJsonDocument::fromJson(QByteArray::fromStdString(calibration));
+            const bool presented=spec.isObject() && spec.object()["version"]==QJsonValue(3);
+            // A neutral wiring template is required by the graph builder.
+            // It is independent of every training and evaluation sequence.
+            Require(!presented || target=="[]","presentation_forbids_target");
+            const auto ticks=presented ? Ticks{20,187,353,520} :
+                ReadTicks(QJsonDocument::fromJson(QByteArray::fromStdString(target)).array());
             const QString method=axon?"stem":"branch";
             QJsonObject binding{{"version",1},{"method",method},{"target",QString::fromStdString(target)},
                 {"calibration",QString::fromStdString(calibration)}};
@@ -1103,18 +1229,19 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
-            const auto spec=QJsonDocument::fromJson(QByteArray::fromStdString(calibration));
             if(spec.isObject()) {
                 Require(baseline==1 || baseline==2,"packet_labelled_family");
-                s.readCalibration(ticks,spec.object(),axon);
-                binding["version"]=2;
-                binding["stability_version"]=2;
+                if(presented)s.presentations(spec.object(),axon);
+                else s.readCalibration(ticks,spec.object(),axon);
+                binding["version"]=presented?3:2;
+                binding["stability_version"]=presented?3:2;
             }
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
             if(start && s.labelled) {
                 Require(QJsonDocument::fromJson(QByteArray::fromStdString(patterns))==QJsonDocument(QJsonArray{}),
                         "packet_labelled_training_only");
-                s.fitted=PacketFit::trainLabelled(axon,ticks,baseline,s.rule,s.options);
+                s.fitted=presented ? s.fitPresentations(owner,axon,ticks) :
+                    PacketFit::trainLabelled(axon,ticks,baseline,s.rule,s.options);
                 s.fitted["binding"]=key;
                 r.phase="Measure";
             }else if(start){
@@ -1139,7 +1266,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }else{
                 s.fitted=QJsonDocument::fromJson(QByteArray::fromStdString(model)).object();
                 Require(Signed(s.fitted)==s.fitted && s.fitted["binding"]==key,"packet_model_mismatch");
-                Require(s.labelled==(s.fitted["label_version"]==QJsonValue(2)),"packet_label_version");
+                Require(s.labelled ? s.fitted["label_version"]==QJsonValue(presented?3:2) :
+                        !s.fitted.contains("label_version"),"packet_label_version");
                 if(s.labelled) {
                     const auto b=Object(s.fitted["bounds"]);
                     const auto lo=Number(b["low"]),hi=Number(b["high"]);
