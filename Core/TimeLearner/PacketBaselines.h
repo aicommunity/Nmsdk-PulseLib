@@ -49,7 +49,7 @@ inline double margin(const Model& m,Packet t) {
 }
 // Nominal D construction. Estimate site from the isolated maximum and
 // use its amplitude only for the integer contact count. No R or C fit.
-inline Model structuralD(Packet t) {
+inline Model structuralDSeed(Packet t) {
     Model m; m.dendrite=true;
     auto& b=m.b;
     auto x=transmitter(t,1600);
@@ -72,6 +72,11 @@ inline Model structuralD(Packet t) {
         b.length=1+int(std::nearbyint((last-second)/4.));
     }
     check(b.length>b.site && b.length<=512 && (!b.extension || b.extension>b.length),"geometry");
+    return m;
+}
+inline Model structuralD(Packet t) {
+    Model m=structuralDSeed(t);
+    auto& b=m.b;
     // Up to three strict improvements over single neighbouring edits.
     for(int k=0;k<3;++k) {
         Model best=m;

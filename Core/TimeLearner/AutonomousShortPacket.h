@@ -14,6 +14,9 @@ using Packet = std::array<int,4>;
 using Panel = std::array<Packet,7>;
 using Curve = std::vector<double>;
 constexpr int Samples = 30001;
+// Search and labelled development measurements only. Frozen recognition
+// retains the original full 30001-sample recording, including the tail.
+constexpr int DevelopmentSamples = 1600;
 constexpr double Reserve = 4e-10;
 
 inline void check(bool valid, const char* message) {

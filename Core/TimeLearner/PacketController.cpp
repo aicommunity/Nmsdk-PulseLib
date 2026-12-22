@@ -56,6 +56,14 @@ ShortPacket::Packet ReadTicks(const QJsonArray& values) {
     return t;
 }
 using Ticks=ShortPacket::Packet;
+namespace L=ShortPacket::Limits;
+QJsonArray PacketNumbers(const Ticks& t) {
+    return {t[0],t[1],t[2],t[3]};
+}
+QString ClassName(L::Label expected) {
+    Require(expected!=L::Label::Unscored,"packet_ungraded_fit");
+    return expected==L::Label::Positive ? "accept" : "reject";
+}
 // Diagnostics only, on a fitted dendritic model. The learning and
 // calibration grids and ordinary four-number rows remain strict.
 Ticks BranchProbe(const QJsonObject& row,const Ticks& target) {
@@ -466,6 +474,44 @@ struct PacketController::Session {
     bool prefixWindow=false,matched=false;
     std::array<double,3> firstPotentials{};
     std::vector<Ticks> panel;
+    bool labelled=false;
+    L::Rule rule=L::Rule::Exact;
+    int trainingCount=0;
+    std::vector<L::Label> labels;
+    L::Calibration bounds;
+    QJsonArray examples,skipped,confirmedEvents;
+    double before=0,after=0;
+
+    void readCalibration(const Ticks& goal,const QJsonObject& spec) {
+        Require(spec.size()==3 && spec["version"]==QJsonValue(2) &&
+                (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"packet_calibration_schema");
+        labelled=true;
+        rule=spec["rule"]=="exact" ? L::Rule::Exact : L::Rule::Tolerant;
+        const auto generated=L::neighbours(goal,rule);
+        auto add=[&](Ticks row,L::Label expected,const char* role) {
+            Require(std::find(panel.begin(),panel.end(),row)==panel.end(),"packet_duplicate");
+            panel.push_back(row);
+            labels.push_back(expected);
+            examples.append(QJsonObject{{"ticks",PacketNumbers(row)},{"label",ClassName(expected)},{"role",role}});
+        };
+        for(const auto& item:generated.rows)add(item.ticks,item.expected,"train");
+        trainingCount=int(panel.size());
+        for(const auto& item:generated.skipped)
+            skipped.append(QJsonObject{{"ticks",PacketNumbers(item.ticks)},{"reason",item.reason}});
+        const auto rows=Array(spec["rows"]);
+        Require(!rows.isEmpty() && rows.size()<=64,"packet_calibration_count");
+        for(const auto& value:rows) {
+            const auto entry=Object(value);
+            auto row=ReadTicks(Array(entry["ticks"]));
+            const auto expected=L::label(goal,row,rule);
+            Require(entry.size()==2 && entry["label"]==ClassName(expected),"packet_calibration_class");
+            add(row,expected,"calibration");
+        }
+    }
+
+    int samplesPerWindow() const {
+        return labelled && pass!=3 ? ShortPacket::DevelopmentSamples : ShortPacket::Samples;
+    }
     // Frozen inference only. Labels, target roles and matching rules stay on
     // the reader node. One row is one continuous run without interior resets.
     std::vector<ShortPacket::Limits::Events> physicalInputs;
@@ -529,6 +575,12 @@ struct PacketController::Session {
         // v2 belongs to the historical C17R instrument. v3 records every
         // interval preceded by its count (qint32), including insertions.
         if(physicalFormat)header["version"]=3;
+        if(labelled && pass!=3) {
+            header["version"]=4;
+            header["samples"]=samplesPerWindow();
+            header["examples"]=examples;
+            header["skipped"]=skipped;
+        }
         const auto bytes=QJsonDocument(header).toJson(QJsonDocument::Compact)+'\n';
         Require(trace->write(bytes)==bytes.size() && trace->flush(),"packet_trace_header");
         samples=std::make_unique<QDataStream>(trace.get());
@@ -717,6 +769,7 @@ struct PacketController::Session {
                 for(int i=0;i<4;++i)*samples << data(i,0);
             }
         }
+        before=after=-std::numeric_limits<double>::infinity();
         maximum=0;high=pulse=false;onsets=0;events=QJsonArray{};
         origin=matchTick=-1;firstPotentials={};matched=false;
     }
@@ -739,9 +792,9 @@ struct PacketController::Session {
             ++onsets;
         }
         pulse=r.stimulus>0;
-        if(physicalFormat){
-            const auto& row=physicalInputs.at(index);
-            const bool expected=onsets && tick<row[onsets-1]+ShortPacket::Limits::Width;
+        if(physicalFormat || labelled){
+            const bool expected=onsets && tick<(physicalFormat ? physicalInputs.at(index)[onsets-1]
+                                                               : pattern[onsets-1])+L::Width;
             Require(r.stimulus==double(expected),"packet_stimulus_width");
         }
         r.potential=zone->Potential.GetData();
@@ -766,7 +819,7 @@ struct PacketController::Session {
         if(samples){
             *samples << environment->GetTime().GetDoubleTime() << r.stimulus << out
                      << r.potential << zone->Threshold.GetData();
-            if(tick+1==ShortPacket::Samples)
+            if(tick+1==samplesPerWindow())
                 Require(samples->status()==QDataStream::Ok && trace->flush(),"packet_trace_write");
         }
         if(out>0 && !high)events.append(tick);
@@ -779,13 +832,17 @@ struct PacketController::Session {
             if(previousLevel!=level)transitions.append(QJsonArray{tick,level});
             previousLevel=level;
         }
-        if(!pass){
+        if(!pass && labelled) {
+            if(tick<520)before=std::max(before,r.potential);
+            else if(labels.at(index)==L::Label::Negative || tick<=520+L::ResponseWindow)
+                after=std::max(after,r.potential);
+        }else if(!pass){
             if(index)maximum=std::max(maximum,r.potential);
             else if(tick<520)early=std::max(early,r.potential);
             else late=std::max(late,r.potential);
         }
         environment->IncreaseModelTimeByStep();
-        if(++tick!=ShortPacket::Samples)return;
+        if(++tick!=samplesPerWindow())return;
         if(physicalFormat)
             Require(onsets==int(physicalInputs.at(index).size()),"packet_stimulus_count");
         else
@@ -808,6 +865,7 @@ struct PacketController::Session {
             if(++index==windowCount())r.phase="Done";
             return;
         }
+        if(labelled){finishLabelledWindow(r);return;}
         if(!pass || index){
             Require(events.isEmpty(),"packet_unexpected_response");
             if(!pass && index)foils[index-1]=maximum;
@@ -854,6 +912,46 @@ struct PacketController::Session {
             fitted["foil_max"]=*std::max_element(foils.begin(),foils.end());
             fitted["threshold"]=r.threshold;
             fitted["confirmed_tick"]=confirmed;
+            r.model=QJsonDocument(Signed(fitted)).toJson(QJsonDocument::Compact).toStdString();
+            r.calibrated=true;
+            recognize(r);
+        }
+    }
+
+    void finishLabelledWindow(Result& r) {
+        const auto label=labels.at(index);
+        if(!pass) {
+            Require(events.isEmpty(),"packet_measurement_reset");
+            bounds.observe(index,label,before,after);
+            if(index+1==trainingCount) {
+                const auto predicted=Object(fitted["stability"]);
+                Require(std::abs(bounds.low-Number(predicted["low"]))<1.e-10 &&
+                        std::abs(bounds.high-Number(predicted["high"]))<1.e-10,
+                        "packet_labelled_prediction");
+            }
+        }else{
+            const bool positive=label==L::Label::Positive;
+            Require(positive ? events.size()==1 && events[0].toInt()>=520 &&
+                    events[0].toInt()<=520+L::ResponseWindow : events.isEmpty(),
+                    "packet_labelled_response");
+            if(pass==1)confirmedEvents.append(events);
+            else Require(confirmedEvents.at(index)==events,"packet_unstable_response");
+        }
+        if(++index!=int(labels.size()))return;
+        index=0;
+        if(++pass==1) {
+            fitted["bounds"]=QJsonObject{{"low",bounds.low},{"high",bounds.high},
+                {"lower_row",bounds.lowerRow},{"upper_row",bounds.upperRow},
+                {"positive",bounds.positives},{"negative",bounds.negatives}};
+            fitted["separated"]=bounds.low<bounds.high;
+            r.evidence=QJsonDocument(fitted).toJson(QJsonDocument::Compact).toStdString();
+            Require(bounds.low<bounds.high,"packet_training_gap");
+            r.threshold=bounds.threshold();
+            r.phase="Confirm";
+        }else if(pass==2)r.phase="Repeat";
+        else{
+            fitted["threshold"]=r.threshold;
+            fitted["confirmed_events"]=confirmedEvents;
             r.model=QJsonDocument(Signed(fitted)).toJson(QJsonDocument::Compact).toStdString();
             r.calibrated=true;
             recognize(r);
@@ -915,8 +1013,21 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
+            const auto spec=QJsonDocument::fromJson(QByteArray::fromStdString(calibration));
+            if(spec.isObject()) {
+                Require(baseline==1 || baseline==2,"packet_labelled_family");
+                s.readCalibration(ticks,spec.object());
+                binding["version"]=2;
+                binding["stability_version"]=2;
+            }
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
-            if(start){
+            if(start && s.labelled) {
+                Require(QJsonDocument::fromJson(QByteArray::fromStdString(patterns))==QJsonDocument(QJsonArray{}),
+                        "packet_labelled_training_only");
+                s.fitted=PacketFit::trainLabelled(axon,ticks,baseline,s.rule);
+                s.fitted["binding"]=key;
+                r.phase="Measure";
+            }else if(start){
                 s.panel={ticks};
                 Require(!QJsonDocument::fromJson(QByteArray::fromStdString(patterns)).isObject(),
                         "packet_physical_requires_frozen_model");
@@ -938,6 +1049,14 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }else{
                 s.fitted=QJsonDocument::fromJson(QByteArray::fromStdString(model)).object();
                 Require(Signed(s.fitted)==s.fitted && s.fitted["binding"]==key,"packet_model_mismatch");
+                Require(s.labelled==(s.fitted["label_version"]==QJsonValue(2)),"packet_label_version");
+                if(s.labelled) {
+                    const auto b=Object(s.fitted["bounds"]);
+                    const auto lo=Number(b["low"]),hi=Number(b["high"]);
+                    Require(lo<hi && Number(s.fitted["threshold"])==(lo+hi)*.5 &&
+                            Array(s.fitted["confirmed_events"]).size()==int(s.labels.size()),
+                            "packet_labelled_binding");
+                }
                 Require(s.fitted["baseline"].toInt()==baseline &&
                         (!baseline || s.fitted["separated"].toBool()),"packet_family_mismatch");
                 r.threshold=Number(s.fitted["threshold"]);

@@ -6,6 +6,20 @@ namespace NMSDK::TimeLearner::ShortPacket::Restricted {
 using Pair=std::array<double,2>;
 using Losses=std::array<double,8>;
 
+// Equal fronts matter only across opposite required decisions for the
+// onset-driven contacts. This diagnostic never discards a candidate.
+inline std::pair<int,int> opposingFronts(const Limits::Panel& panel,const Axon& axon) {
+    std::vector<Packet> fronts;
+    for(const auto& row:panel.rows) {
+        const auto rise=stem(row.ticks,axon).rise;
+        for(int i=0;i<int(fronts.size());++i)
+            if(panel.rows[i].expected!=row.expected && fronts[i]==rise)
+                return {i,int(fronts.size())};
+        fronts.push_back(rise);
+    }
+    return {-1,-1};
+}
+
 struct Fit {
     Baseline::Model model;
     Stability quality;
