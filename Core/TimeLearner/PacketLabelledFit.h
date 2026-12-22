@@ -22,11 +22,34 @@ inline double margin(const Calibration& b) {
     check(b.high+b.low>0,"packet_no_signal");
     return (b.high-b.low)/(b.high+b.low);
 }
-inline Fit fit(Packet target,Rule rule,bool axon,int family) {
+struct Options {
+    std::vector<Packet> additional;
+    bool customStem=false;
+    Axon stemSettings;
+};
+inline Panel trainingPanel(Packet target,Rule rule,const Options& options) {
+    auto p=neighbours(target,rule);
+    check(options.additional.size()<=32,"packet_training_count");
+    for(auto t:options.additional) {
+        const auto expected=label(target,t,rule);
+        check(expected!=Label::Unscored,"packet_ungraded_fit");
+        for(const auto& row:p.rows)check(t!=row.ticks,"packet_duplicate");
+        p.rows.push_back({t,expected});
+    }
+    return p;
+}
+inline Fit fit(Packet target,Rule rule,bool axon,int family,const Options& options={}) {
     check(family==1 || family==2,"packet_labelled_family");
-    const auto p=neighbours(target,rule);
+    const auto p=trainingPanel(target,rule,options);
     Fit result;
     auto& m=result.model;
+    if(options.customStem) {
+        const auto& a=options.stemSettings;
+        check(axon && a.gain>=1.6 && a.gain<=2.4 && a.turnOn>=.016 && a.turnOn<=.024,
+              "packet_stem_bounds");
+        m.a.gain=a.gain;
+        m.a.turnOn=a.turnOn;
+    }
     if(axon) {
         const auto ref=stem(target,m.a).rise;
         for(int i=0;i<4;++i)m.a.delays[i]=40+ref[3]-ref[i];

@@ -476,6 +476,7 @@ struct PacketController::Session {
     std::array<double,3> firstPotentials{};
     std::vector<Ticks> panel;
     bool labelled=false;
+    L::Options options;
     L::Rule rule=L::Rule::Exact;
     int trainingCount=0;
     std::vector<L::Label> labels;
@@ -483,12 +484,25 @@ struct PacketController::Session {
     QJsonArray examples,skipped,confirmedEvents;
     double before=0,after=0;
 
-    void readCalibration(const Ticks& goal,const QJsonObject& spec) {
-        Require(spec.size()==3 && spec["version"]==QJsonValue(2) &&
+    void readCalibration(const Ticks& goal,const QJsonObject& spec,bool axon) {
+        Require(spec.size()==3+int(spec.contains("training"))+int(spec.contains("stem")) &&
+                spec["version"]==QJsonValue(2) &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"packet_calibration_schema");
         labelled=true;
         rule=spec["rule"]=="exact" ? L::Rule::Exact : L::Rule::Tolerant;
-        const auto generated=L::neighbours(goal,rule);
+        if(spec.contains("training")) {
+            const auto extra=Array(spec["training"]);
+            Require(!extra.isEmpty() && extra.size()<=32,"packet_training_count");
+            for(const auto& value:extra)options.additional.push_back(ReadTicks(Array(value)));
+        }
+        if(spec.contains("stem")) {
+            const auto common=Object(spec["stem"]);
+            Require(axon && common.size()==2,"packet_stem_override");
+            options.customStem=true;
+            options.stemSettings.gain=Number(common["gain"]);
+            options.stemSettings.turnOn=Number(common["turn_on"]);
+        }
+        const auto generated=L::trainingPanel(goal,rule,options);
         auto add=[&](Ticks row,L::Label expected,const char* role) {
             Require(std::find(panel.begin(),panel.end(),row)==panel.end(),"packet_duplicate");
             panel.push_back(row);
@@ -679,7 +693,8 @@ struct PacketController::Session {
                 dataset=arbor.dataset;
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
-            },(baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0);
+            },options.customStem ||
+              ((baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0));
     }
     // Build the physical contacts before the first window. Five possible
     // locations share the same generator, which always emits four pulses.
@@ -1077,7 +1092,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             const auto spec=QJsonDocument::fromJson(QByteArray::fromStdString(calibration));
             if(spec.isObject()) {
                 Require(baseline==1 || baseline==2,"packet_labelled_family");
-                s.readCalibration(ticks,spec.object());
+                s.readCalibration(ticks,spec.object(),axon);
                 binding["version"]=2;
                 binding["stability_version"]=2;
             }
@@ -1085,7 +1100,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             if(start && s.labelled) {
                 Require(QJsonDocument::fromJson(QByteArray::fromStdString(patterns))==QJsonDocument(QJsonArray{}),
                         "packet_labelled_training_only");
-                s.fitted=PacketFit::trainLabelled(axon,ticks,baseline,s.rule);
+                s.fitted=PacketFit::trainLabelled(axon,ticks,baseline,s.rule,s.options);
                 s.fitted["binding"]=key;
                 r.phase="Measure";
             }else if(start){
@@ -1127,6 +1142,12 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
+            if(s.labelled && axon) {
+                const auto& settings=s.options.stemSettings;
+                Require(Number(proposal["gain"])==settings.gain && Number(proposal["turn_on"])==settings.turnOn &&
+                        Object(s.fitted["stability"])["custom_stem"].toBool()==s.options.customStem,
+                        "packet_stem_binding");
+            }
             Require(ReadTicks(Array(proposal[axon?"center":"ticks"]))==ticks,"packet_target_mismatch");
             int family=baseline;
             if(baseline==19) {

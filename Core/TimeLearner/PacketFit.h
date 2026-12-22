@@ -127,13 +127,16 @@ inline QJsonObject baselineRequest(const Baseline::Model& m,Packet t,bool axon,d
     return request;
 }
 
-inline QJsonObject trainLabelled(bool axon, Packet t, int family, Limits::Rule rule) {
-    const auto fit=Limits::fit(t,rule,axon,family);
+inline QJsonObject trainLabelled(bool axon, Packet t, int family, Limits::Rule rule,
+                                 const Limits::Options& options={}) {
+    const auto fit=Limits::fit(t,rule,axon,family,options);
     const auto& b=fit.final;
     QJsonObject score{{"initial_low",fit.initial.low},{"initial_high",fit.initial.high},
                       {"low",b.low},{"high",b.high},{"limiter",b.lowerRow},
                       {"weakest",b.upperRow},{"proposals",fit.proposals},
                       {"opposing_fronts",QJsonArray{fit.coincident.first,fit.coincident.second}}};
+    if(options.customStem)score["custom_stem"]=true;
+    if(!options.additional.empty())score["additional_training"]=int(options.additional.size());
     // The estimated separating interval never sets the working threshold.
     return {{"baseline",family},{"label_version",2},{"stability",score},
             {"edits",fit.model.acceptedEdits},{"request",baselineRequest(fit.model,t,axon,.99)}};
