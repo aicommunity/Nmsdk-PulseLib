@@ -110,5 +110,8 @@ NativeModelSpec DescribeNativeLearnerModel(RDK::UNet& owner,bool branch,Normaliz
 NativeEditSpec NativeModelEditPolicy(const NativeModelSpec& declaration,const std::vector<InputParameters>& requested);
 bool ValidNativeTarget(const MDMatrix<double>& pattern,std::size_t inputs);
 void AssignNativeTarget(NDatasetMatrix& dataset,const MDMatrix<double>& pattern);
+// Add one contact on an isolated branch before its first presentation.
+void AddNativeBranchContact(NPulseNeuron& neuron,NDatasetMatrix& dataset,
+                            int address,int previousCount,double resistance);
 const char* NativeModelBuildStatusName(NativeModelBuildStatus status);
 }
