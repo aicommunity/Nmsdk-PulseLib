@@ -25,6 +25,7 @@ inline double margin(const Calibration& b) {
 struct Options {
     std::vector<Packet> additional;
     bool customStem=false;
+    bool firstContact=false;
     Axon stemSettings;
 };
 inline Panel trainingPanel(Packet target,Rule rule,const Options& options) {
@@ -55,6 +56,14 @@ inline Fit fit(Packet target,Rule rule,bool axon,int family,const Options& optio
         for(int i=0;i<4;++i)m.a.delays[i]=40+ref[3]-ref[i];
         result.coincident=Restricted::opposingFronts(p,m.a);
     } else m=Baseline::structuralDSeed(target);
+    if(options.firstContact) {
+        // Nominal cable propagation is about four ticks per section.
+        // Keep the existing distal group and attach one more physical
+        // synapse for the first input. No knowledge of the test stimulus.
+        check(!axon && !m.b.extension,"packet_first_contact_unavailable");
+        m.b.extension=1+(target[3]-target[0]+2)/4;
+        check(m.b.extension>m.b.length && m.b.extension<=512,"packet_first_contact_geometry");
+    }
     result.initial=result.final=measure(m,p);
     // One directed structural move per path on A. D compares only adjacent
     // edits of the current topology. Stop as soon as the score ceases to rise.
