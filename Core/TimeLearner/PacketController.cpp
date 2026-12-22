@@ -5,6 +5,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QTemporaryFile>
+#include <QTemporaryDir>
 #include <QCryptographicHash>
 #include "TimeLearner/AxoneNativeModelBuilder.h"
 #include "TimeLearner/AxoneArborArchive.h"
@@ -518,6 +519,65 @@ struct PacketController::Session {
     bool physicalFormat=false;
     bool formatLocked=false;
 
+    // Export an isolated reconstruction after confirmation. The working
+    // model must survive downstream serialization and I/O failures.
+    void exportGraph(const std::string& directory,double threshold) {
+        Require(labelled && (baseline==1 || baseline==2),"packet_export_family");
+        const QDir folder(QString::fromStdString(directory));
+        Require(folder.exists() && !folder.exists("network"),"packet_export_directory");
+        QTemporaryDir stage(folder.filePath(".packet-XXXXXX"));
+        Require(stage.isValid(),"packet_export_stage");
+        if(branch) {
+            Require(!neuron->GetOwner() && !dataset->GetOwner(),"packet_export_branch_owner");
+            model->DelComponent("TrainingOwner");
+            Require(model->GetNumComponents()==0,"packet_export_learner");
+            UEPtr<UContainer> input=dataset,receiver=neuron;
+            Require(model->AddComponent(input)!=ForbiddenId &&
+                    model->AddComponent(receiver)!=ForbiddenId,"packet_export_attach");
+        }
+        zone->Threshold=threshold;
+        dataset->MaxSpikesPerFeature=1;
+        dataset->MatrixData=MDMatrix<double>(1,1,-1.);
+        Require(dataset->Build() && zone->Threshold.GetData()==threshold,"packet_export_settings");
+        source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+        Require(bool(source),"packet_export_source");
+        QJsonObject manifest{{"frequency",20000},{"threshold",threshold},
+            {"dataset",QString::fromStdString(dataset->GetLongName(model.Get()))},
+            {"source",QString::fromStdString(source->GetLongName(model.Get()))},
+            {"receiver",QString::fromStdString(neuron->GetLongName(model.Get()))}};
+        if(!paths.empty()) {
+            manifest["stem"]=QString::fromStdString(stem->GetLongName(model.Get()));
+            QJsonArray wiring;
+            for(const auto& path:paths) {
+                QJsonArray nodes;
+                for(const auto& delay:{path.delay1,path.delay2})
+                    nodes.append(QJsonObject{{"path",QString::fromStdString(delay->GetLongName(model.Get()))},
+                                              {"links",delay->UnitLinkCount()}});
+                wiring.append(QJsonObject{{"delays",nodes},
+                     {"contact",QString::fromStdString(path.contact->GetLongName(model.Get()))}});
+            }
+            manifest["paths"]=wiring;
+        }
+        auto write=[&](const QString& name,const QByteArray& data) {
+            QFile out(stage.filePath(name));
+            Require(out.open(QIODevice::WriteOnly|QIODevice::NewOnly) &&
+                    out.write(data)==data.size() && out.flush(),"packet_export_write");
+        };
+        for(bool parameters:{false,true}) {
+            USerStorageXML xml;
+            std::string bytes;
+            Require(xml.Create(parameters?"SaveProperties":"Save") &&
+                    xml.SetNodeAttribute("ModelName",model->GetName()) &&
+                    (parameters?model->SaveComponentProperties(&xml,ptPubParameter):
+                                model->SaveComponent(&xml,true,ptPubParameter)) &&
+                    xml.Save(bytes) && !bytes.empty(),"packet_export_xml");
+            write(parameters?"Parameters_00.xml":"Model_00.xml",QByteArray::fromStdString(bytes));
+        }
+        write("connections.json",QJsonDocument(manifest).toJson());
+        Require(QDir().rename(stage.path(),folder.filePath("network")),"packet_export_commit");
+        stage.setAutoRemove(false);
+    }
+
     void readInputs(const Ticks* diagnostic) {
         const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(inputs));
         const bool requested=doc.isObject();
@@ -988,7 +1048,8 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
-                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline,bool prefixWindow){
+                           const std::string& model,const std::string& traceDirectory,bool robust,int baseline,bool prefixWindow,
+                           const std::string& exportDirectory){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     r.prefixMatch=false;
@@ -1296,6 +1357,17 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.inputs=patterns;s.recognize(r);
         }
         if(r.phase!="Done")s.evaluate(r);
+        if(r.phase=="Done" && r.calibrated && !exportDirectory.empty() && !r.exportAttempted) {
+            r.exportAttempted=true;
+            try {
+                PacketController copy;
+                copy.step(owner,axon,false,target,calibration,"[]",r.model,"",robust,baseline,false);
+                Require(copy.session && copy.result.calibrated && copy.result.phase=="Done","packet_export_rebuild");
+                copy.session->exportGraph(exportDirectory,r.threshold);
+            } catch(const std::exception& e) {
+                r.exportError=e.what();
+            }
+        }
     }catch(const std::exception& e){
         session.reset();r.phase="Failed";r.error=e.what();r.output=0.;r.prefixMatch=false;
         r.calibrated=false;
