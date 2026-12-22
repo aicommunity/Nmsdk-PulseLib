@@ -43,7 +43,7 @@ NMuscle::NMuscle(void)
  for(size_t i=0;i<7;i++)
  {
   mr[i]=0;
-  mrOld[7]=0;
+  mrOld[i]=0;
  }
  vereteno1=0;
  vereteno2=0;
