@@ -1,7 +1,19 @@
 #pragma once
 #include "AutonomousShortPacket.h"
+#include "PacketLimits.h"
 
 namespace NMSDK { namespace TimeLearner { namespace ShortPacket {
+
+// Measured bounds for a labelled family. The old Separation::observe
+// assumes that only row zero is positive and is kept for archived models.
+inline void observeLabelled(Limits::Calibration& bounds, int i, Limits::Label label,
+                            const Curve& v) {
+    constexpr int end=520+Limits::ResponseWindow+1;
+    check(v.size()>=end,"packet_short_response");
+    const double early=v[peak(v,0,520)];
+    const double late=v[peak(v,520,label==Limits::Label::Positive?end:int(v.size()))];
+    bounds.observe(i,label,early,late);
+}
 
 // Separate from the calibration panel. The last row tests a common shift of
 // the two internal pulses: a third rise can also move the last stem rise.

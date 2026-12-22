@@ -7,6 +7,7 @@
 #include <cstdio>
 #include "PacketStability.h"
 #include "PacketRestricted.h"
+#include "PacketLabelledFit.h"
 #include "PacketSelective.h"
 #include "PacketTransfer.h"
 
@@ -91,6 +92,53 @@ inline Baseline::Proposal closeCapacitances(Packet t) {
     return result;
 }
 
+inline QJsonObject baselineRequest(const Baseline::Model& m,Packet t,bool axon,double threshold,
+                                   const Selective::Banks& banks={}) {
+    QJsonArray ticks;
+    for(int k:t)ticks.append(k);
+    QJsonObject request{{"threshold",threshold}};
+    if(axon) {
+        QJsonArray links,resistances;
+        for(int i=0;i<4;i++) {
+            links.append(m.a.delays[i]);
+            resistances.append(m.resistance[i]);
+        }
+        request["center"]=ticks;
+        request["gain"]=m.a.gain;
+        request["turn_on"]=m.a.turnOn;
+        request["unit_links"]=links;
+        request["synapse_ohms"]=resistances;
+    } else {
+        const auto& b=m.b;
+        request["ticks"]=ticks;
+        request["site"]=b.site;
+        request["length"]=b.length;
+        request["resistance"]=b.resistance;
+        request["middle_scale"]=b.middle;
+        request["distal_scale"]=b.distal;
+        if(banks[0]) {
+            QJsonArray counts;
+            for(int n:banks)counts.append(n);
+            request["branch_counts"]=counts;
+        } else if(b.contacts==1)request["middle_contacts"]=1;
+        if(b.extension)request["tip"]=b.extension;
+        else request["shared_resistance"]=b.sharedResistance;
+    }
+    return request;
+}
+
+inline QJsonObject trainLabelled(bool axon, Packet t, int family, Limits::Rule rule) {
+    const auto fit=Limits::fit(t,rule,axon,family);
+    const auto& b=fit.final;
+    QJsonObject score{{"initial_low",fit.initial.low},{"initial_high",fit.initial.high},
+                      {"low",b.low},{"high",b.high},{"limiter",b.lowerRow},
+                      {"weakest",b.upperRow},{"proposals",fit.proposals},
+                      {"opposing_fronts",QJsonArray{fit.coincident.first,fit.coincident.second}}};
+    // The estimated separating interval never sets the working threshold.
+    return {{"baseline",family},{"label_version",2},{"stability",score},
+            {"edits",fit.model.acceptedEdits},{"request",baselineRequest(fit.model,t,axon,.99)}};
+}
+
 inline QJsonObject trainSingle(bool axon, Packet t, int family,Baseline::Proposal* initial=nullptr) {
     Restricted::Fit extra;
     Baseline::Proposal proposal;
@@ -151,36 +199,7 @@ inline QJsonObject trainSingle(bool axon, Packet t, int family,Baseline::Proposa
         result["nominal_starts"]=original;
         result["collision_input"]=other;
     }
-    QJsonArray ticks;
-    for(int k:t)ticks.append(k);
-    QJsonObject request{{"threshold",separated?s.final.threshold():.99}};
-    if(axon) {
-        QJsonArray links,resistances;
-        for(int i=0;i<4;i++) {
-            links.append(m.a.delays[i]);
-            resistances.append(m.resistance[i]);
-        }
-        request["center"]=ticks;
-        request["gain"]=m.a.gain;
-        request["turn_on"]=m.a.turnOn;
-        request["unit_links"]=links;
-        request["synapse_ohms"]=resistances;
-    } else {
-        const auto& b=m.b;
-        request["ticks"]=ticks;
-        request["site"]=b.site;
-        request["length"]=b.length;
-        request["resistance"]=b.resistance;
-        request["middle_scale"]=b.middle;
-        request["distal_scale"]=b.distal;
-        if(banks[0]) {
-            QJsonArray counts;
-            for(int n:banks)counts.append(n);
-            request["branch_counts"]=counts;
-        } else if(b.contacts==1)request["middle_contacts"]=1;
-        if(b.extension)request["tip"]=b.extension;
-        else request["shared_resistance"]=b.sharedResistance;
-    }
+    const auto request=baselineRequest(m,t,axon,separated?s.final.threshold():.99,banks);
     result["request"]=request;
     return result;
 }
