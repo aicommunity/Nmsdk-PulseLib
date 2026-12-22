@@ -1,6 +1,7 @@
 #pragma once
 #include "AutonomousShortPacket.h"
 #include <limits>
+#include <tuple>
 
 // Version 2 uses labels on development data and unlabelled physical events
 // for inference. Never reinterpret the seven historical stability controls.
@@ -127,5 +128,51 @@ inline BoundShift estimateShift(const std::vector<TrainingPeak>& rows) {
         shift.positive=std::max(shift.positive,kept.high-full.high);
     }
     return shift;
+}
+
+// A diagnostic operating point never changes the strict separation verdict.
+// before is always forbidden. For negative rows after includes the tail.
+enum class Priority { None, FewFalse, FewMissed, Balanced };
+struct OperatingPoint {
+    double theta=0;
+    int positives=0, negatives=0;
+};
+
+inline OperatingPoint operatingPoint(const std::vector<TrainingPeak>& rows,Priority priority) {
+    int positives=0,negatives=0;
+    std::vector<double> levels{0.,1.};
+    for(const auto& row:rows) {
+        check(row.label!=Label::Unscored,"unlabelled operating point");
+        if(row.label==Label::Positive)++positives;else ++negatives;
+        for(double v:{row.before,row.after}) {
+            check(std::isfinite(v),"invalid operating point peak");
+            if(v>0. && v<1.)levels.push_back(v);
+        }
+    }
+    check(positives && negatives && priority!=Priority::None,"operating point classes");
+    std::sort(levels.begin(),levels.end());
+    OperatingPoint best;
+    std::tuple<int,int,double,double> bestCost;
+    for(size_t i=1;i<levels.size();++i) {
+        const double lo=levels[i-1],hi=levels[i];
+        if(lo==hi)continue;
+        double theta=(lo+hi)*.5;
+        if(!(lo<theta && theta<hi))theta=hi;
+        if(theta>=1.)continue;
+        OperatingPoint point{theta};
+        for(const auto& r:rows) {
+            if(r.label==Label::Positive)
+                point.positives+=int(r.before>=theta || r.after<theta);
+            else point.negatives+=int(std::max(r.before,r.after)>=theta);
+        }
+        // Integer numerators of rates with a common denominator.
+        const int p=point.positives*negatives,n=point.negatives*positives;
+        const int first=priority==Priority::FewFalse ? n :
+                        priority==Priority::FewMissed ? p : std::max(p,n);
+        const auto cost=std::make_tuple(first,p+n,lo-hi,theta);
+        if(!best.theta || cost<bestCost){bestCost=cost;best=point;}
+    }
+    check(best.theta>0 && best.theta<1,"no operating point");
+    return best;
 }
 }
