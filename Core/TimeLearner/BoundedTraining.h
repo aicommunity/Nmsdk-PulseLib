@@ -3,10 +3,49 @@
 #include "TrainingParameters.h"
 #include "ResistanceDomain.h"
 #include "TrainingCapacitance.h"
+#include <cmath>
 #include <memory>
 #include <map>
+#include <stdexcept>
 
 namespace NMSDK::TimeLearner {
+// A labelled pass measures the complete input panel. It cannot be reduced to
+// the single-synapse observations used by BoundedTrainingSession below.
+// The caller owns the physical probes. There is no access to calibration or
+// control examples here, and retaining a proposal is not final verification.
+template<class State, class Measurement>
+class BoundedPanelTraining {
+    State retained;
+    Measurement best;
+    int capacity, used=1, accepted=0, selected=0;
+public:
+    BoundedPanelTraining(const State& initial,const Measurement& first,int maximumPasses)
+        : retained(initial),best(first),capacity(maximumPasses) {
+        if(capacity<1 || !std::isfinite(best.margin()))
+            throw std::invalid_argument("invalid_initial_panel");
+    }
+    const State& state() const { return retained; }
+    const Measurement& measurement() const { return best; }
+    int passes() const { return used; }
+    int edits() const { return accepted; }
+    int selectedPass() const { return selected; }
+
+    template<class Probe>
+    bool propose(const State& candidate,Probe&& probe) {
+        if(used>=capacity)throw std::invalid_argument("panel_budget_exhausted");
+        const int index=used++;
+        const auto result=probe(candidate);
+        const auto score=result.margin();
+        if(!std::isfinite(score))throw std::invalid_argument("invalid_panel_score");
+        if(score<=best.margin())return false;
+        retained=candidate;
+        best=result;
+        selected=index;
+        ++accepted;
+        return true;
+    }
+};
+
 enum class TrainingStatus { Searching, Verifying, Exact, SearchUnresolved, BudgetExhausted,
     InvalidModel, InvalidObservation, ExternalStop };
 enum class InvalidMeasurementRecovery { RetrySameCandidate, AdvanceUnassignedBurst, AdvanceRejectedCandidateWindow };
