@@ -1,5 +1,6 @@
 #include "PacketController.h"
 #include "PacketGraphs.h"
+#include "PacketElectrical.h"
 #include "TimeLearner/PacketLimits.h"
 #include "TimeLearner/PacketPresentation.h"
 #include "TimeLearner/BoundedTraining.h"
@@ -489,6 +490,96 @@ struct PacketController::Session {
 
     bool fromExamples=false;
     bool plastic=false;
+    bool continuing=false;
+    QJsonObject parentModel;
+    QString adjust;
+    // Parent calibration is bound byte for byte. Its parsed content must
+    // also equal this worker's complete panel, including all roles.
+    void importParent(const QJsonObject& input,const QJsonObject& binding,
+                      const Ticks& anchor,bool axon) {
+        const auto extra=Object(input["continuation"]);
+        const auto parent=Object(extra["model"]);
+        const auto calibration=extra["source"].toString();
+        auto previous=binding;
+        previous["baseline"]=1;
+        previous["calibration"]=calibration;
+        auto spec=input;
+        spec.remove("continuation");
+        const auto bounds=Object(parent["bounds"]);
+        const double lo=Number(bounds["low"]),hi=Number(bounds["high"]);
+        adjust=extra["mode"].toString();
+        Require(baseline==2 && extra.size()==4 && extra["version"]==QJsonValue(1) &&
+                (adjust=="zero" || adjust=="R" || adjust=="C" || adjust=="RC") &&
+                !options.customStem && QJsonDocument::fromJson(calibration.toUtf8())==QJsonDocument(spec) &&
+                Signed(parent)==parent && parent["binding"]==NmsdkTools::CanonicalModelDataSha256(previous) &&
+                parent["baseline"]==QJsonValue(1) && parent["label_version"]==spec["version"] &&
+                parent["separated"]==QJsonValue(true) && lo<hi && lo>0 && hi<1 &&
+                Number(parent["threshold"])==(lo+hi)*.5 &&
+                Array(parent["confirmed_events"]).size()==int(labels.size()),"packet_parent_binding");
+        const auto stats=Object(parent["stability"]);
+        Require(stats["first_contact"].toBool()==options.firstContact &&
+                stats["fixed_geometry"].toBool()==options.fixedGeometry,"packet_origin_options");
+        parentModel=parent;
+        PacketElectrical::checkParent(Object(parent["request"]),axon,anchor,topology);
+    }
+    void verifyContinuation(const QJsonObject& proposal,bool axon) const {
+        if(parentModel.isEmpty()) {
+            Require(!proposal.contains("receiver_scales") && !proposal.contains("contact_ohms") &&
+                    !fitted.contains("origin"),"packet_unbound_electrical");
+            return;
+        }
+        Require(fitted["origin"]==parentModel["sha256"] && fitted["adjust"]==adjust &&
+                fitted["baseline"]==QJsonValue(2),"packet_continuation_binding");
+        const auto start=Object(parentModel["request"]);
+        const int dr=adjust.contains('R')?-1:0;
+        const int dc=adjust.contains('C')?1:0;
+        Require(proposal==start || proposal==PacketElectrical::change(start,axon,dr,-dc) ||
+                proposal==PacketElectrical::change(start,axon,dr,dc),"packet_continuation_shape");
+        PacketElectrical::validate(proposal,axon);
+    }
+    // Apply electrical changes to receptor membranes only. Relay links, the
+    // active stem, the soma and cable lengths remain untouched.
+    void applyReceiver(const QJsonObject& req,bool axon) {
+        if(!req.contains("receiver_scales") && !req.contains("contact_ohms"))return;
+        PacketElectrical::validate(req,axon);
+        const auto ohms=req["contact_ohms"].toArray(),scales=req["receiver_scales"].toArray();
+        const int n=PacketElectrical::locations(req,axon);
+        auto apply=[&](bool write) {
+            for(int i=0;i<n;++i) {
+                const int depth=axon?1:PacketElectrical::depth(req,i);
+                const std::string path="Dendrite"+std::to_string(axon?i+1:1)+"_"+std::to_string(depth);
+                auto c=neuron->GetComponentL<NPulseChannel>(path+".ExcChannel",true);
+                Require(bool(c),"packet_receiver_address");
+                const double capacity=25e-12*(scales.isEmpty()?1.:Number(scales[i]));
+                if(write) {
+                    Require(c->Capacity.GetData()==25e-12,"packet_receiver_initial");
+                    if(!scales.isEmpty())c->Capacity=capacity;
+                }
+                Require(c->Capacity.GetData()==capacity,"packet_receiver_readback");
+                const int contacts=!axon && i==1 && !req.contains("middle_contacts")?2:1;
+                for(int j=1;j<=contacts;++j) {
+                    auto syn=neuron->GetComponentL<NPulseSynapseCommon>(path+".ExcSynapse"+std::to_string(j),true);
+                    Require(syn && syn->Input.GetDataSources().size()==1,"packet_receiver_drive");
+                    const double r=axon ? Number(Array(req["synapse_ohms"])[i]) :
+                        (ohms.isEmpty()?86e6:Number(ohms[i]));
+                    if(write && !axon) {
+                        Require(syn->Resistance.GetData()==86e6,"packet_contact_initial");
+                        if(!ohms.isEmpty())syn->Resistance=r;
+                    }
+                    Require(syn->Resistance.GetData()==r,"packet_contact_readback");
+                }
+            }
+        };
+        apply(true);
+        neuron->Init();
+        neuron->Reset();
+        apply(false);
+        if(!axon) {
+            const auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
+            Require(id["valid"].toBool() && id["sha256"].toString().size()==64,"packet_receiver_identity");
+            branch->modelRevision=id["sha256"].toString().toStdString();
+        }
+    }
     QString topology;
     QJsonObject presentationRequest(const ShortPacket::Presentation::State& plan,
                                     const Ticks& anchor,bool axon) const {
@@ -500,7 +591,7 @@ struct PacketController::Session {
     void presentations(const QJsonObject& spec,bool axon) {
         if(spec.contains("topology")) {
             topology=spec["topology"].toString();
-            Require(!axon && baseline==1 && (topology=="soma" || topology=="fork"),
+            Require(!axon && (baseline==1 || continuing) && (topology=="soma" || topology=="fork"),
                     "presentation_topology");
         }
         Require(spec.size()==4+int(spec.contains("topology")) &&
@@ -537,11 +628,10 @@ struct PacketController::Session {
         namespace P=ShortPacket::Presentation;
         const auto seed=P::initial(axon);
         QJsonArray history;
-        auto measure=[&](const P::State& plan,const char* purpose) {
+        auto measureRequest=[&](const QJsonObject& request,const char* purpose) {
             Session probe;
             probe.prepare(owner);
             probe.baseline=baseline;
-            const auto request=presentationRequest(plan,anchor,axon);
             if(axon)probe.stemGraph(request);else probe.branchGraph(request);
             const auto mark=probe.model->OperationFailureSequence();
             P::Epoch epoch;
@@ -580,6 +670,42 @@ struct PacketController::Session {
                             {"observations",traces},{"score",epoch.margin()},
                             {"mean_error",error},{"local_increment",local},{"local_events",updates}});
             return epoch;
+        };
+        if(!parentModel.isEmpty()) {
+            const auto start=Object(parentModel["request"]);
+            auto selected=start;
+            auto best=measureRequest(start,"restored");
+            const auto initial=Object(parentModel["stability"]);
+            Require(std::abs(best.bounds.low-Number(initial["low"]))<1.e-10 &&
+                    std::abs(best.bounds.high-Number(initial["high"]))<1.e-10,
+                    "packet_origin_response");
+            int choice=0;
+            auto probe=[&](int dr,int dc,const char* purpose) {
+                const auto trial=PacketElectrical::change(start,axon,dr,dc);
+                const auto epoch=measureRequest(trial,purpose);
+                if(epoch.margin()>best.margin()) {
+                    selected=trial;best=epoch;choice=history.size()-1;
+                }
+            };
+            // 86 MOhm is already the upper bound. Never attempt +1% there.
+            const int dr=adjust.contains('R')?-1:0;
+            if(adjust=="R")probe(dr,0,"resistance");
+            if(adjust.contains('C')) {
+                probe(dr,-1,"capacity-minus");
+                probe(dr,1,"capacity-plus");
+            }
+            QJsonObject score=initial;
+            score["initial_low"]=initial["low"];score["initial_high"]=initial["high"];
+            score["low"]=best.bounds.low;score["high"]=best.bounds.high;
+            score["limiter"]=best.bounds.lowerRow;score["weakest"]=best.bounds.upperRow;
+            score["proposals"]=history.size()-1;
+            return {{"baseline",2},{"label_version",fromExamples?3:2},{"stability",score},
+                    {"origin",parentModel["sha256"]},{"adjust",adjust},{"edits",choice?1:0},
+                    {"request",selected},{"passes",history},{"selected",choice},
+                    {"presentations",history.size()*trainingCount}};
+        }
+        auto measure=[&](const P::State& plan,const char* purpose) {
+            return measureRequest(presentationRequest(plan,anchor,axon),purpose);
         };
         const auto initial=measure(seed,"initial");
         // Initial, alignment, two adjacent probes, up to two directed
@@ -622,7 +748,7 @@ struct PacketController::Session {
             }
             if(baseline==2) {
                 const auto parent=state;
-                if(!test(P::electrical(parent,-1),"decrease"))
+                if(!test(P::electrical(parent,-1),"decrease") && !axon)
                     test(P::electrical(parent,1),"increase");
             }
         }
@@ -861,6 +987,7 @@ struct PacketController::Session {
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
             },options.customStem ||
               ((baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0));
+        applyReceiver(request,true);
     }
     // Build the physical contacts before the first window. Five possible
     // locations share the same generator, which always emits four pulses.
@@ -1077,6 +1204,7 @@ struct PacketController::Session {
         source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
         Require(zone && source,"packet_branch_graph");
         if(proposal.contains("topology"))separatePaths(proposal);
+        applyReceiver(proposal,false);
     }
     void begin(const Ticks& ticks,double threshold){
         MDMatrix<double> matrix;
@@ -1372,16 +1500,20 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             if(robust)binding["stability_version"]=1;
             if(spec.isObject()) {
                 Require(baseline==1 || baseline==2,"packet_labelled_family");
-                if(presented)s.presentations(spec.object(),axon);
-                else s.readCalibration(ticks,spec.object(),axon);
+                auto panel=spec.object();
+                s.continuing=panel.contains("continuation");
+                panel.remove("continuation");
+                if(presented)s.presentations(panel,axon);
+                else s.readCalibration(ticks,panel,axon);
                 binding["version"]=presented?3:2;
                 binding["stability_version"]=presented?3:2;
+                if(s.continuing)s.importParent(spec.object(),binding,ticks,axon);
             }
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
             if(start && s.labelled) {
                 Require(QJsonDocument::fromJson(QByteArray::fromStdString(patterns))==QJsonDocument(QJsonArray{}),
                         "packet_labelled_training_only");
-                s.fitted=presented ? s.fitPresentations(owner,axon,ticks) :
+                s.fitted=(presented || s.continuing) ? s.fitPresentations(owner,axon,ticks) :
                     PacketFit::trainLabelled(axon,ticks,baseline,s.rule,s.options);
                 s.fitted["binding"]=key;
                 r.phase="Measure";
@@ -1425,6 +1557,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
+            s.verifyContinuation(proposal,axon);
             Require(proposal.contains("topology")==!s.topology.isEmpty() &&
                     proposal.value("topology").toString()==s.topology,"packet_topology_binding");
             if(s.labelled)Require(Object(s.fitted["stability"])["fixed_geometry"].toBool()==s.options.fixedGeometry,
