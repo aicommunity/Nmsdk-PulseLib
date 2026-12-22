@@ -47,9 +47,11 @@ inline State initial(bool axon) {
 
 struct Epoch {
     Calibration bounds;
+    std::vector<TrainingPeak> contactPeaks;
     // Intervals measured on the two examples currently limiting separation.
     // A positive early peak can also set the lower bound. It is not a distractor.
     std::array<int,3> weakest{},distractor{};
+    std::array<int,3> requiredArrival{},otherArrival{};
     bool negativeLimits=false;
     std::array<double,3> residual{};
     std::array<double,3> local{};
@@ -61,11 +63,21 @@ struct Epoch {
         bounds.observe(row,label,x.early,
             label==Label::Negative ? std::max(x.late,x.tail) : x.late);
         if(!axon) {
+            contactPeaks.push_back({{x.input[0],x.input[1],x.input[2],x.input[3]},label,
+                x.early,label==Label::Negative ? std::max(x.late,x.tail) : x.late});
             if(bounds.lowerRow==row)negativeLimits=label==Label::Negative;
             for(int i=0;i<3;i++) {
                 const int lag=x.input.back()-x.input[i];
                 if(bounds.upperRow==row)weakest[i]=lag;
                 if(bounds.lowerRow==row)distractor[i]=lag;
+            }
+        }
+        if(axon) {
+            if(bounds.lowerRow==row)negativeLimits=label==Label::Negative;
+            for(int i=0;i<3;i++) {
+                const int time=x.arrivals[i][i]-x.arrivals[3].back();
+                if(bounds.upperRow==row)requiredArrival[i]=time;
+                if(bounds.lowerRow==row)otherArrival[i]=time;
             }
         }
         if(label!=Label::Positive)return;
@@ -151,6 +163,45 @@ inline State moveContact(State s,int path,int step) {
     return s;
 }
 
+// Keep the weakest two required and the strongest two unwanted responses.
+// The second contrast resolves a tie at the first one. Timing differences
+// suggest directions only: retention requires a measured physical pass.
+struct ContactDirections {
+    std::array<int,2> sign{};
+    bool conflict=false;
+};
+inline ContactDirections directions(const Epoch& e) {
+    ContactDirections result;
+    if(!e.negativeLimits)return result;
+    const auto shift=estimateShift(e.contactPeaks);
+    if(shift.supported && e.bounds.low+shift.negative<e.bounds.high-shift.positive)return result;
+    std::vector<const TrainingPeak*> accept,reject;
+    for(const auto& row:e.contactPeaks)
+        (row.label==Label::Positive?accept:reject).push_back(&row);
+    std::stable_sort(accept.begin(),accept.end(),[](auto p,auto q){return p->after<q->after;});
+    std::stable_sort(reject.begin(),reject.end(),[](auto p,auto q){
+        return std::max(p->before,p->after)>std::max(q->before,q->after);
+    });
+    const auto lag=[](const TrainingPeak* p,int path){return p->ticks[3]-p->ticks[path];};
+    for(int path=1;path<=2;++path) {
+        int& sign=result.sign[path-1];
+        for(int k=0;k<2;++k) {
+            const auto pos=accept.at(k && accept.size()>1 ? 1 : 0);
+            const auto neg=reject.at(k && reject.size()>1 ? 1 : 0);
+            const auto dx=lag(pos,path)-lag(neg,path);
+            if(sign*dx<0)result.conflict=true;
+            if(!sign && dx)sign=dx>0?1:-1;
+        }
+        // Two pairs may coincide on one path. Use the nearest limiting
+        // positive with a distinct lag before giving up on that coordinate.
+        if(!sign)for(auto row:accept) {
+            const auto dx=lag(row,path)-lag(reject.front(),path);
+            if(dx){sign=dx>0?1:-1;break;}
+        }
+    }
+    return result;
+}
+
 // A single adjacent change is tested on identical measurements for each
 // candidate. Each candidate gets a fresh physical graph and a new pass.
 inline State adjacent(State s,int path,int delta) {
@@ -163,6 +214,23 @@ inline State adjacent(State s,int path,int delta) {
     check(p[0]>p[1] && p[1]>p[2] && p[2]>(s.dendrite?1:40) &&
           p[0]<=(s.dendrite?512:1024),"presentation_adjacent_bounds");
     return s;
+}
+
+// Compare the limiting front times relative to the reference terminal.
+// Matching fronts give no evidence in favour of a delay change.
+inline std::vector<State> arrivalProbes(State origin,const Epoch& e) {
+    std::vector<State> candidates;
+    if(origin.dendrite || !e.negativeLimits || e.margin()>0.)return candidates;
+    for(int path:{2,1}) {
+        const int difference=e.otherArrival[path]-e.requiredArrival[path];
+        if(!difference)continue;
+        const int step=difference>0?1:-1;
+        const int next=origin.a.delays[path]+step;
+        if(next>=origin.a.delays[path-1] || next<=origin.a.delays[path+1])continue;
+        origin=adjacent(origin,path,step);
+        candidates.push_back(origin);
+    }
+    return candidates;
 }
 
 inline State electrical(State s,int direction) {

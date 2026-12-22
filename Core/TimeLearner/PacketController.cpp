@@ -484,6 +484,8 @@ struct PacketController::Session {
     L::Options options;
     L::Rule rule=L::Rule::Exact;
     bool groupedThreshold=false;
+    bool contactSearch=false;
+    QString pathSearch;
     L::Priority priority=L::Priority::None;
     QJsonArray measuredPeaks;
     bool approximate() const { return priority!=L::Priority::None; }
@@ -529,7 +531,7 @@ struct PacketController::Session {
     }
     L::BoundShift groupCorrection(const QJsonObject& fit) const {
         const auto epochs=Array(fit["passes"]);
-        const int chosen=int(Count(fit["selected"],0,7));
+        const int chosen=int(Count(fit["selected"],0,contactSearch?8:7));
         Require(chosen<epochs.size(),"packet_shift_selection");
         const auto epoch=Object(epochs[chosen]);
         const auto rows=Array(epoch["observations"]);
@@ -741,7 +743,16 @@ struct PacketController::Session {
             Require(approximate() && !continuing && !groupedThreshold && baseline==1,
                     "presentation_approximation");
         }
-        Require(spec.size()==4+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate()) &&
+        contactSearch=spec.contains("contact_search");
+        Require(!contactSearch || (!axon && (baseline==1 || continuing) && spec["plastic"]==QJsonValue(true) &&
+                spec["contact_search"]=="paired"),"presentation_contact_search");
+        if(spec.contains("path_search")) {
+            pathSearch=spec["path_search"].toString();
+            Require(axon && baseline==1 && !continuing && spec["plastic"]==QJsonValue(true) &&
+                    (pathSearch=="lengths" || pathSearch=="stem"),"presentation_path_search");
+        }
+        Require(spec.size()==4+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate())+
+                int(contactSearch)+int(!pathSearch.isEmpty()) &&
                 spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
         rule=spec["rule"]=="exact" ? L::Rule::Exact : L::Rule::Tolerant;
@@ -781,6 +792,7 @@ struct PacketController::Session {
             Session probe;
             probe.prepare(owner);
             probe.baseline=baseline;
+            probe.options.customStem=pathSearch=="stem";
             if(axon)probe.stemGraph(request);else probe.branchGraph(request);
             const auto mark=probe.model->OperationFailureSequence();
             P::Epoch epoch;
@@ -938,7 +950,7 @@ struct PacketController::Session {
         // Initial, alignment, two adjacent probes, up to two directed
         // dendritic probes and (in family 2 only) two electrical probes.
         BoundedPanelTraining<P::State,P::Epoch> search(seed,initial,
-            plastic ? (axon?4:6)+(baseline==2?2:0) : 1);
+            plastic ? (axon?4:6)+(baseline==2?2:0)+(contactSearch?3:0)+(pathSearch=="stem"?2:0) : 1);
         const auto& state=search.state();
         const auto& best=search.measurement();
         auto test=[&](const P::State& trial,const char* purpose) {
@@ -954,7 +966,24 @@ struct PacketController::Session {
             if(best.margin()<=0.) {
                 const auto parent=state;
                 const int path=axon?1:2;
-                if(axon) {
+                if(!pathSearch.isEmpty()) {
+                    for(const auto& candidate:P::arrivalProbes(parent,best)) {
+                        test(candidate,"terminal-contrast");
+                        if(best.margin()>0.)break;
+                    }
+                    if(best.margin()<=0. && pathSearch=="stem") {
+                        // One change per probe at the same retained lengths.
+                        const auto base=state;
+                        auto candidate=base;
+                        candidate.a.turnOn=.02;
+                        test(candidate,"stem-threshold");
+                        if(best.margin()<=0.) {
+                            candidate=base;
+                            candidate.a.gain=2.;
+                            test(candidate,"stem-gain");
+                        }
+                    }
+                } else if(axon) {
                     if(!test(P::adjacent(parent,path,-1),"previous") && best.margin()<=0.)
                         test(P::adjacent(parent,path,1),"next");
                 } else {
@@ -973,6 +1002,31 @@ struct PacketController::Session {
                    P::canMove(origin,move.path,move.step))
                     test(P::moveContact(origin,move.path,move.step),"contrast-extension");
             }
+            if(contactSearch) {
+                const auto origin=state;
+                const auto plan=P::directions(best);
+                auto tried=[&](const P::State& trial) {
+                    const auto request=presentationRequest(trial,anchor,false);
+                    for(const auto& pass:history)
+                        if(pass.toObject()["request"]==request)return true;
+                    return false;
+                };
+                const bool first=P::canMove(origin,1,plan.sign[0]);
+                const bool second=P::canMove(origin,2,plan.sign[1]);
+                bool improved=false;
+                auto probe=[&](const P::State& trial,const char* purpose) {
+                    if(!tried(trial) && test(trial,purpose))improved=true;
+                };
+                // Singles and their joint move always have the same parent.
+                if(first)probe(P::moveContact(origin,1,plan.sign[0]),"contact-length");
+                if(second)probe(P::moveContact(origin,2,plan.sign[1]),"contact-site");
+                if(first && second && (improved || plan.conflict)) {
+                    const auto a=P::moveContact(origin,1,plan.sign[0]);
+                    if(P::canMove(a,2,plan.sign[1]))
+                        probe(P::moveContact(a,2,plan.sign[1]),
+                              plan.conflict?"contact-conflict":"contact-pair");
+                }
+            }
             if(baseline==2) {
                 const auto parent=state;
                 if(!test(P::electrical(parent,-1),"decrease") && !axon)
@@ -984,6 +1038,7 @@ struct PacketController::Session {
             {"low",best.bounds.low},{"high",best.bounds.high},{"limiter",best.bounds.lowerRow},
             {"weakest",best.bounds.upperRow},{"proposals",history.size()-1},
             {"first_contact",!axon},{"fixed_geometry",!plastic}};
+        if(!pathSearch.isEmpty())score["path_search"]=pathSearch;
         return {{"baseline",baseline},{"label_version",3},{"stability",score},{"edits",search.edits()},
                 {"request",presentationRequest(state,anchor,axon)},
                 {"passes",history},{"selected",search.selectedPass()},{"presentations",history.size()*trainingCount}};
@@ -1212,7 +1267,7 @@ struct PacketController::Session {
                 dataset=arbor.dataset;
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
-            },options.customStem ||
+            },options.customStem || pathSearch=="stem" ||
               ((baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0));
         applyReceiver(request,true);
     }
@@ -1813,6 +1868,19 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                         (!s.options.firstContact || proposal.contains("tip")),"packet_first_contact_binding");
             }
             if(s.labelled && axon) {
+                const auto stats=Object(s.fitted["stability"]);
+                Require(stats.value("path_search").toString()==s.pathSearch,"packet_path_binding");
+                if(s.pathSearch=="stem") {
+                    const auto passes=Array(s.fitted["passes"]);
+                    const int chosen=int(Count(s.fitted["selected"],0,5));
+                    Require(chosen<passes.size() && passes.size()<=6 &&
+                            Object(passes[chosen].toObject()["request"])==proposal,"packet_stem_selection");
+                    auto& original=s.options.stemSettings;
+                    const double gain=Number(proposal["gain"]),on=Number(proposal["turn_on"]);
+                    Require((gain==original.gain && (on==original.turnOn || on==.02)) ||
+                            (gain==2. && on==original.turnOn),"packet_stem_candidates");
+                    original.gain=gain;original.turnOn=on;
+                }
                 const auto& settings=s.options.stemSettings;
                 Require(Number(proposal["gain"])==settings.gain && Number(proposal["turn_on"])==settings.turnOn &&
                         Object(s.fitted["stability"])["custom_stem"].toBool()==s.options.customStem,
