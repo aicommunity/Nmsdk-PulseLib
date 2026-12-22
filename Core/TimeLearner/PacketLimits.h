@@ -84,4 +84,48 @@ struct Calibration {
         return value;
     }
 };
+
+// Sensitivity to omitting a small neighbourhood of observed training inputs.
+// Neither the centre of the task nor final calibration rows are required.
+struct TrainingPeak {
+    Packet ticks;
+    Label label;
+    double before, after;
+};
+struct BoundShift {
+    double negative=0, positive=0;
+    bool supported=false;
+
+    double choose(double low,double high) const {
+        const double a=low+negative,b=high-positive;
+        const double proposed=(a+b)*.5;
+        if(supported && a<proposed && proposed<b && proposed>0 && proposed<1)
+            return proposed;
+        return (low+high)*.5;
+    }
+};
+
+inline BoundShift estimateShift(const std::vector<TrainingPeak>& rows) {
+    Calibration full;
+    for(int j=0;j<int(rows.size());++j) {
+        const auto& row=rows[j];
+        full.observe(j,row.label,row.before,row.after);
+    }
+    BoundShift shift;
+    if(full.positives<2 || full.negatives<2)return shift;
+    for(const auto& anchor:rows) {
+        Calibration kept;
+        for(int j=0;j<int(rows.size());++j) {
+            const auto& row=rows[j];
+            if(std::max(std::abs(row.ticks[1]-anchor.ticks[1]),
+                        std::abs(row.ticks[2]-anchor.ticks[2]))<=Accept/2)continue;
+            kept.observe(j,row.label,row.before,row.after);
+        }
+        if(!kept.positives || !kept.negatives)continue;
+        shift.supported=true;
+        shift.negative=std::max(shift.negative,full.low-kept.low);
+        shift.positive=std::max(shift.positive,kept.high-full.high);
+    }
+    return shift;
+}
 }
