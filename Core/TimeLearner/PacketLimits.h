@@ -133,6 +133,37 @@ inline BoundShift estimateShift(const std::vector<TrainingPeak>& rows) {
 // A diagnostic operating point never changes the strict separation verdict.
 // before is always forbidden. For negative rows after includes the tail.
 enum class Priority { None, FewFalse, FewMissed, Balanced };
+
+// Two eligible circuits vote on a small unlabeled pool. If their predictions
+// agree, prefer inputs near an operating point. Each label is requested once.
+struct QueryVote {
+    int total=0,fired=0;
+    double distance=std::numeric_limits<double>::infinity();
+    void observe(double early,double late,double tail,double t) {
+        check(total<2 && 0<t && t<1 && std::isfinite(early) && std::isfinite(late) &&
+              std::isfinite(tail),"invalid query observation");
+        const double peak=std::max({early,late,tail});
+        fired+=int(peak>=t);
+        distance=std::min(distance,std::abs(peak-t)/t);
+        ++total;
+    }
+};
+inline std::vector<int> selectQueries(const std::vector<QueryVote>& votes,int limit) {
+    check(limit>0 && limit<=2 && int(votes.size())>=limit && votes.size()<=12,"invalid query budget");
+    std::vector<int> order;
+    for(int k=0;k<int(votes.size());++k) {
+        check(votes[k].total && votes[k].total==votes.front().total,"incomplete votes");
+        order.push_back(k);
+    }
+    auto key=[&](int i) {
+        const auto& v=votes[i];
+        return std::make_tuple(v.fired==0 || v.fired==v.total,v.distance,i);
+    };
+    std::sort(order.begin(),order.end(),[&](int a,int b){return key(a)<key(b);});
+    order.resize(limit);
+    return order;
+}
+
 struct OperatingPoint {
     double theta=0;
     int positives=0, negatives=0;

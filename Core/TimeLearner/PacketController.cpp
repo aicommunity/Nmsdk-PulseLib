@@ -488,6 +488,8 @@ struct PacketController::Session {
     bool contactSearch=false;
     QString pathSearch;
     int shapeLevel=0;
+    std::vector<Ticks> queryPool;
+    int queryLimit=0;
     L::Priority priority=L::Priority::None;
     QJsonArray measuredPeaks;
     bool approximate() const { return priority!=L::Priority::None; }
@@ -758,7 +760,20 @@ struct PacketController::Session {
             Require(!axon && baseline==1 && !continuing && topology.isEmpty() &&
                     spec["plastic"]==QJsonValue(true),"presentation_shape_level");
         }
-        Require(spec.size()==4+int(shapeLevel>0)+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate())+
+        if(spec.contains("queries")) {
+            const auto q=Object(spec["queries"]);
+            const auto candidates=Array(q["pool"]);
+            Require(baseline==1 && !continuing && q.size()==2 && !approximate() &&
+                    !candidates.isEmpty() && candidates.size()<=12,"presentation_query_options");
+            queryLimit=int(Count(q["limit"],1,2));
+            Require(queryLimit<=candidates.size(),"presentation_query_limit");
+            for(const auto item:candidates) {
+                const auto x=ReadTicks(Array(item));
+                Require(std::find(queryPool.begin(),queryPool.end(),x)==queryPool.end(),"presentation_query_repeat");
+                queryPool.push_back(x);
+            }
+        }
+        Require(spec.size()==4+int(queryLimit>0)+int(shapeLevel>0)+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate())+
                 int(contactSearch)+int(!pathSearch.isEmpty()) &&
                 spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
@@ -777,7 +792,7 @@ struct PacketController::Session {
                     (row["role"]=="train" || row["role"]=="calibration"),"presentation_record");
             Require(std::find(panel.begin(),panel.end(),x)==panel.end(),"packet_duplicate");
             if(row["role"]=="train") {
-                Require(!calibrationStarted && trainingCount<20,"presentation_order");
+                Require(!calibrationStarted && trainingCount<24,"presentation_order");
                 ++trainingCount;
                 if(row["label"]=="accept")yes=true;else no=true;
             } else calibrationStarted=true;
@@ -785,7 +800,77 @@ struct PacketController::Session {
             labels.push_back(row["label"]=="accept"?L::Label::Positive:L::Label::Negative);
             examples.append(row);
         }
-        Require(yes && no && calibrationStarted,"presentation_classes");
+        Require(yes && no && (queryLimit ? !calibrationStarted : calibrationStarted),"presentation_classes");
+        for(const auto& x:queryPool)
+            Require(std::find(panel.begin(),panel.end(),x)==panel.end(),"presentation_query_seen");
+    }
+
+    // Measure a complete physical presentation. A label, if available, is
+    // consumed by the caller only after the last sample.
+    ShortPacket::Presentation::Observation present(const Ticks& input,bool axon) {
+        begin(input,.99);
+        const auto mark=model->OperationFailureSequence();
+        ShortPacket::Presentation::Observation observation;
+        for(int k=0;k<ShortPacket::DevelopmentSamples;k++) {
+            if(axon)model->Calculate();
+            else {dataset->Calculate();neuron->Calculate();}
+            NmsdkTools::RequireNativeOperationsUnchanged(*model,mark);
+            std::array<bool,4> levels{};
+            if(axon)for(int path=0;path<4;path++)
+                levels[path]=Scalar(paths.at(path).delay2->Output.GetData())>0;
+            observation.sample(Scalar(source->Output.GetData())>0,Scalar(neuron->Output.GetData())>0,
+                               levels,zone->Potential.GetData());
+            environment->IncreaseModelTimeByStep();
+        }
+        return observation;
+    }
+
+    // Query-only project. It receives neither calibration rows nor candidate
+    // labels. A separate teacher opens only the requested labels afterwards.
+    QJsonObject askTeacher(UNet& owner,bool axon) const {
+        const auto passes=Array(fitted["passes"]);
+        const int chosen=int(Count(fitted["selected"],0,passes.size()-1));
+        int other=-1;
+        for(int k=0;k<passes.size();++k) {
+            const auto p=Object(passes[k]);
+            if(p["request"]==fitted["request"])continue;
+            if(other<0 || Number(p["score"])>Number(Object(passes[other])["score"]))other=k;
+        }
+        QJsonArray trials;
+        std::vector<L::QueryVote> votes(queryPool.size());
+        for(int at:{chosen,other}) {
+            if(at<0)continue;
+            const auto epoch=Object(passes[at]),q=Object(epoch["request"]);
+            L::Calibration limits;
+            int row=0;
+            for(const auto item:Array(epoch["observations"])) {
+                const auto o=Object(item);
+                const auto c=labels.at(row);
+                const double late=Number(o["late"]);
+                limits.observe(row,c,Number(o["early"]),c==L::Label::Positive ?
+                               late:std::max(late,Number(o["tail"])));
+                ++row;
+            }
+            const double mid=.5*(limits.low+limits.high);
+            Require(row==trainingCount && mid>0. && mid<1.,"packet_query_scale");
+            Session probe;
+            probe.prepare(owner);
+            probe.baseline=baseline;probe.shapeLevel=shapeLevel;
+            probe.options.customStem=pathSearch=="stem";
+            if(axon)probe.stemGraph(q);else probe.branchGraph(q);
+            QJsonArray measurements;
+            for(size_t i=0;i<queryPool.size();++i) {
+                const auto o=probe.present(queryPool[i],axon);
+                o.validate(axon);
+                Require(std::equal(o.input.begin(),o.input.end(),queryPool[i].begin()),"packet_query_input");
+                votes[i].observe(o.early,o.late,o.tail,mid);
+                measurements.append(QJsonArray{o.early,o.late,o.tail});
+            }
+            trials.append(QJsonObject{{"pass",at},{"theta",mid},{"peaks",measurements}});
+        }
+        QJsonArray requests;
+        for(int i:L::selectQueries(votes,queryLimit))requests.append(i);
+        return {{"trials",trials},{"requests",requests},{"presentations",int(queryPool.size())*trials.size()}};
     }
 
     QJsonObject fitPresentations(UNet& owner,bool axon,const Ticks& anchor) {
@@ -806,19 +891,8 @@ struct PacketController::Session {
             P::Epoch epoch;
             QJsonArray traces;
             for(int j=0;j<trainingCount;j++) {
-                probe.begin(panel.at(j),.99);
-                P::Observation observation;
-                for(int k=0;k<ShortPacket::DevelopmentSamples;k++) {
-                    if(axon)probe.model->Calculate();
-                    else {probe.dataset->Calculate();probe.neuron->Calculate();}
-                    NmsdkTools::RequireNativeOperationsUnchanged(*probe.model,mark);
-                    std::array<bool,4> levels{};
-                    if(axon)for(int path=0;path<4;path++)
-                        levels[path]=Scalar(probe.paths.at(path).delay2->Output.GetData())>0;
-                    observation.sample(Scalar(probe.source->Output.GetData())>0,
-                        Scalar(probe.neuron->Output.GetData())>0,levels,probe.zone->Potential.GetData());
-                    probe.environment->IncreaseModelTimeByStep();
-                }
+                const auto observation=probe.present(panel.at(j),axon);
+                NmsdkTools::RequireNativeOperationsUnchanged(*probe.model,mark);
                 epoch.add(observation,labels.at(j),axon);
                 auto list=[](const auto& items) {
                     QJsonArray a;for(auto item:items)a.append(item);return a;
@@ -1540,6 +1614,8 @@ struct PacketController::Session {
                     proposal["middle_contacts"]==QJsonValue(1) && Number(proposal["resistance"])==86e6,
                     "packet_extra_site");
             AddNativeBranchContact(*neuron,*dataset,extra,int(extra==site),86e6);
+            const auto integration=AssessNativeIntegration(neuron,source->Amplitude.GetData());
+            Require(integration.valid,integration.reason.c_str());
             const auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
             Require(id["valid"].toBool() && id["sha256"].toString().size()==64,"packet_extra_identity");
             branch->modelRevision=id["sha256"].toString().toStdString();
@@ -1862,6 +1938,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 panel.remove("continuation");
                 if(presented)s.presentations(panel,axon);
                 else s.readCalibration(ticks,panel,axon);
+                Require(!s.queryLimit || (start && model.empty() && exportDirectory.empty()),"packet_query_only");
                 binding["version"]=presented?3:2;
                 binding["stability_version"]=presented?3:2;
                 if(s.continuing)s.importParent(spec.object(),binding,ticks,axon);
@@ -1874,6 +1951,13 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 s.fitted=(presented || s.continuing) ? s.fitPresentations(owner,axon,ticks) :
                     PacketFit::trainLabelled(axon,ticks,baseline,s.rule,s.options);
                 s.fitted["binding"]=key;
+                if(s.queryLimit) {
+                    s.fitted["query"]=s.askTeacher(owner,axon);
+                    r.evidence=QJsonDocument(Signed(s.fitted)).toJson(QJsonDocument::Compact).toStdString();
+                    r.phase="AwaitTeacher";
+                    session.reset();
+                    return;
+                }
                 r.phase="Measure";
             }else if(start){
                 s.panel={ticks};
