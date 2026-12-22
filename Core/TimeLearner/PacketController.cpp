@@ -483,6 +483,10 @@ struct PacketController::Session {
     bool labelled=false;
     L::Options options;
     L::Rule rule=L::Rule::Exact;
+    bool groupedThreshold=false;
+    L::Priority priority=L::Priority::None;
+    QJsonArray measuredPeaks;
+    bool approximate() const { return priority!=L::Priority::None; }
     int trainingCount=0;
     std::vector<L::Label> labels;
     L::Calibration bounds;
@@ -523,7 +527,51 @@ struct PacketController::Session {
         }
         Require(flags==15,"packet_history_labels");
     }
+    L::BoundShift groupCorrection(const QJsonObject& fit) const {
+        const auto epochs=Array(fit["passes"]);
+        const int chosen=int(Count(fit["selected"],0,7));
+        Require(chosen<epochs.size(),"packet_shift_selection");
+        const auto epoch=Object(epochs[chosen]);
+        const auto rows=Array(epoch["observations"]);
+        Require(rows.size()==trainingCount && epoch["request"]==fit["request"],
+                "packet_shift_training");
+        std::vector<L::TrainingPeak> peaks;
+        for(int j=0;j<trainingCount;++j) {
+            const auto row=Object(rows[j]);
+            Require(ReadTicks(Array(row["source"]))==panel.at(j) &&
+                    row["label"]==ClassName(labels.at(j)),"packet_shift_input");
+            double after=Number(row["late"]);
+            if(labels.at(j)==L::Label::Negative)after=std::max(after,Number(row["tail"]));
+            peaks.push_back({panel.at(j),labels.at(j),Number(row["early"]),after});
+        }
+        return L::estimateShift(peaks);
+    }
+
+    L::OperatingPoint approximation(const QJsonArray& peaks) const {
+        Require(peaks.size()==int(labels.size()),"packet_approximate_panel");
+        std::vector<L::TrainingPeak> rows;
+        L::Calibration measured;
+        for(int i=0;i<peaks.size();++i) {
+            const auto peak=Array(peaks.at(i));
+            Require(peak.size()==2,"packet_approximate_peaks");
+            const double early=Number(peak[0]),late=Number(peak[1]);
+            measured.observe(i,labels.at(i),early,late);
+            rows.push_back({panel.at(i),labels.at(i),early,late});
+        }
+        const auto limits=Object(fitted["bounds"]);
+        Require(measured.low==Number(limits["low"]) && measured.high==Number(limits["high"]),
+                "packet_approximate_limits");
+        return L::operatingPoint(rows,priority);
+    }
+
     double thresholdFor(double lo,double hi) const {
+        if(approximate()) {
+            const auto point=approximation(Array(fitted["approximate_peaks"]));
+            Require(fitted["positive_errors"]==QJsonValue(point.positives) &&
+                    fitted["negative_errors"]==QJsonValue(point.negatives),"packet_approximate_errors");
+            return point.theta;
+        }
+        if(groupedThreshold)return groupCorrection(fitted).choose(lo,hi);
         if(fragments.empty())return (lo+hi)*.5;
         const auto epochs=Array(fitted["passes"]);
         const int chosen=int(Count(fitted["selected"],0,5));
@@ -569,7 +617,8 @@ struct PacketController::Session {
                 Signed(parent)==parent && parent["binding"]==NmsdkTools::CanonicalModelDataSha256(previous) &&
                 parent["baseline"]==QJsonValue(1) && parent["label_version"]==spec["version"] &&
                 parent["separated"]==QJsonValue(true) && lo<hi && lo>0 && hi<1 &&
-                Number(parent["threshold"])==(lo+hi)*.5 &&
+                Number(parent["threshold"])==(groupedThreshold ?
+                    groupCorrection(parent).choose(lo,hi) : (lo+hi)*.5) &&
                 Array(parent["confirmed_events"]).size()==int(labels.size()),"packet_parent_binding");
         const auto stats=Object(parent["stability"]);
         Require(stats["first_contact"].toBool()==options.firstContact &&
@@ -681,9 +730,21 @@ struct PacketController::Session {
             Require(!axon && (baseline==1 || continuing) && (topology=="soma" || topology=="fork"),
                     "presentation_topology");
         }
-        Require(spec.size()==4+int(spec.contains("topology")) &&
+        groupedThreshold=spec.contains("threshold_rule");
+        Require(!groupedThreshold || (spec["threshold_rule"]=="groups" && spec["rule"]=="tolerant"),
+                "presentation_threshold_rule");
+        if(spec.contains("approximation")) {
+            const auto p=spec["approximation"].toString();
+            if(p=="few_false")priority=L::Priority::FewFalse;
+            if(p=="few_missed")priority=L::Priority::FewMissed;
+            if(p=="balanced")priority=L::Priority::Balanced;
+            Require(approximate() && !continuing && !groupedThreshold && baseline==1,
+                    "presentation_approximation");
+        }
+        Require(spec.size()==4+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate()) &&
                 spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
+        rule=spec["rule"]=="exact" ? L::Rule::Exact : L::Rule::Tolerant;
         fromExamples=labelled=true;
         plastic=spec["plastic"].toBool();
         options.firstContact=!axon;
@@ -1567,6 +1628,7 @@ struct PacketController::Session {
         if(!pass) {
             Require(events.isEmpty(),"packet_measurement_reset");
             bounds.observe(index,label,before,after);
+            if(approximate())measuredPeaks.append(QJsonArray{before,after});
             if(index+1==trainingCount) {
                 const auto predicted=Object(fitted["stability"]);
                 Require(std::abs(bounds.low-Number(predicted["low"]))<1.e-10 &&
@@ -1575,9 +1637,11 @@ struct PacketController::Session {
             }
         }else{
             const bool positive=label==L::Label::Positive;
-            Require(positive ? events.size()==1 && events[0].toInt()>=520 &&
-                    events[0].toInt()<=520+L::ResponseWindow : events.isEmpty(),
-                    "packet_labelled_response");
+            if(!approximate()) {
+                Require(positive ? events.size()==1 && events[0].toInt()>=520 &&
+                        events[0].toInt()<=520+L::ResponseWindow : events.isEmpty(),
+                        "packet_labelled_response");
+            }
             if(pass==1)confirmedEvents.append(events);
             else Require(confirmedEvents.at(index)==events,"packet_unstable_response");
         }
@@ -1588,9 +1652,22 @@ struct PacketController::Session {
                 {"lower_row",bounds.lowerRow},{"upper_row",bounds.upperRow},
                 {"positive",bounds.positives},{"negative",bounds.negatives}};
             fitted["separated"]=bounds.low<bounds.high;
+            if(approximate()) {
+                const auto point=approximation(measuredPeaks);
+                fitted["approximate_peaks"]=measuredPeaks;
+                fitted["positive_errors"]=point.positives;
+                fitted["negative_errors"]=point.negatives;
+                r.threshold=point.theta;
+                r.evidence=QJsonDocument(fitted).toJson(QJsonDocument::Compact).toStdString();
+                r.phase="Confirm";
+                return;
+            }
             r.evidence=QJsonDocument(fitted).toJson(QJsonDocument::Compact).toStdString();
             Require(bounds.low<bounds.high,"packet_training_gap");
-            r.threshold=fragments.empty()?bounds.threshold():thresholdFor(bounds.low,bounds.high);
+            r.threshold=fragments.empty() && !groupedThreshold ? bounds.threshold() :
+                thresholdFor(bounds.low,bounds.high);
+            if(groupedThreshold)Require(bounds.low<r.threshold && r.threshold<bounds.high &&
+                                         r.threshold>0 && r.threshold<1,"packet_shift_range");
             r.phase="Confirm";
         }else if(pass==2)r.phase="Repeat";
         else{
@@ -1674,6 +1751,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 binding["version"]=presented?3:2;
                 binding["stability_version"]=presented?3:2;
                 if(s.continuing)s.importParent(spec.object(),binding,ticks,axon);
+                Require(!s.groupedThreshold || s.fragments.empty(),"packet_shift_history");
             }
             auto key=NmsdkTools::CanonicalModelDataSha256(binding);
             if(start && s.labelled) {
@@ -1710,12 +1788,14 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 if(s.labelled) {
                     const auto b=Object(s.fitted["bounds"]);
                     const auto lo=Number(b["low"]),hi=Number(b["high"]);
-                    Require(lo<hi && Number(s.fitted["threshold"])==s.thresholdFor(lo,hi) &&
+                    Require(s.approximate()==s.fitted.contains("approximate_peaks") &&
+                            s.fitted["separated"]==QJsonValue(lo<hi) && (lo<hi || s.approximate()) &&
+                            Number(s.fitted["threshold"])==s.thresholdFor(lo,hi) &&
                             Array(s.fitted["confirmed_events"]).size()==int(s.labels.size()),
                             "packet_labelled_binding");
                 }
                 Require(s.fitted["baseline"].toInt()==baseline &&
-                        (!baseline || s.fitted["separated"].toBool()),"packet_family_mismatch");
+                        (!baseline || s.approximate() || s.fitted["separated"].toBool()),"packet_family_mismatch");
                 r.threshold=Number(s.fitted["threshold"]);
                 Require(r.threshold>0 && r.threshold<1,"packet_threshold");
                 r.calibrated=true;
