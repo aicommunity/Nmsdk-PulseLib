@@ -75,7 +75,8 @@ template<class Owner> struct PacketProperties {
         if(r.calibrated && model.GetData()!=r.model)model.SetDataDirect(r.model);
         if(exportError.GetData()!=r.exportError)exportError=r.exportError;
         if(r.exportAttempted && !exportDirectory.GetData().empty())exportDirectory.SetDataDirect("");
-        if(autoClear && flag.GetData() && !flag.IsConnected() && (r.calibrated || !r.error.empty()))
+        if(autoClear && flag.GetData() && !flag.IsConnected() &&
+           (r.calibrated || r.phase=="AwaitTeacher" || !r.error.empty()))
             flag.SetDataDirect(false);
         completed=r.completed;spikes=r.spikes;threshold=r.threshold;calibrated=r.calibrated;
         potential=r.potential;stimulus=r.stimulus;
