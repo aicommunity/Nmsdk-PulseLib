@@ -491,6 +491,8 @@ struct PacketController::Session {
     bool fromExamples=false;
     bool plastic=false;
     bool continuing=false;
+    bool study=false;
+    int scope=4,rank=0;
     QJsonObject parentModel;
     QString adjust;
     // Parent calibration is bound byte for byte. Its parsed content must
@@ -508,8 +510,17 @@ struct PacketController::Session {
         const auto bounds=Object(parent["bounds"]);
         const double lo=Number(bounds["low"]),hi=Number(bounds["high"]);
         adjust=extra["mode"].toString();
-        Require(baseline==2 && extra.size()==4 && extra["version"]==QJsonValue(1) &&
-                (adjust=="zero" || adjust=="R" || adjust=="C" || adjust=="RC") &&
+        study=extra["version"]==QJsonValue(2);
+        if(study) {
+            scope=int(Count(extra["scope"],1,4));
+            rank=int(Count(extra["rank"],0,3));
+            Require((scope==1 || scope==2 || scope==4) && rank%scope==0 && rank+scope<=4 &&
+                    (adjust=="fixed" || adjust=="joint" || (adjust=="structure" && scope==4)) &&
+                    !options.fixedGeometry,"packet_experiment_mode");
+        }
+        Require(baseline==2 && extra.size()==(study?6:4) && (study ||
+                (extra["version"]==QJsonValue(1) &&
+                (adjust=="zero" || adjust=="R" || adjust=="C" || adjust=="RC"))) &&
                 !options.customStem && QJsonDocument::fromJson(calibration.toUtf8())==QJsonDocument(spec) &&
                 Signed(parent)==parent && parent["binding"]==NmsdkTools::CanonicalModelDataSha256(previous) &&
                 parent["baseline"]==QJsonValue(1) && parent["label_version"]==spec["version"] &&
@@ -521,6 +532,8 @@ struct PacketController::Session {
                 stats["fixed_geometry"].toBool()==options.fixedGeometry,"packet_origin_options");
         parentModel=parent;
         PacketElectrical::checkParent(Object(parent["request"]),axon,anchor,topology);
+        if(study && !axon)Require(Object(parent["request"]).contains("tip") &&
+            Object(parent["request"])["middle_contacts"]==QJsonValue(1),"packet_scope_requires_four");
     }
     void verifyContinuation(const QJsonObject& proposal,bool axon) const {
         if(parentModel.isEmpty()) {
@@ -531,6 +544,17 @@ struct PacketController::Session {
         Require(fitted["origin"]==parentModel["sha256"] && fitted["adjust"]==adjust &&
                 fitted["baseline"]==QJsonValue(2),"packet_continuation_binding");
         const auto start=Object(parentModel["request"]);
+        if(study) {
+            const auto passes=Array(fitted["passes"]);
+            const int chosen=int(Count(fitted["selected"],0,4));
+            Require(passes.size()>=1 && passes.size()<=5 && chosen<passes.size() &&
+                    Object(passes[chosen].toObject()["request"])==proposal &&
+                    Object(passes[0].toObject()["request"])==start &&
+                    PacketElectrical::validStep(start,proposal,axon,adjust,scope,rank),
+                    "packet_experiment_shape");
+            PacketElectrical::validate(proposal,axon);
+            return;
+        }
         const int dr=adjust.contains('R')?-1:0;
         const int dc=adjust.contains('C')?1:0;
         Require(proposal==start || proposal==PacketElectrical::change(start,axon,dr,-dc) ||
@@ -680,19 +704,56 @@ struct PacketController::Session {
                     std::abs(best.bounds.high-Number(initial["high"]))<1.e-10,
                     "packet_origin_response");
             int choice=0;
-            auto probe=[&](int dr,int dc,const char* purpose) {
-                const auto trial=PacketElectrical::change(start,axon,dr,dc);
+            auto compare=[&](const QJsonObject& trial,const char* purpose) {
+                if(trial.isEmpty())return;
                 const auto epoch=measureRequest(trial,purpose);
                 if(epoch.margin()>best.margin()) {
                     selected=trial;best=epoch;choice=history.size()-1;
                 }
             };
-            // 86 MOhm is already the upper bound. Never attempt +1% there.
-            const int dr=adjust.contains('R')?-1:0;
-            if(adjust=="R")probe(dr,0,"resistance");
-            if(adjust.contains('C')) {
-                probe(dr,-1,"capacity-minus");
-                probe(dr,1,"capacity-plus");
+            if(study) {
+                // Pick the interior path with the largest lag contrast
+                // between the measured limiting inputs. No evaluation panel.
+                auto direction=[&]() {
+                    const auto observations=Array(history[choice].toObject()["observations"]);
+                    const auto a=Array(observations[best.bounds.upperRow].toObject()["source"]);
+                    const auto b=Array(observations[best.bounds.lowerRow].toObject()["source"]);
+                    const int one=b[1].toInt()-a[1].toInt(),two=b[2].toInt()-a[2].toInt();
+                    const int path=std::abs(one)>std::abs(two)?1:2;
+                    return std::make_pair(path,(path==1?one:two)>0?1:-1);
+                };
+                if(adjust=="structure") {
+                    const int priority=direction().first;
+                    for(int i:{priority,3-priority}) {
+                        const auto base=selected;
+                        compare(PacketElectrical::move(base,axon,i,-1),"shorter");
+                        compare(PacketElectrical::move(base,axon,i,1),"longer");
+                    }
+                } else {
+                    auto trial=[&](int dr,int dc) {
+                        return PacketElectrical::scoped(start,axon,dr,dc,scope,rank);
+                    };
+                    compare(trial(0,-1),"capacity-minus");
+                    compare(trial(0,1),"capacity-plus");
+                    const int sign=history[1].toObject()["score"].toDouble()>=
+                                   history[2].toObject()["score"].toDouble()?-1:1;
+                    compare(trial(-1,sign),"coupled");
+                    if(adjust=="joint") {
+                        const auto dir=direction();
+                        const auto base=selected;
+                        auto q=PacketElectrical::move(base,axon,dir.first,dir.second);
+                        if(q.isEmpty())q=PacketElectrical::move(base,axon,dir.first,-dir.second);
+                        compare(q,"relocate");
+                    } else compare(trial(-1,0),"resistance");
+                }
+            } else {
+                // 86 MOhm is already the upper bound.
+                const int dr=adjust.contains('R')?-1:0;
+                if(adjust=="R")compare(PacketElectrical::change(start,axon,dr,0),"resistance");
+                if(adjust.contains('C')) {
+                    compare(PacketElectrical::change(start,axon,dr,-1),"capacity-minus");
+                    compare(PacketElectrical::change(start,axon,dr,1),"capacity-plus");
+                }
             }
             QJsonObject score=initial;
             score["initial_low"]=initial["low"];score["initial_high"]=initial["high"];
