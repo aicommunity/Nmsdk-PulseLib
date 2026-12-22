@@ -112,6 +112,11 @@ inline QJsonObject move(const QJsonObject& source,bool axon,int path,int step) {
 inline bool validStep(const QJsonObject& start,const QJsonObject& q,bool axon,const QString& rule,
                       int width,int first) {
     if(q==start)return true;
+    if(rule=="single") {
+        for(int i:{1,2})for(int step:{-1,1})
+            if(move(start,axon,i,step)==q)return true;
+        return false;
+    }
     if(rule=="structure") {
         // At most one neighbouring move on either interior address.
         for(int a=-1;a<=1;++a)for(int b=-1;b<=1;++b) {
