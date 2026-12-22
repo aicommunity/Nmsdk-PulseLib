@@ -14,6 +14,7 @@ See file license.txt for more information
 #define NPULSE_LIBRARY_CPP
 
 #include "NPulseLibrary.h"
+#include "NAxoneRelayChain.h"
 #include "NArticleNeuron.h"
 #include "NPulseSchedule.h"
 #include "NPulseProfile.h"
@@ -1915,6 +1916,12 @@ UploadClass("NOdeSolver",cont);
  };
  registerDendrites("NPNeuron1x4Dendrites",1);
  registerDendrites("NPNeuron4x4Dendrites",4);
+
+ // Preserve the registration order of the existing class images.
+ cont=new NAxoneRelayChain;
+ cont->SetName("AxoneRelayChain");
+ cont->Default();
+ UploadClass("NAxoneRelayChain",cont);
 
  return;
 
