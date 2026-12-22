@@ -1,4 +1,5 @@
 #include "NativeModelBuilder.h"
+#include "NPulseChannel.h"
 #include "ModelIdentity.h"
 #include "ModelArchive.h"
 #include "NativeThresholdSupport.h"
@@ -640,6 +641,35 @@ NativeEditSpec NativeModelEditPolicy(const NativeModelSpec& declaration,const st
     }
     return policy;
 }
+void AddNativeBranchContact(NPulseNeuron& neuron,NDatasetMatrix& dataset,
+                            int address,int previousCount,double resistance) {
+    Require(address>0 && (previousCount==0 || previousCount==1) && Positive(resistance),
+            "native_add_contact_request");
+    auto source=dataset.GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+    auto section=neuron.GetComponentL<NPulseMembrane>(Path(true,0,address),true);
+    Require(source && section && section->NumExcitatorySynapses.GetData()==1,
+            "native_add_contact_site");
+    // The branch profile allocates one unused bank even on passive
+    // sections. Count actual driven contacts before changing this graph.
+    auto first=section->GetComponentL<NPulseSynapseCommon>("ExcSynapse1",true);
+    Require(first && int(first->Input.GetDataSources().size())==previousCount,
+            "native_add_contact_source");
+    if(previousCount) {
+        section->NumExcitatorySynapses=previousCount+1;
+        Require(section->Build(),"native_add_contact_build");
+    }
+    for(int i=1;i<=previousCount+1;i++) {
+        auto syn=section->GetComponentL<NPulseSynapseCommon>("ExcSynapse"+std::to_string(i),true);
+        Require(bool(syn),"native_add_contact_member");
+        if(i>previousCount)syn->Resistance=resistance;
+        Connect(*syn,*source);
+        Require(syn->Resistance.GetData()==resistance,"native_add_contact_ohms");
+    }
+    auto channel=section->GetComponentL<NPulseChannel>("ExcChannel",true);
+    Require(channel && int(channel->SynapticInputs.GetDataSources().size())==previousCount+1,
+            "native_add_contact_channel");
+}
+
 const char* NativeModelBuildStatusName(NativeModelBuildStatus s)
 {switch(s){case NativeModelBuildStatus::Constructed:return "constructed";case NativeModelBuildStatus::Adopted:return "adopted";
  case NativeModelBuildStatus::Rejected:return "rejected";case NativeModelBuildStatus::Failed:return "failed";}return "unknown";}

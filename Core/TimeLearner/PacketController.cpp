@@ -15,6 +15,7 @@
 #include "TimeLearner/AxoneArborArchive.h"
 #include "TimeLearner/AxoneNodeStorageProfile.h"
 #include "TimeLearner/NativeOperationChecks.h"
+#include "TimeLearner/NativeModelBuilder.h"
 #include "TimeLearner/StorageProfiles.h"
 #include "TimeLearner/StrictNativeJson.h"
 #include "TimeLearner/ModelIdentity.h"
@@ -486,6 +487,7 @@ struct PacketController::Session {
     bool groupedThreshold=false;
     bool contactSearch=false;
     QString pathSearch;
+    int shapeLevel=0;
     L::Priority priority=L::Priority::None;
     QJsonArray measuredPeaks;
     bool approximate() const { return priority!=L::Priority::None; }
@@ -531,7 +533,7 @@ struct PacketController::Session {
     }
     L::BoundShift groupCorrection(const QJsonObject& fit) const {
         const auto epochs=Array(fit["passes"]);
-        const int chosen=int(Count(fit["selected"],0,contactSearch?8:7));
+        const int chosen=int(Count(fit["selected"],0,shapeLevel?14:(contactSearch?8:7)));
         Require(chosen<epochs.size(),"packet_shift_selection");
         const auto epoch=Object(epochs[chosen]);
         const auto rows=Array(epoch["observations"]);
@@ -751,7 +753,12 @@ struct PacketController::Session {
             Require(axon && baseline==1 && !continuing && spec["plastic"]==QJsonValue(true) &&
                     (pathSearch=="lengths" || pathSearch=="stem"),"presentation_path_search");
         }
-        Require(spec.size()==4+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate())+
+        if(spec.contains("shape_level")) {
+            shapeLevel=int(Count(spec["shape_level"],2,5));
+            Require(!axon && baseline==1 && !continuing && topology.isEmpty() &&
+                    spec["plastic"]==QJsonValue(true),"presentation_shape_level");
+        }
+        Require(spec.size()==4+int(shapeLevel>0)+int(spec.contains("topology"))+int(groupedThreshold)+int(approximate())+
                 int(contactSearch)+int(!pathSearch.isEmpty()) &&
                 spec["version"]==QJsonValue(3) && spec["plastic"].isBool() &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"presentation_schema");
@@ -792,6 +799,7 @@ struct PacketController::Session {
             Session probe;
             probe.prepare(owner);
             probe.baseline=baseline;
+            probe.shapeLevel=shapeLevel;
             probe.options.customStem=pathSearch=="stem";
             if(axon)probe.stemGraph(request);else probe.branchGraph(request);
             const auto mark=probe.model->OperationFailureSequence();
@@ -1039,6 +1047,46 @@ struct PacketController::Session {
             {"weakest",best.bounds.upperRow},{"proposals",history.size()-1},
             {"first_contact",!axon},{"fixed_geometry",!plastic}};
         if(!pathSearch.isEmpty())score["path_search"]=pathSearch;
+        if(shapeLevel) {
+            // Separate the contribution of every change relative to the same
+            // parent, including both ways of adding one physical contact.
+            const auto base=presentationRequest(state,anchor,false);
+            auto chosen=base;
+            auto retained=best;
+            int index=search.selectedPass();
+            auto compare=[&](QJsonObject proposal,const char* purpose) {
+                const auto trial=measureRequest(proposal,purpose);
+                if(trial.margin()>retained.margin()) {
+                    retained=trial;chosen=proposal;index=history.size()-1;
+                }
+            };
+            const int tip=base["tip"].toInt(),site=base["site"].toInt(),length=base["length"].toInt();
+            for(int step:{-1,1}) {
+                if(tip+step<=length || tip+step>512)continue;
+                auto q=base;q["tip"]=tip+step;
+                compare(q,step<0?"shape-shorten":"shape-extend");
+            }
+            if(shapeLevel>=3) {
+                auto q=base;q["topology"]="fork";compare(q,"shape-fork");
+            }
+            if(shapeLevel>=4) {
+                auto q=base;q["topology"]="soma";compare(q,"shape-soma");
+            }
+            if(shapeLevel>=5) {
+                auto q=base;q["extra_contact"]=site;compare(q,"shape-same");
+                const int next=site+1<length ? site+1 : site-1;
+                if(next>1 && next<length) {
+                    q["extra_contact"]=next;compare(q,"shape-apart");
+                }
+            }
+            score["shape_level"]=shapeLevel;score["parent"]=search.selectedPass();
+            score["low"]=retained.bounds.low;score["high"]=retained.bounds.high;
+            score["limiter"]=retained.bounds.lowerRow;score["weakest"]=retained.bounds.upperRow;
+            score["proposals"]=history.size()-1;
+            return {{"baseline",baseline},{"label_version",3},{"stability",score},
+                {"edits",search.edits()+int(chosen!=base)},{"request",chosen},
+                {"passes",history},{"selected",index},{"presentations",history.size()*trainingCount}};
+        }
         return {{"baseline",baseline},{"label_version",3},{"stability",score},{"edits",search.edits()},
                 {"request",presentationRequest(state,anchor,axon)},
                 {"passes",history},{"selected",search.selectedPass()},{"presentations",history.size()*trainingCount}};
@@ -1485,6 +1533,17 @@ struct PacketController::Session {
         zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
         source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
         Require(zone && source,"packet_branch_graph");
+        if(proposal.contains("extra_contact")) {
+            const int site=proposal["site"].toInt(),length=proposal["length"].toInt();
+            const int extra=int(Count(proposal["extra_contact"],2,length-1));
+            Require(shapeLevel==5 && std::abs(site-extra)<=1 && !proposal.contains("topology") &&
+                    proposal["middle_contacts"]==QJsonValue(1) && Number(proposal["resistance"])==86e6,
+                    "packet_extra_site");
+            AddNativeBranchContact(*neuron,*dataset,extra,int(extra==site),86e6);
+            const auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
+            Require(id["valid"].toBool() && id["sha256"].toString().size()==64,"packet_extra_identity");
+            branch->modelRevision=id["sha256"].toString().toStdString();
+        }
         if(proposal.contains("topology"))separatePaths(proposal);
         applyReceiver(proposal,false);
     }
@@ -1859,7 +1918,17 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
             s.verifyContinuation(proposal,axon);
-            Require(proposal.contains("topology")==!s.topology.isEmpty() &&
+            if(s.shapeLevel) {
+                const auto passes=Array(s.fitted["passes"]);
+                const int index=int(Count(s.fitted["selected"],0,14));
+                const auto geometry=proposal.value("topology").toString();
+                Require(Object(s.fitted["stability"])["shape_level"]==QJsonValue(s.shapeLevel),
+                        "packet_shape_level");
+                Require(index<passes.size() && Object(passes[index].toObject()["request"])==proposal,
+                        "packet_shape_selection");
+                Require(!proposal.contains("topology") || (geometry=="fork" && s.shapeLevel>=3) ||
+                        (geometry=="soma" && s.shapeLevel>=4),"packet_shape_topology");
+            } else Require(proposal.contains("topology")==!s.topology.isEmpty() &&
                     proposal.value("topology").toString()==s.topology,"packet_topology_binding");
             if(s.labelled)Require(Object(s.fitted["stability"])["fixed_geometry"].toBool()==s.options.fixedGeometry,
                                   "packet_geometry_binding");
