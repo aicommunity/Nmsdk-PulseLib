@@ -486,7 +486,7 @@ struct PacketController::Session {
 
     void readCalibration(const Ticks& goal,const QJsonObject& spec,bool axon) {
         Require(spec.size()==3+int(spec.contains("training"))+int(spec.contains("stem"))+
-                             int(spec.contains("first_contact")) &&
+                             int(spec.contains("first_contact"))+int(spec.contains("fixed_geometry")) &&
                 spec["version"]==QJsonValue(2) &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"packet_calibration_schema");
         labelled=true;
@@ -508,6 +508,11 @@ struct PacketController::Session {
             options.firstContact=true;
         }
         const auto generated=L::trainingPanel(goal,rule,options);
+        if(spec.contains("fixed_geometry")) {
+            Require(spec["fixed_geometry"]==QJsonValue(true) && !options.customStem && !options.firstContact,
+                    "packet_fixed_control");
+            options.fixedGeometry=true;
+        }
         auto add=[&](Ticks row,L::Label expected,const char* role) {
             Require(std::find(panel.begin(),panel.end(),row)==panel.end(),"packet_duplicate");
             panel.push_back(row);
@@ -1147,6 +1152,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
+            if(s.labelled)Require(Object(s.fitted["stability"])["fixed_geometry"].toBool()==s.options.fixedGeometry,
+                                  "packet_geometry_binding");
             if(s.labelled && !axon) {
                 Require(Object(s.fitted["stability"])["first_contact"].toBool()==s.options.firstContact &&
                         (!s.options.firstContact || proposal.contains("tip")),"packet_first_contact_binding");
