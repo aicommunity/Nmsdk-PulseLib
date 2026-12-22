@@ -136,6 +136,7 @@ inline QJsonObject trainLabelled(bool axon, Packet t, int family, Limits::Rule r
                       {"weakest",b.upperRow},{"proposals",fit.proposals},
                       {"opposing_fronts",QJsonArray{fit.coincident.first,fit.coincident.second}}};
     if(options.customStem)score["custom_stem"]=true;
+    if(options.firstContact)score["first_contact"]=true;
     if(!options.additional.empty())score["additional_training"]=int(options.additional.size());
     // The estimated separating interval never sets the working threshold.
     return {{"baseline",family},{"label_version",2},{"stability",score},

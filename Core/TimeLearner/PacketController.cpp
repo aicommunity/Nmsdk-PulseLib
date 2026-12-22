@@ -485,7 +485,8 @@ struct PacketController::Session {
     double before=0,after=0;
 
     void readCalibration(const Ticks& goal,const QJsonObject& spec,bool axon) {
-        Require(spec.size()==3+int(spec.contains("training"))+int(spec.contains("stem")) &&
+        Require(spec.size()==3+int(spec.contains("training"))+int(spec.contains("stem"))+
+                             int(spec.contains("first_contact")) &&
                 spec["version"]==QJsonValue(2) &&
                 (spec["rule"]=="exact" || spec["rule"]=="tolerant"),"packet_calibration_schema");
         labelled=true;
@@ -501,6 +502,10 @@ struct PacketController::Session {
             options.customStem=true;
             options.stemSettings.gain=Number(common["gain"]);
             options.stemSettings.turnOn=Number(common["turn_on"]);
+        }
+        if(spec.contains("first_contact")) {
+            Require(!axon && spec["first_contact"]==QJsonValue(true),"packet_first_contact");
+            options.firstContact=true;
         }
         const auto generated=L::trainingPanel(goal,rule,options);
         auto add=[&](Ticks row,L::Label expected,const char* role) {
@@ -1142,6 +1147,10 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             }
             s.prepare(owner);
             auto proposal=Object(s.fitted["request"]);
+            if(s.labelled && !axon) {
+                Require(Object(s.fitted["stability"])["first_contact"].toBool()==s.options.firstContact &&
+                        (!s.options.firstContact || proposal.contains("tip")),"packet_first_contact_binding");
+            }
             if(s.labelled && axon) {
                 const auto& settings=s.options.stemSettings;
                 Require(Number(proposal["gain"])==settings.gain && Number(proposal["turn_on"])==settings.turnOn &&
