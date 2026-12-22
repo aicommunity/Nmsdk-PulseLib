@@ -9,6 +9,7 @@ struct Fit {
     Calibration initial,final;
     std::pair<int,int> coincident{-1,-1};
     int proposals=0;
+    int inheritedTip=0;
 };
 inline Calibration measure(const Baseline::Model& m,const Panel& p) {
     Calibration bounds;
@@ -62,11 +63,11 @@ inline Fit fit(Packet target,Rule rule,bool axon,int family,const Options& optio
         result.coincident=Restricted::opposingFronts(p,m.a);
     } else m=Baseline::structuralDSeed(geometry);
     if(options.firstContact) {
-        // Nominal cable propagation is about four ticks per section.
-        // Keep the existing distal group and attach one more physical
-        // synapse for the first input. No knowledge of the test stimulus.
-        check(!axon && !m.b.extension,"packet_first_contact_unavailable");
-        m.b.extension=1+(target[3]-target[0]+2)/4;
+        // structuralDSeed may already have split the distal group. In that
+        // case keep its contact and its actual site as the search origin.
+        check(!axon,"packet_first_contact_unavailable");
+        result.inheritedTip=m.b.extension;
+        if(!m.b.extension)m.b.extension=1+(target[3]-target[0]+2)/4;
         check(m.b.extension>m.b.length && m.b.extension<=512,"packet_first_contact_geometry");
     }
     result.initial=result.final=measure(m,p);
