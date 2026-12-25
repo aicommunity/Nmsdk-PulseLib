@@ -183,27 +183,49 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
     QVector<int> lanes{primary};
     int input=t.col(w.cmp.input->currentText()),capacity=laneCapacity();
     auto add=[&](int c){if(c>=2&&!lanes.contains(c)&&lanes.size()<capacity)lanes.append(c);};
-    if(w.cmp.group->currentIndex()==0){
-        if(t.names[primary].endsWith("Output[0]")){
-            for(int i=2;i<t.names.size();++i)if(t.names[i].endsWith("Output[0]")){add(i);if(lanes.size()>1)break;}
-        }else if(t.spikes(primary)){
-            for(int i=2;i<t.names.size();++i)if(t.spikes(i)&&t.names[i].section('.',0,0)!=t.names[primary].section('.',0,0)){add(i);break;}
+    if(!pinnedLanes.isEmpty()){
+        lanes.clear();
+        for(const auto& key:pinnedLanes){
+            const int c=t.col(key);
+            if(c>=2 && !lanes.contains(c) && lanes.size()<6)lanes.append(c);
         }
-        add(input);add(t.col(t.names[primary].section('.',0,-2)+".Signal"));}
-    for(int i=0;i<w.cmp.signal->count();++i){
-        auto key=w.cmp.signal->itemText(i);
-        if(w.cmp.group->currentIndex()||key.endsWith("Output[0]")||key.endsWith("SumPotential"))add(t.col(key));
+        if(lanes.isEmpty())lanes.append(primary);
+    }else{
+        if(w.cmp.group->currentIndex()==0){
+            if(t.names[primary].endsWith("Output[0]")){
+                for(int i=2;i<t.names.size();++i)if(t.names[i].endsWith("Output[0]")){add(i);if(lanes.size()>1)break;}
+            }else if(t.spikes(primary)){
+                for(int i=2;i<t.names.size();++i)if(t.spikes(i)&&t.names[i].section('.',0,0)!=t.names[primary].section('.',0,0)){add(i);break;}
+            }
+            add(input);add(t.col(t.names[primary].section('.',0,-2)+".Signal"));}
+        for(int i=0;i<w.cmp.signal->count();++i){
+            auto key=w.cmp.signal->itemText(i);
+            if(w.cmp.group->currentIndex()||key.endsWith("Output[0]")||key.endsWith("SumPotential"))add(t.col(key));
+        }
     }
     const auto ink=palette().text().color();auto grid=ink;grid.setAlpha(45);
     double scale=dx/(to-from);
     auto xpos=[&](double v){return x0+(v-from)*scale;};
     int yend=height()-fh-5,dy=yend/lanes.size();
     int ticks=qBound(2,dx/92,10);
-    for(int j=0;j<=ticks;++j){
-        double x=x0+dx*j/double(ticks);
+    const double spanMs=(to-from)*1000.;
+    const double rawStep=spanMs/ticks;
+    const double mag=std::pow(10.,std::floor(std::log10(qMax(1e-12,rawStep))));
+    const double norm=rawStep/mag;
+    const double stepMs=(norm<=1.?1.:norm<=2.?2.:norm<=2.5?2.5:norm<=5.?5.:10.)*mag;
+    const double firstMs=std::ceil((from*1000.-1e-9*spanMs)/stepMs)*stepMs;
+    double lastDrawn=-1e300;
+    for(double tMs=firstMs;tMs<=to*1000.+1e-9*spanMs;tMs+=stepMs){
+        double v=std::abs(tMs)<1e-12*stepMs?0.:tMs;
+        double x=xpos(v*.001);
+        if(x<x0-1 || x>width()-10 || x-lastDrawn<48)continue;
+        lastDrawn=x;
         p.setPen(grid);p.drawLine(QPointF(x,1),QPointF(x,yend));
-        p.setPen(ink);p.drawText(QRect(int(x)-45,yend,90,fh+3),j==ticks?Qt::AlignLeft:Qt::AlignCenter,num((from+(to-from)*j/ticks)*1000,5)+(j==ticks?" ms":""));
+        p.setPen(ink);
+        const bool nearRight=x>width()-70;
+        p.drawText(QRect(int(x)-(nearRight?66:45),yend,nearRight?68:90,fh+3),nearRight?Qt::AlignRight:Qt::AlignCenter,num(v,5));
     }
+    p.setPen(ink);p.drawText(QRect(0,yend,margin-6,fh+3),Qt::AlignRight,"ms");
     p.save();p.setClipRect(x0,0,dx,yend);
     p.fillRect(QRectF(xpos(w.left()),0,(w.right()-w.left())*scale,yend),QColor(20,155,145,18));p.restore();
     for(int i=0;i<lanes.size();++i){
@@ -239,6 +261,10 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
         auto data=envelope(t,c,diff);QVector<Bucket> other;
         if(overlay&&!diff)other=envelope(ref,r,false);
         if(!std::isfinite(lo))continue;
+        if(stableY && !t.input(c) && !t.spikes(c)){
+            const auto sr=yRanges[t.names[c]].update({{RDK::Plot::Extent::Primary,lo,hi}},!w.process);
+            lo=sr.lo;hi=sr.hi;
+        }
         if(hi==lo){hi+=.5;lo-=.5;}
         auto y=[&](double v){return bottom-(bottom-top)*(v-lo)/(hi-lo);};
         auto trace=[&](QVector<Bucket>& bins,QColor color,bool secondary){
@@ -261,7 +287,18 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
         p.setPen(ink);
         p.drawText(QRect(0,top-fh/2,margin-6,fh),Qt::AlignRight,num(hi,4));p.drawText(QRect(0,bottom-fh/2,margin-6,fh),Qt::AlignRight,num(lo,4));
         QString label=(diff?"Δ ":"")+t.names[c]+"  ["+t.unit(c)+"]"+(overlay?"    ·    "+ref.names[r]:"");
-        p.drawText(QRect(margin+4,i*dy+1,dx,fh+2),Qt::AlignLeft,fontMetrics().elidedText(label,Qt::ElideMiddle,dx-8));
+        int legendWidth=0;
+        if(i==0 && overlay && !diff && dx>320){
+            const auto a=trLab("Расчёт","Run"),b=trLab("Опора","Ref");
+            legendWidth=fontMetrics().horizontalAdvance(a+"  "+b)+52;
+            const int rx=width()-12-legendWidth,ry=i*dy+fh/2+2;
+            p.setPen(QPen(main,2));p.drawLine(rx,ry,rx+14,ry);
+            p.setPen(ink);p.drawText(rx+18,i*dy+1,fontMetrics().horizontalAdvance(a)+4,fh+2,Qt::AlignLeft,a);
+            const int rx2=rx+22+fontMetrics().horizontalAdvance(a);
+            p.setPen(QPen(QColor("#e88438"),2,Qt::DashLine));p.drawLine(rx2,ry,rx2+14,ry);
+            p.setPen(ink);p.drawText(rx2+18,i*dy+1,fontMetrics().horizontalAdvance(b)+4,fh+2,Qt::AlignLeft,b);
+        }
+        p.drawText(QRect(margin+4,i*dy+1,qMax(20,dx-legendWidth-8),fh+2),Qt::AlignLeft,fontMetrics().elidedText(label,Qt::ElideMiddle,qMax(20,dx-legendWidth-8)));
         if(t.spikes(c)||t.input(c)){
             p.setPen(QPen(QColor("#dd7951"),1.4));
             for(auto time:t.events(c,from,to))p.drawLine(QPointF(xpos(time),top),QPointF(xpos(time),top+6));

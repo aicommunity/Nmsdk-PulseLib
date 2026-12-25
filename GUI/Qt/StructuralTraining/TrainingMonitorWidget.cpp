@@ -73,6 +73,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
             {
                 tree->setCurrentItem(parent->child(j));
                 tabs->setCurrentIndex(1);
+                if(structureSubTabs)structureSubTabs->setCurrentIndex(0);
                 break;
             }
     };
@@ -150,6 +151,14 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     l->addWidget(stats);
 
     l=page(tabs,trText("Структура","Structure"));
+    l->setContentsMargins(2,3,2,2);
+    structureSubTabs=new QTabWidget;
+    structureSubTabs->setObjectName("structureViews");
+    structureSubTabs->setDocumentMode(true);
+    l->addWidget(structureSubTabs,1);
+    auto* dendritePage=new QWidget;
+    auto* dl=new QVBoxLayout(dendritePage);
+    dl->setContentsMargins(3,4,3,2);
     auto* controls=new QHBoxLayout;
     expanded=new QCheckBox(trText("Все прототипы","Expand classes"));
     expanded->setChecked(true);
@@ -181,9 +190,22 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     graphPane->addWidget(details);
     graphPane->setSizes({185,188,140});
     NMSDK::Gui::UiDensityController::rememberSplitter(graphPane,"TrainingStructure");
-    l->addWidget(graphPane,1);
+    dl->addWidget(graphPane,1);
     structureSummary=new QLabel; structureSummary->setWordWrap(true);
-    l->addWidget(structureSummary);
+    dl->addWidget(structureSummary);
+    structureSubTabs->addTab(dendritePage,trText("Дендриты","Dendrites"));
+    auto* topology=new QWidget;
+    topology->setProperty("helpTopic","training-results.html#network");
+    auto* mapLayout=new QVBoxLayout(topology);
+    mapLayout->setContentsMargins(3,4,3,2);
+    auto* mapLegend=new QLabel(trText("Нажми на прототип, чтобы открыть его структуру. Выбери выход, чтобы увидеть его тормозные связи. Цветом отмечен последний ответ.",
+        "Select a prototype for its structure or an output for its inhibitory links. Filled nodes fired in the last response."));
+    mapLegend->setWordWrap(true);
+    mapLayout->addWidget(mapLegend);
+    mapLayout->addWidget(scroller(networkMap),1);
+    structureSubTabs->addTab(topology,trText("Карта сети","Network map"));
+    structureSubTabs->setTabVisible(1,false);
+    structureSubTabs->tabBar()->setVisible(false);
     connect(expanded,&QCheckBox::toggled,this,[this](bool on){if(on) tree->expandAll(); else tree->collapseAll();});
     connect(tree,&QTreeWidget::currentItemChanged,this,[this]{selectNode();});
     connect(trainOne,&QPushButton::clicked,this,[this]{
@@ -204,10 +226,18 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     connect(history,&QTableWidget::currentCellChanged,this,[this](int r,int,int,int){showHistory(r);});
 
     l=page(tabs,trText("Распознавание","Recognition"));
+    l->setContentsMargins(2,3,2,2);
+    recognitionSubTabs=new QTabWidget;
+    recognitionSubTabs->setObjectName("recognitionViews");
+    recognitionSubTabs->setDocumentMode(true);
+    l->addWidget(recognitionSubTabs,1);
+    auto* respPage=new QWidget;
+    auto* rl=new QVBoxLayout(respPage);
+    rl->setContentsMargins(3,4,3,2);
     decision=choice("decisionRule",{trText("Все сработавшие классы","All active classes"),
         trText("Первый импульс","First spike"),trText("Больше импульсов","Most spikes"),
         trText("Максимум потенциала","Peak potential")});
-    l->addWidget(decision);
+    rl->addWidget(decision);
     auto* replyPane=new QSplitter(Qt::Vertical);
     responses=grid("recognitionRows",{"ID",trText("Класс","Class"),trText("Ответ","Response"),trText("Этап","Stage"),
         trText("Число импульсов","Spikes"),trText("Первый, мс","First, ms"),trText("Пики U","Peak U")});
@@ -216,9 +246,10 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     confusion=grid("confusion"); replyPane->addWidget(confusion);
     replyPane->setSizes({270,155});
     NMSDK::Gui::UiDensityController::rememberSplitter(replyPane,"TrainingRecognition");
-    l->addWidget(replyPane,1);
+    rl->addWidget(replyPane,1);
     responseSummary=new QLabel;
-    responseSummary->setWordWrap(true); l->addWidget(responseSummary);
+    responseSummary->setWordWrap(true); rl->addWidget(responseSummary);
+    recognitionSubTabs->addTab(respPage,trText("Ответы","Responses"));
     connect(responses,&QTableWidget::cellDoubleClicked,this,[this](int r,int) {
         if(responsePicked) responsePicked(r);
         tabs->setCurrentIndex(0);
@@ -453,10 +484,17 @@ void TrainingMonitorWidget::showGraph(const NeuronStructureSnapshot& graph,const
             QStringList values;
             double scale=j==1?1e9:j==3?1.:1e-6;
             for(int k=j%2;k<int(data.size());k+=2) values<<num(data[k]*scale);
-            auto text=values.join("  ");
-            if(values.size()>1 && std::all_of(values.begin(),values.end(),[&](const QString& s){return s==values[0];}))
-                text=values[0]+" × "+QString::number(values.size());
+            QStringList grouped;
+            for(int k=0;k<values.size();){
+                int m=k+1;
+                while(m<values.size() && values[m]==values[k])++m;
+                const int run=m-k;
+                grouped<<(run>1?values[k]+" × "+QString::number(run):values[k]);
+                k=m;
+            }
+            const auto text=grouped.join(", ");
             cell(details,i,j+3,text);
+            details->item(i,j+3)->setToolTip(values.join("  "));
         }
         cell(details,i,7,num(graph.target.at(i)));
     }
@@ -484,6 +522,11 @@ void TrainingMonitorWidget::showNetwork(const SessionView& view,const Experiment
     const bool network=multi || view.kind==ModelKind::Spike || view.kind==ModelKind::PCA;
     tree->parentWidget()->setVisible(network);
     tree->parentWidget()->findChild<QPushButton*>("trainPrototype")->setVisible(multi);
+    if(structureSubTabs){
+        structureSubTabs->setTabVisible(1,network);
+        structureSubTabs->tabBar()->setVisible(network);
+        if(!network)structureSubTabs->setCurrentIndex(0);
+    }
     if(graphs.empty()) return;
     showGraph(graphs[0],result?result->initial:NeuronStructureSnapshot{});
     if(!network) return;

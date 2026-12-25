@@ -79,16 +79,22 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
             if(meta.contains("columns")){importData(file,false);return;}
             require(false,"Unknown archive");
         }
-        Project p;if(QFile::exists(dir+"/model/project.ini"))p.open(dir+"/model/project.ini");
+        Project p,orig;Trace refTrace,recTrace;QDomDocument assembledDoc;
+        if(QFile::exists(dir+"/model/project.ini"))p.open(dir+"/model/project.ini");
+        if(QFile::exists(dir+"/base/project.ini"))orig.open(dir+"/base/project.ini");
+        if(QFile::exists(dir+"/reference.bin"))refTrace.open(dir+"/reference");
+        if(QFile::exists(dir+"/trace.bin")){recTrace.open(dir+"/trace");recTrace.origin=recTrace.meta["origin"].toString(trLab("Запись пользователя","User recording"));}
+        if(recTrace.count()&&QFile::exists(dir+"/assembled.xml"))assembledDoc=Project::parse(load(dir+"/assembled.xml"));
+        replay.stop();
         attach(p,meta["card"].toObject(),meta["node"].toString());
-        if(QFile::exists(dir+"/base/project.ini"))original.open(dir+"/base/project.ini");
-        if(QFile::exists(dir+"/reference.bin"))reference.open(dir+"/reference");
-        if(QFile::exists(dir+"/trace.bin")){record.open(dir+"/trace");record.origin=record.meta["origin"].toString(trLab("Запись пользователя","User recording"));}
+        if(!orig.file.isEmpty())original=std::move(orig);
+        if(refTrace.count())reference=std::move(refTrace);
+        if(recTrace.count())record=std::move(recTrace);
         duration->setValue(meta["duration"].toDouble());cmp.left->setValue(meta["start"].toDouble()*1000);cmp.right->setValue(meta["end"].toDouble()*1000);
         editor.watch->setText(meta["keys"].toString());notes->setPlainText(meta["notes"].toString());
         bindTrace();cmp.signal->setCurrentText(meta["column"].toString());cmp.other->setCurrentText(meta["reference"].toString());
         cmp.input->setCurrentText(meta["stimulus"].toString());cursor->setValue(meta["cursor"].toInt());cmp.zoom->setChecked(meta["zoom"].toBool());
-        if(record.count()&&QFile::exists(dir+"/assembled.xml")) diagram->setAssembled(Project::parse(load(dir+"/assembled.xml")));
+        if(!assembledDoc.isNull())diagram->setAssembled(assembledDoc);
         diagram->restore(meta["diagram"].toObject());
         view->setCurrentIndex(meta["view"].toInt());layoutView();cmp.overlay->setChecked(meta["overlay"].toBool());directory=dir;
         if(meta.contains("series")){
@@ -120,6 +126,7 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
     attach(p,entry,selected);
 }
 void NeuronLabWorkspace::setReference(QString file){
+    replay.stop();
     if(file.endsWith(".json",Qt::CaseInsensitive)){
         auto obj=json(file);
         auto path=QFileInfo(file).absolutePath();

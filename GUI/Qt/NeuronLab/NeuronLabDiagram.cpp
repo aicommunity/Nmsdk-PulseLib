@@ -109,11 +109,82 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     });
     stack=new QStackedWidget;box->addWidget(stack,1);
     canvas=new UModernDiagramDocumentView(this);canvas->setObjectName("labCanvas");
+    // Reserve room for the scene as well as both scroll bars above the plot.
+    canvas->setMinimumHeight(100);
     sections=new NeuronMonitorWidget(w,true);
     stack->addWidget(canvas);stack->addWidget(sections);
     reading=new DiagramReadout;reading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     reading->setMinimumHeight(fontMetrics().height()+3);box->addWidget(reading);
     canvas->selected=[this](QString key){select(key);};
+    canvas->contextRequested=[this](QString key,QPoint globalPos){
+        if(key.isEmpty())return;
+        QMenu menu(this);
+        menu.addAction(trLab("Сфокусировать параметры","Focus parameters"),this,[this,key]{
+            select(key);w.showPanel(true);w.tabs->setCurrentIndex(0);
+        });
+        if(channels.contains(key)){
+            menu.addAction(trLab("Показать сигнал на графике","Show signal on plot"),this,[this,key]{
+                select(key);
+                if(w.view->currentIndex()==5 && !withPlot->isChecked()){withPlot->setChecked(true);w.showDiagramPlot();}
+            });
+        }
+        if(containers.contains(key)){
+            menu.addAction(trLab("Открыть содержимое","Open inside"),this,[this,key]{open(key);});
+        }
+        menu.addSeparator();
+        auto runOp=[this,key](int op){
+            w.guard([&]{
+                select(key);
+                w.editor.action->setCurrentIndex(op);
+                w.transform();
+            });
+        };
+        const bool editable=!w.process && !w.model.file.isEmpty();
+        if(!key.contains('.')){
+            menu.addAction(trLab("Копировать блок","Duplicate block"),this,[runOp]{runOp(0);})->setEnabled(editable);
+        }
+        const auto top=key.section('.',0,0);
+        const auto topType=node(w.model.model,top).attribute("Class");
+        const bool composite=(topType=="NSPNeuronBio"||topType=="NSPNeuronBio2"||topType=="NPulseNeuron");
+        if(composite){
+            menu.addAction(trLab("Удлинить / добавить ветвь","Extend / add branch"),this,[runOp]{runOp(1);})->setEnabled(editable);
+            menu.addAction(trLab("Добавить возбуждающий синапс","Add excitatory synapse"),this,[runOp]{runOp(3);})->setEnabled(editable);
+            menu.addAction(trLab("Добавить тормозной синапс","Add inhibitory synapse"),this,[runOp]{runOp(4);})->setEnabled(editable);
+        }
+        if(w.editor.dest->count()>1){
+            auto* linkMenu=menu.addMenu(trLab("Соединить с…","Connect to…"));
+            linkMenu->setEnabled(editable);
+            const QList<QPair<int,QString>> kinds{
+                {6,trLab("Химическая связь →","Chemical →")},
+                {8,trLab("Тормозная связь →","Inhibitory →")},
+                {9,trLab("Электрическая связь →","Electrical →")},
+                {10,trLab("Разорвать связь →","Disconnect →")}};
+            for(const auto& k:kinds){
+                auto* sub=linkMenu->addMenu(k.second);
+                for(int i=0;i<w.editor.dest->count();++i){
+                    const auto dst=w.editor.dest->itemText(i);
+                    if(dst.isEmpty() || dst==key)continue;
+                    sub->addAction(dst,this,[this,key,dst,op=k.first]{
+                        w.guard([&]{
+                            select(key);
+                            w.editor.source->setCurrentText(key);
+                            w.editor.dest->setCurrentText(dst);
+                            w.editor.action->setCurrentIndex(op);
+                            w.transform();
+                        });
+                    });
+                }
+            }
+        }
+        menu.addSeparator();
+        if(!node(w.model.model,key).isNull()){
+            auto* lock=menu.addAction(trLab("Закрепить блок","Pin block"),this,[this,key]{select(key);togglePin();});
+            lock->setCheckable(true);lock->setChecked(pinned.contains(key));
+            lock->setEnabled(editable);
+            menu.addAction(trLab("Удалить элемент","Remove item"),this,[runOp]{runOp(5);})->setEnabled(editable);
+        }
+        menu.exec(globalPos);
+    };
     sections->setFocusPolicy(Qt::StrongFocus);
     canvas->upRequested=[this]{goUp();};
     canvas->opened=[this](QString key){open(key);};
@@ -261,7 +332,10 @@ void NeuronLabDiagram::updateActions(){
 }
 void NeuronLabDiagram::rememberView(){
     if(awaitingFit||canvas->nodes.isEmpty()||!canvas->isVisible())return;
-    auto p=canvas->mapToScene(canvas->viewport()->rect().center());
+    // QGraphicsView::centerOn uses half the viewport extent. QRect::center()
+    // is one pixel short on even widths, accumulating drift on each return.
+    auto size=canvas->viewport()->size();
+    auto p=canvas->viewportTransform().inverted().map(QPointF(size.width()/2.,size.height()/2.));
     cameras[level]=QJsonArray{canvas->transform().m11(),p.x(),p.y()};
 }
 void NeuronLabDiagram::scheduleView(){
@@ -317,6 +391,7 @@ void NeuronLabDiagram::writePositions(const UDiagramPositions& values){
     updateActions();
 }
 void NeuronLabDiagram::edit(const UDiagramPositions& values){
+    if(w.process || w.model.file.isEmpty()){canvas->preview(baseline);return;}
     if(values==baseline)return;
     undo.push_back({level,baseline,values});
     if(undo.size()>60)undo.removeFirst();
@@ -338,7 +413,7 @@ void NeuronLabDiagram::togglePin(){
     w.changed=true;refresh();
 }
 void NeuronLabDiagram::arrange(bool collisionsOnly){
-    if(canvas->nodes.isEmpty())return;
+    if(w.process || w.model.file.isEmpty() || canvas->nodes.isEmpty())return;
     auto values=canvas->arrange(collisionsOnly);
     if(values==baseline){w.setStatus(trLab("Изменения не нужны","No changes needed"));return;}
     auto center=canvas->mapToScene(canvas->viewport()->rect().center());auto z=canvas->transform().m11();

@@ -294,6 +294,27 @@ flowchart TD
     - Создаётся связь `Source(num+1).Output → synapse.Input`.
   - После изменений вызывается `Neuron->Reset()`.
 
+### Уточнённое закрепление и расчёт начальной структуры
+
+Оба свойства по умолчанию выключены. При выключенных свойствах обучение выполняется по прежним правилам.
+
+`RefinedSynapseLock` — уточнённое закрепление числа синапсов. Амплитуда зависит и от длины дендрита, и от числа синапсов, поэтому сопоставляются только измерения, выполненные при одной длине. Нулевой статус и смена знака рассогласования закрепляют число синапсов, если на текущей и предыдущей итерации длина этого дендрита одинакова. Допуск 0,000005 относится к одному измерению и действует при любой длине. При добавляемых синапсах 1 ГОм отклонение амплитуды от эталона не превышает 1,75 %.
+
+`UseDiscreteStart` — дискретный расчёт начальной структуры. При сборке перед обучением отклик ветви рассчитывается по уравнениям модели с текущими `R_m`, `C_m`, сопротивлениями первого и добавляемого (`SynapseResistanceStep`) синапса, шагом и порядком вычисления сегментов (`HistoricalCompatibility`):
+
+1. один проход цепи даёт амплитуду и время максимума для всех длин при заданном числе синапсов;
+2. для каждой длины выбирается число синапсов, при котором амплитуда ближе всего к односегментной ветви с одним синапсом;
+3. для каждого входа выбирается длина, задержка которой ближе всего к требуемой относительно последнего, калибровочного входа.
+
+Результат записывается в `DendriteLength` и `NumSynapse`, эталонная амплитуда — в `InitialSomaPotential`. Параметры мембраны не меняются. Длина ограничена `MaxDendriteLength`. Дальнейшее обучение проверяет и уточняет структуру.
+
+- Расчёт выполняется при сборке, если `IsNeedToTrain = true`. При тех же паттерне и параметрах он не повторяется, и достигнутая структура сохраняется. Новый паттерн учитывается при следующей сборке.
+- При распознавании и при обучении дополнительному паттерну структура не пересчитывается.
+- Если включено `UseAutoPreset`, действует только оно, поскольку оно меняет параметры мембраны.
+- Поддерживаются каналы `NPulseChannel` и синапсы `NPulseSynapse`. Для других моделей выводится предупреждение, и структура остаётся прежней.
+
+В обоих режимах эталонной считается реакция одного сегмента с одним синапсом.
+
 ### Режимы экспериментов и флаг CanChangeDendLength
 
 - `ExperimentMode` — включает экспериментальные сценарии, реализованные в методе `Experiment()`:
@@ -465,6 +486,8 @@ graph TB
 - `StructureBuildMode` — structure rebuild mode (1 — rebuild)
 - `CalculateMode` — calculation mode (0 — training complete, others — training mode)
 - `NumInputDendrite` — number of input dendrites
+- `RefinedSynapseLock` — lock the number of synapses only by two measurements made at the same dendrite length (off by default)
+- `UseDiscreteStart` — before training, choose dendrite lengths and synapse counts from responses calculated with the equations of the model; membrane parameters are not changed (off by default)
 - `EnableDebug` — flag enabling detailed DEBUG logging of learner steps (`Training`, changes to `DendriteLength`/`NumSynapse`, mode and iteration transitions)
 - `DendriteNeuronAmplitude` — neuron dendrite amplitude
 - `SomaNeuronAmplitude` — soma neuron amplitude
