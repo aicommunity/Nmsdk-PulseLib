@@ -156,6 +156,15 @@ public:
   /// При ошибке расчёта нейрон стартует в исходном состоянии (все дендриты из одного сегмента)
   UProperty<bool, NNeuronLearner, ptPubParameter> UseAutoPreset;
 
+  /// Уточнённое закрепление числа синапсов: оно закрепляется по двум измерениям,
+  /// выполненным при одной и той же длине дендрита. По умолчанию выключено
+  UProperty<bool, NNeuronLearner, ptPubParameter> RefinedSynapseLock;
+
+  /// Дискретный расчёт начальной структуры: перед обучением длины дендритов и числа
+  /// синапсов выбираются по откликам, рассчитанным по уравнениям модели.
+  /// Параметры мембраны не меняются. По умолчанию выключено
+  UProperty<bool, NNeuronLearner, ptPubParameter> UseDiscreteStart;
+
   UProperty<bool, NNeuronLearner, ptPubParameter> EnableDebug;
 
 protected:
@@ -234,6 +243,9 @@ protected:
  /// -1 - необходимо уменьшение числа синапсов на входном сегменте дендрита
  std::vector<int> SynapseStatus;
 
+ /// Длины дендритов, при которых выполнено предыдущее измерение (0 - измерения не было)
+ std::vector<int> MeasuredDendriteLength;
+
   // Параметры предварительного расчёта начальной структуры (UseAutoPreset)
 
   /// Целевое сопротивление мембраны сегментов дендрита, рассчитанное модулем Normalization.
@@ -251,6 +263,10 @@ protected:
 
   // Pattern, pulse settings and length limit at the last successful calculation.
   UProperty<std::vector<double>, NNeuronLearner, ptPubSysParameter> AutoPresetInputs;
+
+  // Pattern and model parameters of the last discrete start. The calculation is
+  // not repeated while they hold, so a rebuild keeps the structure being learned.
+  UProperty<std::vector<double>, NNeuronLearner, ptPubSysParameter> DiscreteStartInputs;
 
   bool IsPresetContact(int dendrite, int index);
   void ClearAutoPreset();
@@ -384,6 +400,9 @@ public: //
   /// Установка признака необходимости предварительного расчёта начальных параметров структуры нейрона
   bool SetUseAutoPreset(const bool &value);
 
+  /// Установка признака дискретного расчёта начальной структуры
+  bool SetUseDiscreteStart(const bool &value);
+
  // --------------------------
 
 
@@ -431,6 +450,10 @@ protected:
   /// модулями Auto_Preset и Normalization: длины дендритов, число возбуждающих синапсов,
   /// параметры мембраны сегментов и эталонная амплитуда на сомах
   bool ComputeInitialStructureByAutoPreset(void);
+
+  /// Дискретный расчёт начальной структуры (UseDiscreteStart): длины дендритов,
+  /// числа синапсов и эталонная амплитуда по уравнениям модели
+  bool ComputeDiscreteStart(void);
 
   /// Применение рассчитанных параметров мембраны (R_m, C_m) ко всем сегментам дендрита num
   bool ApplyAutoPresetSegmentParams(int num);
