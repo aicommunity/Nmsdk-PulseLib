@@ -2,6 +2,7 @@
 #include <QToolTip>
 #include <QKeyEvent>
 #include <QClipboard>
+#include <QMimeData>
 #include <QFile>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -99,8 +100,9 @@ QJsonObject encodeDataset(const PatternDataset& data)
           {"last",array(p.last)},{"calibration",p.calibration},{"clamp",p.clamp}}}};
 }
 
-PatternDataset decodeDataset(const QByteArray& buffer,double secondsPerUnit,bool features)
+PatternDataset decodeDataset(const QByteArray& buffer,double secondsPerUnit,bool features,DatasetImport* info,double sourceTick)
 {
+    bool explicitSplit=false;
     PatternDataset data;
     const auto text=QString::fromUtf8(buffer).trimmed();
     require(!text.isEmpty(),trText("Пустой файл","Empty file"));
@@ -110,12 +112,14 @@ PatternDataset decodeDataset(const QByteArray& buffer,double secondsPerUnit,bool
         require((!root.contains("schema") || root["schema"]=="pulse.patterns/1") &&
             root["dataset"].isArray(),trText("Неизвестный формат JSON","Unknown JSON schema"));
         require(!root.contains("units") || root["units"]=="s","JSON delays must be in seconds");
+        secondsPerUnit=1.;
         auto obj=root["profile"].toObject();
         data.profile={vectorOf(obj["min"]),vectorOf(obj["max"]),vectorOf(obj["first"]),vectorOf(obj["last"]),
             obj["calibration"].toDouble(.2),obj["clamp"].toBool()};
         for(auto item:root["dataset"].toArray())
         {
             auto row=item.toObject();
+            explicitSplit|=row.contains("split");
             int role=row["role"].toInt(),split=row["split"].toInt();
             require(role>=0 && role<=1 && split>=0 && split<=2,"role / split");
             data.rows.push_back({row["id"].toVariant().toString().toStdString(),
@@ -135,10 +139,26 @@ PatternDataset decodeDataset(const QByteArray& buffer,double secondsPerUnit,bool
         if(hasId)
         {
             lines.removeFirst();
-            if(hasMeta && header.size()>4)
-            {
-                if(header[4].endsWith("_s")) secondsPerUnit=1;
-                if(header[4].endsWith("_ms")) secondsPerUnit=.001;
+            explicitSplit=hasMeta;
+            if(!features){
+                // Unit declarations override the current editor scale. Tick counts
+                // have no physical meaning without the source channel period.
+                const int start=hasMeta?4:2;
+                for(int col=start;col<header.size();++col){
+                    const QString unit=header[col].section('_',-1);
+                    double value=secondsPerUnit;
+                    if(unit=="s")value=1.;
+                    else if(unit=="ms")value=.001;
+                    else if(unit=="ticks" || unit.startsWith("ticks@")){
+                        value=unit=="ticks"?sourceTick:number(unit.mid(6));
+                        require(value>0 && qIsFinite(value),
+                            trText("Не указан шаг исходных тактов. Задай его в секундах, например t1_ticks@0.0005.",
+                                   "Missing source tick period. Specify seconds, e.g. t1_ticks@0.0005."));
+                    }
+                    require(col==start || value==secondsPerUnit,
+                        trText("Разные единицы времени в столбцах","Mixed delay units in the same table"));
+                    secondsPerUnit=value;
+                }
             }
         }
         for(const auto& line:lines)
@@ -168,6 +188,7 @@ PatternDataset decodeDataset(const QByteArray& buffer,double secondsPerUnit,bool
         }
     }
     data.validate(false);
+    if(info)*info={explicitSplit,secondsPerUnit};
     return data;
 }
 
@@ -175,7 +196,8 @@ QByteArray tabular(const PatternDataset& data,double secondsPerUnit,QChar separa
 {
     QStringList lines;
     QStringList header{"id","class","role","split"};
-    const auto unit=secondsPerUnit==1 ? "_s" : secondsPerUnit==.001 ? "_ms" : "_ticks";
+    const QString unit=secondsPerUnit==1 ? QStringLiteral("_s") : secondsPerUnit==.001 ?
+        QStringLiteral("_ms") : QStringLiteral("_ticks@")+num(secondsPerUnit,17);
     if(!data.rows.empty()) for(int i=1;i<=int(data.rows[0].seconds.size());++i)
         header<<("t"+QString::number(i)+unit);
     lines<<header.join(separator);
@@ -368,7 +390,12 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     auto open=[this](bool raw){
         const auto path=QFileDialog::getOpenFileName(this,raw?trText("Признаки • id, class, x1, …","Features • id, class, x1, …"):
             trText("Задержки в выбранных единицах","Delays in selected units"),directory,"Data (*.json *.csv *.tsv *.txt)");
-        if(!path.isEmpty()) openFile(path,raw);
+        if(path.isEmpty())return;
+        if(raw)openFile(path,true);
+        else{
+            auto next=dataset;
+            if(previewPatternImport(this,readFile(path),scale(),next))replace(next);
+        }
     };
     action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"));
     action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");});
@@ -583,10 +610,63 @@ void PatternDatasetWidget::replace(const PatternDataset& data,bool undoable)
     display(undoable?table->currentRow():0);
     emit changed();
 }
+namespace
+{
+constexpr auto patternMime="application/x-nmsdk-patterns+json";
+
+QString splitSummary(const PatternDataset& data,bool details=false)
+{
+    QStringList rows[3];
+    for(const auto& r:data.rows)rows[int(r.split)].append(qs(r.id));
+    const auto names=splits();
+    QStringList lines;
+    for(int i=0;i<3;++i){
+        QString line=names.at(i)+" "+QString::number(rows[i].size());
+        if(details && !rows[i].isEmpty())line+="  •  "+rows[i].join(", ");
+        lines.append(line);
+    }
+    return lines.join(details?"\n":"  /  ");
+}
+QString splitChanges(const PatternDataset& current,const PatternDataset& next,bool details=false)
+{
+    return trText("Сейчас  •  ","Current  •  ")+splitSummary(current,details)+"\n"+
+           trText("После импорта  •  ","After import  •  ")+splitSummary(next,details);
+}
+bool decodeDelays(QWidget* parent,const QByteArray& bytes,double scale,PatternDataset& data,DatasetImport& info)
+{
+    const auto first=QString::fromUtf8(bytes).trimmed().section('\n',0,0);
+    double tick=0;
+    if(first.startsWith("id",Qt::CaseInsensitive) && first.contains(QRegularExpression("_ticks(?=[,;\\s]|$)"))){
+        bool ok=false;
+        tick=.001*QInputDialog::getDouble(parent,trText("Импорт тактов","Import ticks"),
+            trText("Шаг исходного канала, мс","Source channel period, ms"),.5,.001,1000,9,&ok);
+        if(!ok)return false;
+    }
+    data=decodeDataset(bytes,scale,false,&info,tick);
+    return true;
+}
+}
+bool previewPatternImport(QWidget* parent,const QByteArray& bytes,double scale,PatternDataset& current)
+{
+    PatternDataset next;
+    DatasetImport info;
+    if(!decodeDelays(parent,bytes,scale,next,info))return false;
+    QMessageBox preview(QMessageBox::Question,trText("Импорт паттернов","Import patterns"),
+        splitChanges(current,next),QMessageBox::Ok|QMessageBox::Cancel,parent);
+    preview.setObjectName("importPreview");
+    preview.setTextFormat(Qt::PlainText);
+    preview.setInformativeText(trText("Единица исходных задержек • %1 мс. Разверни подробности для сверки ID.",
+        "Source delay unit • %1 ms. Expand details to review IDs.").arg(num(1000*info.secondsPerUnit,12)));
+    preview.setDetailedText(splitChanges(current,next,true));
+    if(preview.exec()!=QMessageBox::Ok)return false;
+    current=std::move(next);
+    return true;
+}
 void PatternDatasetWidget::openFile(const QString& path,bool raw)
 {
-    auto data=decodeDataset(readFile(path),scale(),raw);
-    if(raw) editFeatures(data);
+    DatasetImport info;
+    auto data=decodeDataset(readFile(path),scale(),raw,&info);
+    if(raw) editFeatures(std::move(data),!info.explicitSplit);
     else replace(data);
 }
 void PatternDatasetWidget::display(int row)
@@ -680,13 +760,19 @@ void PatternDatasetWidget::copy()
 {
     PatternDataset selected;
     for(auto i:selection()) selected.rows.push_back(dataset.rows.at(i));
-    QApplication::clipboard()->setText(QString::fromUtf8(tabular(selected,scale())));
+    auto* mime=new QMimeData;
+    mime->setText(QString::fromUtf8(tabular(selected,scale())));
+    mime->setData(patternMime,QJsonDocument(encodeDataset(selected)).toJson(QJsonDocument::Compact));
+    QApplication::clipboard()->setMimeData(mime);
 }
 void PatternDatasetWidget::clipboardPaste()
 {
-    const auto text=QApplication::clipboard()->text().trimmed();
-    require(!text.isEmpty(),trText("Буфер обмена пуст","Clipboard is empty"));
-    auto added=decodeDataset(text.toUtf8(),scale());
+    const auto* mime=QApplication::clipboard()->mimeData();
+    require(mime && (mime->hasFormat(patternMime) || mime->hasText()),trText("Буфер обмена пуст","Clipboard is empty"));
+    PatternDataset added;
+    DatasetImport info;
+    if(mime->hasFormat(patternMime))added=decodeDataset(mime->data(patternMime));
+    else if(!decodeDelays(this,mime->text().toUtf8(),scale(),added,info))return;
     require(!added.rows.empty(),trText("В буфере обмена не найдено строк паттернов","No pattern rows found in clipboard"));
     mutate([&](auto& all){
         int next=1;
@@ -784,10 +870,11 @@ void PatternDatasetWidget::editSplit()
     });
 }
 
-void PatternDatasetWidget::editFeatures(PatternDataset data)
+void PatternDatasetWidget::editFeatures(PatternDataset data,bool autoSplit)
 {
     auto& p=data.profile;
-    if(p.minimum.empty()) {p.calibration=.2; data.stratify(.2,.2,42); p.clamp=true;}
+    if(autoSplit)data.stratify(.2,.2,42);
+    if(p.minimum.empty()) {p.calibration=.2; p.clamp=true;}
     p.fit(data.rows);
     QDialog dialog(this);
     dialog.setObjectName("featureEncoding");dialog.setProperty("helpTopic","training-data.html#encoding");
@@ -798,6 +885,20 @@ void PatternDatasetWidget::editFeatures(PatternDataset data)
                                 "Training bounds only. Swap times to reverse the scale. Constant features use the midpoint."));
     info->setWordWrap(true);
     layout->addWidget(info);
+    auto* previewSplit=new QLabel((autoSplit?
+        trText("Автоматическое разбиение 60/20/20 • ","Automatic 60/20/20 split • "):
+        trText("Разбиение сохранено • ","Existing split retained • "))+splitChanges(dataset,data));
+    previewSplit->setObjectName("featureSplitPreview");
+    previewSplit->setWordWrap(true);
+    layout->addWidget(previewSplit);
+    auto* ids=new QPushButton(trText("Сверить ID выборок…","Review split IDs…"));
+    connect(ids,&QPushButton::clicked,&dialog,[&]{
+        QMessageBox detail(QMessageBox::Information,trText("Выборки","Splits"),splitChanges(dataset,data),
+                           QMessageBox::Ok,&dialog);
+        detail.setDetailedText(splitChanges(dataset,data,true));
+        detail.exec();
+    });
+    layout->addWidget(ids);
     auto* ranges=grid("featureRanges",{"Min","Max",trText("При min, мс","At min, ms"),trText("При max, мс","At max, ms")});
     ranges->setRowCount(int(p.first.size()));
     for(int i=0;i<ranges->rowCount();++i)

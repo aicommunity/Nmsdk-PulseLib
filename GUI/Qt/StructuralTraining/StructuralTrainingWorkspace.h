@@ -64,7 +64,7 @@ private:
         QString stage;
         double threshold=0;
         bool finish=false;
-        double output=0;
+        double output=0,window=0;
     };
     RDK::UApplication* app;
     UComponentGuiContext context;
@@ -77,12 +77,22 @@ private:
     std::optional<double> candidate;
     QComboBox* sweepAxis;
     QLineEdit* sweepFactors;
-    double candidateOutput=0;
+    double candidateOutput=0,candidateBase=0;
+    int candidateRun=-1;
     bool networkCalibration=false, tuneOutput=false;
     void scoreNetwork();
     void showScores(const std::vector<ThresholdScore>& values,double best);
     void activateLiveRun();
-    std::vector<Job> repeatJobs;
+    struct TrainingSnapshot {
+        std::vector<Job> jobs;
+        PatternDataset dataset;
+        QByteArray before;
+        double step=0;
+        QJsonObject conditions;
+    } lastTraining;
+    bool repeating=false;
+    void discardCandidate();
+    QString thresholdChange() const;
     QTimer* timer;
     QElapsedTimer uiTime;
     bool started=false,paused=false,stepping=false,loaded=false;

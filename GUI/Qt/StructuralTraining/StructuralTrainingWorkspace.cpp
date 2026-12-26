@@ -1,3 +1,4 @@
+#include "TrainingEvaluation.h"
 #include "UiDensity.h"
 #include "StructuralTrainingMainWindow.h"
 #include "UContextHelp.h"
@@ -197,7 +198,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     shortcut(pause,"F8",trText("Приостановить или продолжить","Pause or resume"));
     shortcut(stopButton,"Shift+F8",trText("Остановить текущий эксперимент","Stop the current run"));
     shortcut(checkButton,"Ctrl+Shift+Return",checkButton->toolTip());
-    shortcut(repeat,"Ctrl+Shift+R",trText("Повторить последний запуск с теми же данными","Repeat last run with the same data"));
+    shortcut(repeat,"Ctrl+Shift+R",trText("Повторить исходное обучение со снимком данных и параметров. Для текущих правок нажми «Обучить».","Repeat the original training with saved inputs and settings. Use Train for current edits."));
     shortcut(restore,"Ctrl+Shift+Z",restore->toolTip());
     shortcut(report,"Ctrl+Alt+R",trText("Сохранить эксперимент и открыть отчёт","Save experiment and open report"));
     for(auto* b:commands)b->setProperty("help",b->toolTip());
@@ -258,6 +259,16 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     thresholdInfo->setWordWrap(true);
     t->addWidget(thresholdInfo);
     scores=grid("thresholdSweep",{"θ","TP","TN","FP","FN","BA"});
+    // The verified candidate is the only applicable row, not a cursor selection.
+    scores->setSelectionMode(QAbstractItemView::NoSelection);
+    thresholdInfo->setObjectName("thresholdInfo");
+    auto invalidate=[this]{discardCandidate();};
+    connect(sweepAxis,qOverload<int>(&QComboBox::currentIndexChanged),this,invalidate);
+    connect(criterion,qOverload<int>(&QComboBox::currentIndexChanged),this,invalidate);
+    connect(fpr,qOverload<double>(&QDoubleSpinBox::valueChanged),this,invalidate);
+    connect(sweepFactors,&QLineEdit::textChanged,this,invalidate);
+    for(auto key:{"FixedLTZThreshold","OrThreshold","Window"})
+        connect(params->findChild<QLineEdit*>(key),&QLineEdit::textChanged,this,invalidate);
     t->addWidget(scores,1);
     t->addWidget(apply); t->addWidget(test);
     thresholdPage->setProperty("helpTopic","training-results.html#threshold");
@@ -317,12 +328,15 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     connect(repeat,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
         if(protocol->currentData()=="native"){startHistorical(0);return;}
-        require(!repeatJobs.empty() && queue.empty(),"No previous request");
+        require(!lastTraining.jobs.empty() && queue.empty(),"No previous request");
         snapshot();
-        queue.assign(repeatJobs.begin(),repeatJobs.end());
-        candidate.reset();
+        session->restore(lastTraining.before.toStdString(),lastTraining.step);
+        view=session->inspect();
+        queue.assign(lastTraining.jobs.begin(),lastTraining.jobs.end());
+        discardCandidate();
         monitor->tabs->setCurrentIndex(0);
         schedule();
+        repeating=true;
     });});
     connect(pause,&QPushButton::clicked,this,[this]{
         if(!nativeRunning)showSteps(true);
@@ -352,9 +366,13 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         ensureIdleChannel();
         require(candidate.has_value(),trText("Сначала выполни проверку","Verify first"));
         require(liveRun>=0 && liveRun==currentRun,trText("Выбери текущий эксперимент","Select the live experiment"));
+        require(candidateRun==liveRun && tuneOutput==(networkCalibration && sweepAxis->currentIndex()==1) &&
+                candidateBase==(tuneOutput?params->outputThreshold():params->threshold()),
+                trText("Условия изменились. Подбери порог заново.","Settings changed. Recalculate the threshold."));
+        const auto change=thresholdChange();
+        const auto threshold=*candidate;
         snapshot();
-        session->applyThreshold(*candidate,candidateOutput);
-        params->outputThreshold(candidateOutput);
+        session->applyThreshold(threshold,candidateOutput);
         auto& run=runs.at(liveRun);
         run.path.clear();
         run.result.config.threshold=*candidate;
@@ -363,9 +381,12 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         run.finalModel=QByteArray::fromStdString(session->save(true));
         view=session->inspect();
         run.trained=view;
-        params->threshold(*candidate);
-        setStatus("ready",trText("Порог применён","Threshold applied")+" • "+num(tuneOutput?candidateOutput:*candidate,12));
-        candidate.reset();controls();
+        candidate.reset();
+        if(tuneOutput) params->outputThreshold(candidateOutput);
+        else params->threshold(threshold);
+        thresholdInfo->setText(trText("Порог применён","Threshold applied")+" • "+change);
+        setStatus("ready",thresholdInfo->text());
+        controls();
     });});
     connect(reset,&QAction::triggered,this,[this]{guard([this]{
         ensureIdleChannel();
@@ -418,11 +439,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     });});
     connect(patterns,&PatternDatasetWidget::changed,this,[this]{
         if(!patterns->data().rows.empty()) params->resizeInputs(int(patterns->data().rows.front().seconds.size()));
-        candidate.reset();controls();
+        discardCandidate();controls();
     });
     connect(patterns,&PatternDatasetWidget::picked,this,[this]{if(!busy())controls();});
     connect(saved,&QTableWidget::cellDoubleClicked,this,[this](int i,int){displayRun(i);monitor->tabs->setCurrentIndex(0);});
-    connect(saved,&QTableWidget::itemSelectionChanged,this,[this]{
+    auto compareRuns=[this]{
         auto selected=saved->selectionModel()->selectedRows();
         if(selected.size()==1) displayRun(selected.first().row());
         if(selected.size()<2){
@@ -442,31 +463,22 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
             .arg(int(last.history.size())-int(base.history.size())).arg(last.effective-base.effective));
         if(!runsComparison)return;
         experiments::ComparisonData data;
-        data.note=trText("Δ вычислены относительно первого выделенного запуска (#%1).","Δ values relative to the first selected run (#%1).").arg(idx.front()+1);
+        QStringList rules;
+        data.note=trText("Δ относительно запуска № %1.","Δ relative to run #%1.").arg(idx.front()+1);
         data.columns=QStringList{trText("Запуск","Run"),trText("Модель","Model"),trText("Время, с","Time, s"),
-                      trText("Δ время, с","Δ time, s"),"N",trText("Эфф.","Eff."),"D","S",trText("Тест","Test")};
+                      trText("Δ время, с","Δ time, s"),"N",trText("Эфф.","Eff."),"D","S",trText("Тест • по ID","Test by ID"),
+                      trText("Правило","Rule")};
         experiments::ComparisonPlot dtPlot,duPlot;
         dtPlot.title=trText("Сходимость: ошибка времени Δt, мс","Convergence: timing error Δt, ms");
         duPlot.title=trText("Сходимость: ошибка амплитуды ΔU","Convergence: amplitude error ΔU");
         for(int rIndex:idx){
             const auto& r=runs.at(rIndex).result;
             const QString tag=QString("#%1 ").arg(rIndex+1)+qs(r.pattern.empty()?r.id:r.pattern);
-            int testTotal=0,testOk=0;
-            for(const auto& resp:r.responses){
-                if(resp.pattern.split!=Split::Test)continue;
-                ++testTotal;
-                const auto winners=resp.decision(r.prototypeIds.size()<=1 && r.labels.size()<=1?Rule::Native:Rule::Native);
-                if(r.prototypeIds.size()<=1 && r.labels.size()<=1){
-                    const bool expect=resp.pattern.role==Role::Target && (r.labels.empty() || resp.pattern.label==r.labels[0]);
-                    if(expect==!winners.empty())++testOk;
-                }else if(winners.size()==1 && winners.front()<int(r.labels.size()) && r.labels[winners.front()]==resp.pattern.label){
-                    ++testOk;
-                }
-            }
-            const QString testText=testTotal?QString("%1/%2 (%3%)").arg(testOk).arg(testTotal).arg(num(100.*testOk/testTotal,3)):QStringLiteral("—");
+            const auto test=evaluateTest(r,Rule(monitor->decision->currentIndex()));
+            if(test.total && !rules.contains(test.name()))rules.append(test.name());
             data.rows.append(QStringList{tag,qs(r.backend),num(r.seconds),rIndex==idx.front()?QStringLiteral("0"):num(r.seconds-base.seconds),
                               QString::number(r.history.size()),QString::number(r.effective),
-                              numbers(r.finalStructure.lengths),numbers(r.finalStructure.synapses),testText});
+                              numbers(r.finalStructure.lengths),numbers(r.finalStructure.synapses),test.score(),test.name()});
             if(!r.history.empty()){
                 QVector<double> dt,du;
                 dt.reserve(int(r.history.size()));du.reserve(int(r.history.size()));
@@ -476,11 +488,18 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
             }
         }
         if(!dtPlot.series.empty()){data.plots.append(dtPlot);data.plots.append(duPlot);}
+        if(!rules.isEmpty())
+            data.note+=trText(" Тест • последний ответ каждого ID • "," Test • latest response per ID • ")+rules.join(" / ");
         runsComparison->display(data);
         runsComparison->show();
-    });
-    connect(monitor->decision,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
-        if(currentRun>=0) monitor->showResponses(runs.at(currentRun).result);
+    };
+    connect(saved,&QTableWidget::itemSelectionChanged,this,compareRuns);
+    connect(monitor->decision,qOverload<int>(&QComboBox::currentIndexChanged),this,[this,compareRuns]{
+        if(currentRun<0)return;
+        auto& run=runs.at(currentRun);
+        run.testRule=Rule(monitor->decision->currentIndex());
+        monitor->showResponses(run.result);
+        if(saved->selectionModel()->selectedRows().size()>1)compareRuns();
     });
     monitor->responsePicked=[this](int i) {
         if(currentRun<0 || i<0 || i>=int(runs.at(currentRun).result.responses.size())) return;
@@ -660,7 +679,7 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
     context=value;
     project=projectPath(app);configs=configPath(app);
     patterns->setDirectory(configs);
-    repeatJobs.clear();
+    lastTraining={};
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
     guard([&]{
         reload();
@@ -952,8 +971,8 @@ void StructuralTrainingWorkspace::controls()
     checkButton->setEnabled(loaded && idle && !view.training && view.kind!=ModelKind::PCA);
     restore->setEnabled(idle && !rollback.isEmpty());
     report->setEnabled(idle && currentRun>=0 && !runs.at(currentRun).after.isEmpty());
-    repeat->setEnabled(canTrain && idle && !repeatJobs.empty());
-    apply->setEnabled(idle && candidate.has_value() && liveRun==currentRun);
+    repeat->setEnabled(canTrain && idle && !lastTraining.jobs.empty());
+    apply->setEnabled(idle && candidate.has_value() && candidateRun==liveRun && liveRun==currentRun);
     saved->setEnabled(idle);criterion->setEnabled(idle);fpr->setEnabled(idle);sweepFactors->setEnabled(idle);
     patterns->setEnabled(!consoleProcess); params->setEnabled(!consoleProcess);
     const bool nativeActive=protocol->currentData()=="native";
@@ -1111,7 +1130,7 @@ void StructuralTrainingWorkspace::training(int row,int group)
     const auto selected=patterns->selection();
     data.validate();
     auto request=params->request();
-    candidate.reset();
+    discardCandidate();
     auto response=[&](const SpikePattern& p,QString stage,bool finish) {
         auto neutral=study.value("neutral").toObject();
         if(stage=="control" && !neutral.isEmpty())
@@ -1189,7 +1208,17 @@ void StructuralTrainingWorkspace::training(int row,int group)
         }
     }
     snapshot();
-    repeatJobs.assign(queue.begin(),queue.end());
+    // Capture the complete request before the first tick. Editing the table
+    // or the verification window later must not change any stage of Repeat.
+    for(auto& job:queue) if(!job.training){
+        job.window=job.stage=="neutral"?study["neutral"].toObject()["window"].toDouble():params->window();
+        job.output=request.config.outputThreshold;
+    }
+    lastTraining.jobs.assign(queue.begin(),queue.end());
+    lastTraining.dataset=data;
+    lastTraining.before=rollback;
+    lastTraining.step=rollbackStep;
+    lastTraining.conditions=study.isEmpty()?QJsonObject():conditions(params->request(),data,protocol->currentIndex(),view);
     monitor->tabs->setCurrentIndex(0);
     schedule();
 }
@@ -1241,18 +1270,21 @@ void StructuralTrainingWorkspace::calibrate()
     thresholdInfo->setText(trText("Измерение без выходного импульса","Measuring below firing threshold"));
     networkCalibration=view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike;
     tuneOutput=networkCalibration && sweepAxis->currentIndex()==1;
-    candidateOutput=params->outputThreshold();
+    // A sweep must leave the other threshold on the trained model intact,
+    // including when a different value has been typed for a future run.
+    candidateOutput=tuneOutput?params->outputThreshold():view.config.outputThreshold;
+    candidateBase=tuneOutput?candidateOutput:params->threshold();
     if(networkCalibration)
     {
         thresholdInfo->setText(trText("Проверка выходов сети на калибровочных строках","Evaluating network on the calibration split"));
-        const auto base=tuneOutput?candidateOutput:params->threshold();
+        const auto base=candidateBase;
         for(const auto& token:sweepFactors->text().simplified().split(' '))
         {
             double v=number(token)*base;
             require(v>0 && qIsFinite(v),trText("Нужен положительный множитель","Use positive factors"));
             for(auto& row:data.rows)
                 if(row.split==Split::Calibration)
-                    queue.push_back({{},row,"network-calibration",tuneOutput?params->threshold():v,false,tuneOutput?v:candidateOutput});
+                    queue.push_back({{},row,"network-calibration",tuneOutput?view.config.threshold:v,false,tuneOutput?v:candidateOutput});
         }
     }
     else for(auto& row:data.rows)
@@ -1261,7 +1293,22 @@ void StructuralTrainingWorkspace::calibrate()
     require(!queue.empty(),trText("Нет калибровочных строк","No calibration rows"));
     snapshot();
     activateLiveRun();
+    candidateRun=liveRun;
     schedule();
+}
+void StructuralTrainingWorkspace::discardCandidate()
+{
+    if(!candidate)return;
+    candidate.reset();
+    apply->setEnabled(false);
+    scores->setRowCount(0);
+    thresholdInfo->setText(trText("Условия изменились. Подбери порог заново.","Settings changed. Recalculate the threshold."));
+}
+QString StructuralTrainingWorkspace::thresholdChange() const
+{
+    const QString target=networkCalibration?sweepAxis->currentText():trText("Рабочий порог","Recognition threshold");
+    const auto previous=tuneOutput?view.config.outputThreshold:view.config.threshold;
+    return QString("%1 • %2 → %3").arg(target,num(previous,12),num(tuneOutput?candidateOutput:*candidate,12));
 }
 void StructuralTrainingWorkspace::estimate()
 {
@@ -1282,7 +1329,14 @@ void StructuralTrainingWorkspace::showScores(const std::vector<ThresholdScore>& 
         cell(scores,i,0,num(v.threshold,10));cell(scores,i,1,QString::number(v.tp));
         cell(scores,i,2,QString::number(v.tn));cell(scores,i,3,QString::number(v.fp));
         cell(scores,i,4,QString::number(v.fn));cell(scores,i,5,num(v.balanced()));
-        if(v.threshold==best) scores->selectRow(i);
+        if(v.threshold==best){
+            for(int j=0;j<scores->columnCount();++j){
+                auto* item=scores->item(i,j);
+                item->setBackground(scores->palette().highlight());
+                item->setForeground(scores->palette().highlightedText());
+            }
+            scores->scrollToItem(scores->item(i,0));
+        }
     }
     scores->resizeColumnsToContents();
  }
@@ -1308,10 +1362,10 @@ void StructuralTrainingWorkspace::scoreNetwork()
     showScores(scores,-1);
     auto best=choose(scores,Criterion(criterion->currentIndex()),fpr->value()*.01);
     showScores(scores,best.threshold);
-    candidate=tuneOutput?params->threshold():best.threshold;
+    candidate=tuneOutput?view.config.threshold:best.threshold;
     if(tuneOutput) candidateOutput=best.threshold;
-    thresholdInfo->setText(trText("По каждому выходу отдельно • лучший порог %1, BA %2",
-        "One versus rest per output • best threshold %1, BA %2").arg(num(best.threshold,10)).arg(num(best.balanced())));
+    thresholdInfo->setText(thresholdChange()+trText(" • По каждому выходу отдельно • BA %1",
+        " • One versus rest per output • BA %1").arg(num(best.balanced())));
 }
 void StructuralTrainingWorkspace::activateLiveRun()
 {
@@ -1322,6 +1376,7 @@ void StructuralTrainingWorkspace::activateLiveRun()
 void StructuralTrainingWorkspace::schedule()
 {
     started=false;paused=false;stepping=false;
+    repeating=false;
     plannedJobs=int(queue.size());finishedJobs=0;
     if(!queue.empty() && queue.front().stage=="calibration")plannedJobs*=2;
     if(!nativeRunning){stageProgress.clear();showSteps(true);}
@@ -1333,10 +1388,13 @@ void StructuralTrainingWorkspace::schedule()
 void StructuralTrainingWorkspace::addRun()
 {
     SavedExperiment record;
+    const bool trainingJob=!queue.empty() && queue.front().training.has_value();
+    record.dataset=trainingJob?lastTraining.dataset:patterns->data();
     if(!study.isEmpty()){
         record.study=study;record.console=consoleStages;
-        record.conditions=conditions(params->request(),patterns->data(),protocol->currentIndex(),view);
-        if(!queue.empty() && queue.front().training){
+        record.conditions=trainingJob?lastTraining.conditions:
+            conditions(params->request(),record.dataset,protocol->currentIndex(),view);
+        if(trainingJob){
             auto& job=*queue.front().training;
             record.conditions["initial"]=int(job.initial);
             // Only a study with a designated target can train on the wrong first example.
@@ -1345,10 +1403,10 @@ void StructuralTrainingWorkspace::addRun()
                 record.conditions["dataset"]="other";
         }
     }
+    record.testRule=Rule(monitor->decision->currentIndex());
     record.subject=context.componentClassName;
     record.before=QByteArray::fromStdString(session->save());
     record.initialModel=QByteArray::fromStdString(session->save(true));
-    record.dataset=patterns->data();
     record.trained=view;
     record.result.id=runId().toStdString();
     record.result.backend=context.componentClassName.toStdString();
@@ -1383,7 +1441,7 @@ void StructuralTrainingWorkspace::beginJob()
     }
     else
     {
-        const double duration=job.stage=="neutral"?study["neutral"].toObject()["window"].toDouble():job.stage=="panel"?.6:params->window();
+        const double duration=job.window>0?job.window:job.stage=="neutral"?study["neutral"].toObject()["window"].toDouble():job.stage=="panel"?.6:params->window();
         monitor->setPresentation(true);
         monitor->setAcquisition(0);
         checkWindow=duration;
@@ -1492,7 +1550,8 @@ void StructuralTrainingWorkspace::finishJob()
             if(criterion->currentIndex()!=2 || fp<=negative*fpr->value()*.01) candidate=job.threshold;
             thresholdInfo->setText(trText("Реальная проверка • верно %1 из %2, ложных %3. Кандидат %4.",
                 "Actual spikes • correct %1 of %2, false positives %3. Candidate %4.")
-                .arg(correct).arg(calibration.size()).arg(fp).arg(num(job.threshold,10)));
+                .arg(correct).arg(calibration.size()).arg(fp).arg(num(job.threshold,10))+
+                (candidate?" "+thresholdChange():QString()));
         }
         run.path.clear();
         run.result.responses.push_back(std::move(response));
@@ -1506,7 +1565,8 @@ void StructuralTrainingWorkspace::finishJob()
         timer->stop();stepping=paused=false;
         progress->setValue(1000);
         const auto& r=run.result;
-        setStatus("complete",trText("Готово   •   обучение %1   •   итераций %2   •   эффективных %3",
+        setStatus("complete",(repeating?trText("Повтор по снимку • ","Repeated from snapshot • "):QString())+
+            trText("Готово   •   обучение %1   •   итераций %2   •   эффективных %3",
             "Complete   •   training %1   •   iterations %2   •   effective %3")
             .arg(elapsedText(r.seconds)).arg(r.history.size()).arg(r.effective)+
             (view.normalizationLimited?trText("   •   достигнут предел нормализации","   •   normalization limited"):""));
@@ -1563,6 +1623,7 @@ void StructuralTrainingWorkspace::displayRun(int i)
 void StructuralTrainingWorkspace::saveReport(const QString& path)
 {
     require(currentRun>=0 && !runs.at(currentRun).after.isEmpty(),trText("Нет эксперимента","No experiment"));
+    runs.at(currentRun).testRule=Rule(monitor->decision->currentIndex());
     saveExperiment(runs.at(currentRun),path,fullTraces->isChecked());
     emit archiveSaved(filePath(path,"experiment.json"));
 }
@@ -1572,6 +1633,7 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
     currentRun=int(runs.size())-1;
     auto& run=runs.at(currentRun);
     run.study=displayStudy(run.study,configs);
+    monitor->decision->setCurrentIndex(int(run.testRule));
     if(!run.study.isEmpty() && study.isEmpty())configureStudy(run.study);
     refreshRuns();displayRun(currentRun);
     monitor->tabs->setCurrentIndex(5);
@@ -1600,7 +1662,7 @@ void StructuralTrainingWorkspace::AClearInterface()
     nativeRunning=false;
     timer->stop();releaseChannel();
     loaded=false;started=paused=stepping=false;
-    queue.clear();repeatJobs.clear();session.reset();
+    queue.clear();lastTraining={};session.reset();
     UVisualControllerWidget::AClearInterface();
 }
 
@@ -1615,7 +1677,7 @@ bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
         run.result=session->result();run.result.id=id;run.result.complete=false;
     }
     timer->stop();releaseChannel();
-    started=paused=stepping=false;queue.clear();repeatJobs.clear();
+    started=paused=stepping=false;queue.clear();lastTraining={};
     rollback.clear();rollbackRun=-1;
     nativeInitial.clear();nativeRan=false;
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());

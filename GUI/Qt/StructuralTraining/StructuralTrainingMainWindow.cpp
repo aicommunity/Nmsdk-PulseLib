@@ -309,7 +309,7 @@ void StructuralTrainingMainWindow::wizard(QString key)
     }else if(dataSource.currentIndex()==3){
         auto src=QFileDialog::getOpenFileName(this,trText("Набор данных","Dataset"),{},"Data (*.json *.csv *.tsv)");
         if(src.isEmpty())return;
-        dataset=decodeDataset(readFile(src),.001);
+        if(!previewPatternImport(this,readFile(src),.001,dataset))return;
     }
     dataset.validate();
     auto file=copyTrainingTemplate(&app,key);
