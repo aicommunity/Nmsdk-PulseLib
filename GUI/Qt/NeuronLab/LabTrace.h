@@ -93,12 +93,22 @@ struct Trace {
         return "a.u.";
     }
     double time(int i,int col) const {return val(i,timeColumns.value(col,1));}
-    QVector<double> events(int c,double from,double to,bool end=false) const {
+    int offsetColumn(int c,bool end=false)const{
+        if(!spikes(c))return -1;
+        auto path=names.value(c).section('.',0,-2);
+        int off=col(path+QString(".SwitchOffset[%1]").arg(end?1:0));
+        return off<0&&!end?col(path+".Output[2]"):off;
+    }
+    double observedFrom(int c)const{return offsetColumn(c)>=2?val(0,0):time(0,c);}
+    double observedTo(int c)const{return time(count()-1,c);}
+    QString clockName(int c)const{
+        return offsetColumn(c)>=2?"t0 + δ":names.value(timeColumns.value(c,1));
+    }
+    QVector<double> events(int c,double from,double to,bool end=false,QVector<int>* rows=nullptr) const {
         QVector<double> result;
         if(c<2||c>=names.size()||(!input(c)&&!spikes(c)))return result;
-        const auto key=names[c],path=key.section('.',0,-2);
-        int off=spikes(c)?col(path+QString(".SwitchOffset[%1]").arg(end?1:0)):-1;
-        if(!end && off<0 && spikes(c))off=col(path+".Output[2]");
+        const auto key=names[c];
+        const int off=offsetColumn(c,end);
         const bool flag=key.endsWith(".Output[1]") || key.endsWith(".EventCount");
         for(int i=0;i<count();++i){
             const auto v=val(i,c),prior=i?val(i-1,c):0;
@@ -110,7 +120,7 @@ struct Trace {
                 if(flag?(end||v<=0):(end?!(prior>0&&v<=0):!(v>0&&prior<=0)))continue;
                 t=time(i,c);
             }
-            if(t>=from && t<to)result.append(t);
+            if(t>=from && t<to){result.append(t);if(rows)rows->append(i);}
         }
         return result;
     }

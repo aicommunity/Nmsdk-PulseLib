@@ -31,6 +31,7 @@ QJsonObject NeuronLabWorkspace::snapshot()const{
         {"keys",editor.watch->text()},{"column",cmp.signal->currentText()},{"reference",cmp.other->currentText()},
         {"stimulus",cmp.input->currentText()},{"node",selection},{"cursor",cursor->value()},{"zoom",cmp.zoom->isChecked()},
         {"view",view->currentIndex()},{"overlay",cmp.overlay->isChecked()},{"cpuNs",double(cpu)}};
+    data["coverage"]=cmp.coverage->text();
     data["runId"]=current().id;data["referenceId"]=reference.id;
     data["columnIndex"]=channel();data["referenceIndex"]=referenceChannel(channel());
     QJsonObject pairs;
@@ -277,6 +278,7 @@ void NeuronLabWorkspace::exportData(QString type){
         report+="<p>"+notes->toPlainText().toHtmlEscaped()+"</p><p>"+t.names.value(c).toHtmlEscaped();
         if(r>=2)report+=" / "+reference.names.value(r).toHtmlEscaped();
         report+="</p>";
+        report+="<p>"+cmp.coverage->text().toHtmlEscaped().replace("\n","<br>")+"</p>";
         report+=diagram->report()+image(plot)+htmlTable(cmp.results);
         report+="<p>t0 → t1 · RMSE · Δt ±0.25 ms · ISI ≤ 20 ms</p>";
         report+="<pre>"+article.text->toPlainText().toHtmlEscaped()+"</pre>";

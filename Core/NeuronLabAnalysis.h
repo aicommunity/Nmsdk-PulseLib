@@ -22,8 +22,10 @@ struct NeuronSeriesRunner {
 struct Measurement {
     double minimum=NAN,maximum=NAN,peak=NAN,latency=NAN,frequency=NAN,isiRate=NAN,width=NAN,
         rms=NAN,maxError=NAN,relative=NAN,interval=NAN,attenuation=NAN,phase=NAN;
-    double peakDelay=NAN;
-    int count=0,missed=0,extra=0,burst=0;
+    double peakDelay=NAN,commonFirst=NAN,commonLast=NAN;
+    // A missing observation interval is distinct from a silent recording.
+    double missed=NAN,extra=NAN;
+    int count=0,burst=0,matched=0,interpolated=0;
 };
 template<typename Trace> Measurement measure(const Trace& a,int c,double from,double to,const Trace* other=nullptr,
                            int ref=-1,int stimulus=-1,double tolerance=.00025,double gap=.02){
@@ -54,9 +56,11 @@ template<typename Trace> Measurement measure(const Trace& a,int c,double from,do
         if(j<int(off.size()) && (k+1==int(times.size())||off[j]<=times[k+1])){width+=off[j++]-times[k];++pairs;}
     }
     if(pairs)r.width=width/pairs;
-    const bool compare=other&&ref>=2&&a.unit(c)==other->unit(ref);
-    double sum=0,norm=0,maxErr=0,lo=INFINITY,hi=-INFINITY;int matched=0;double referencePeak=NAN;
     const bool binary=a.input(c)||a.spikes(c);
+    const bool compare=other&&other->count()&&ref>=2&&a.unit(c)==other->unit(ref)
+        &&binary==(other->input(ref)||other->spikes(ref));
+    double sum=0,norm=0,maxErr=0,lo=INFINITY,hi=-INFINITY,referencePeak=NAN;
+    double pairedMin=INFINITY,pairedMax=-INFINITY,pairedPeak=NAN;
     int h=0;
     for(int i=0;i<a.count();++i){
         double t=a.time(i,c),v=a.val(i,c);
@@ -74,19 +78,32 @@ template<typename Trace> Measurement measure(const Trace& a,int c,double from,do
             w+=(other->val(h-1,ref)-w)*(u-t)/(u-b);
         }
         if(!std::isfinite(w))continue;
+        // Preserve the local extrema, but compare only the matched sample pairs.
+        if(!r.matched)r.commonFirst=t;
+        r.commonLast=t;
+        if(u>t+1e-12)++r.interpolated;
+        if(v>pairedMax)pairedPeak=t;
+        pairedMin=std::min(pairedMin,v);pairedMax=std::max(pairedMax,v);
         if(w>hi)referencePeak=t;
         lo=std::min(lo,w);hi=std::max(hi,w);
-        maxErr=std::max(maxErr,std::abs(v-w));sum+=(v-w)*(v-w);norm+=w*w;++matched;
+        maxErr=std::max(maxErr,std::abs(v-w));sum+=(v-w)*(v-w);norm+=w*w;++r.matched;
     }
-    if(matched){
-        r.peakDelay=r.peak-referencePeak;
-        r.rms=std::sqrt(sum/matched);r.maxError=maxErr;
+    if(r.matched){
+        r.peakDelay=pairedPeak-referencePeak;
+        r.rms=std::sqrt(sum/r.matched);r.maxError=maxErr;
         if(norm>0)r.relative=std::sqrt(sum/norm);
-        if(hi>lo)r.attenuation=(r.maximum-r.minimum)/(hi-lo);
+        if(hi>lo)r.attenuation=(pairedMax-pairedMin)/(hi-lo);
     }
     if(compare&&binary){
-        auto ev=other->events(ref,from,to);int p=0;
+        const auto start=std::max({from,a.observedFrom(c),other->observedFrom(ref)});
+        const auto end=std::min({a.observedTo(c),other->observedTo(ref),to});
+        if(end<start||start>=to)return r;
+        // Both traces must be observed before an unmatched event can be counted.
+        r.commonFirst=start;r.commonLast=end;r.missed=r.extra=0;
+        const auto limit=std::min(to,std::nextafter(end,INFINITY));
+        auto ev=other->events(ref,start,limit);int p=0;
         for(auto t:times){
+            if(t<start||t>=limit)continue;
             while(p<int(ev.size())&&ev[p]<t-tolerance){++p;++r.missed;}
             if(p<int(ev.size()) && ev[p]<=t+tolerance)++p;else ++r.extra;
         }

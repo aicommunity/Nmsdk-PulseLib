@@ -121,6 +121,8 @@ void NeuronLabWorkspace::setupWork(){
     auto results=panel(tabs,trLab("Итоги","Results"));
     cmp.results=grid({trLab("Показатель","Metric"),trLab("Значение","Value")});
     cmp.results->horizontalHeader()->resizeSection(0,200);cmp.results->setMinimumHeight(220);results->addWidget(cmp.results,3);
+    cmp.coverage=wrap();cmp.coverage->setTextFormat(Qt::PlainText);cmp.coverage->setObjectName("comparisonCoverage");
+    cmp.coverage->hide();results->addWidget(cmp.coverage);
     notes=new QPlainTextEdit;notes->setPlaceholderText(trLab("Комментарии исследователя…","Notes…"));results->addWidget(notes,1);
     connect(notes,&QPlainTextEdit::textChanged,this,[this]{changed=true;});
     forms=new QWidget;auto body=new QVBoxLayout(forms);body->setContentsMargins(0,0,0,0);body->setSpacing(3);panels->addWidget(forms);
@@ -192,6 +194,7 @@ void NeuronLabWorkspace::setupWork(){
     for(auto box:{cmp.group,cmp.signal,cmp.input,cmp.other})box->setMinimumWidth(48);
     body->addWidget(signalsBar);
     info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
+    for(auto* box:{series.metric,series.response})connect(box,&QComboBox::currentTextChanged,this,[this]{updateSeriesMetrics();});
     auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
     button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
     button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process && cursor->maximum()>0){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}},"replayToggle");
@@ -217,7 +220,11 @@ void NeuronLabWorkspace::setupWork(){
     });
     connect(cmp.input,&QComboBox::currentTextChanged,this,[this]{metrics();});
     for(auto box:{cmp.left,cmp.right})connect(box,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this]{metrics();});
-    for(auto box:{cmp.zoom,cmp.overlay,cmp.difference})connect(box,&QCheckBox::toggled,this,[this]{plot->update();});
+    for(auto box:{cmp.zoom,cmp.difference})connect(box,&QCheckBox::toggled,this,[this]{
+        if(!cmp.difference->isEnabled())cmp.difference->setChecked(false);
+        plot->update();
+    });
+    connect(cmp.overlay,&QCheckBox::toggled,this,[this]{metrics();});
     connect(duration,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double stop){
         if(!process&&stop>0 && series.index<0){cmp.right->setValue(stop);if(cmp.left->value()>=stop)cmp.left->setValue(0);}
     });
@@ -343,7 +350,8 @@ void NeuronLabWorkspace::setStatus(QString text){status->setText(text.simplified
 void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int initialView){
     require(!process,"Running");
     saveDraft();
-    diagram->reset();clearRun();series.family->setChecked(false);series.response->clear();series.plan={};series.folder.clear();series.rows->setRowCount(0);series.chart->update();
+    diagram->reset();clearRun();series.family->setChecked(false);series.response->clear();series.plan={};series.folder.clear();series.rows->setRowCount(0);
+    series.rows->setHorizontalHeaderLabels({"X","Y","№",trLab("Итог","Value")});series.chart->update();
     expandArticleProperties(p);
     original=p.clone();model=p.clone();card=entry;notes->clear();editor.watch->clear();cmp.input->clear();cmp.signal->clear();cmp.zoom->setChecked(false);editor.undo.clear();editor.redo.clear();
     rate->setValue(model.hz);duration->setValue(card["seconds"].toDouble(.2)*1000);
@@ -514,6 +522,14 @@ void NeuronLabWorkspace::lines(){
             auto components=record.meta["components"].toObject();
             for(auto key:paths(model.model))require(components.contains(key),"Missing component · "+key);
             require(record.hz==model.hz,"Clock mismatch");
+            if(series.index>=0){
+                const auto key=series.plan["channel"].toString();
+                const int c=record.col(key);
+                require(c>=2,trLab("Собранная модель не записывает %1.","The assembled model does not record %1.").arg(key));
+                const int metric=series.plan["metric"].toInt();
+                if((metric>=3&&metric<=6)||metric==8)
+                    require(record.input(c)||record.spikes(c),trLab("Нужен импульсный отклик.","A spike output is required."));
+            }
             auto actual=Project::parse(load(directory+"/assembled.xml"));
             diagram->setAssembled(actual);
             auto pairKey=[](Link l){return l.a+"."+l.port+" → "+l.b+"."+l.input;};
@@ -641,20 +657,57 @@ void NeuronLabWorkspace::seek(double seconds){cursor->setValue(current().index(s
 void NeuronLabWorkspace::moveEvent(int direction){
     auto& t=current();int c=channel();
     if(!t.spikes(c)&&!t.input(c))c=t.col(cmp.input->currentText());
-    auto events=t.events(c,0,1e10);if(direction<0)std::reverse(events.begin(),events.end());
-    for(auto time:events){
-        int next=t.index(time+1e-12);if(direction*(next-cursor->value())>0){cursor->setValue(next);return;}
-    }
+    QVector<int> rows;
+    t.events(c,0,1e10,false,&rows);
+    if(direction<0)std::reverse(rows.begin(),rows.end());
+    for(int next:rows)if(direction*(next-cursor->value())>0){cursor->setValue(next);return;}
 }
 void NeuronLabWorkspace::metrics(){
     auto& t=current();int c=channel();stim.line->update();cmp.results->setRowCount(0);scheme->update();plot->update();cmp.summary->clear();
-    if(!t.count()||c<2||right()<=left()){info->clear();return;}
+    updateSeriesMetrics();
+    cmp.coverage->clear();
+    if(!t.count()||c<2||right()<=left()){
+        info->clear();cmp.coverage->hide();cmp.difference->setChecked(false);cmp.difference->setEnabled(false);return;
+    }
     bool events=t.spikes(c)||t.input(c);
     auto last=t.val(t.count()-1,1);auto end=qMin(last,right());
     const int r=referenceChannel(c);
     auto m=measure(t,c,left(),end+1e-13,record.count()&&r>=2?&reference:nullptr,r,t.col(cmp.input->currentText()));
     info->setText("t = "+num(timeAt()*1000)+" ms     "+t.names[c]+"  "+num(t.val(cursor->value(),c))+" "+t.unit(c));
-    auto add=[&](QString label,double v){if(std::isfinite(v))row(cmp.results,{label,num(v,10)});};
+    QString local=trLab("Окно [%1 … %2] мс, %3","Window [%1 … %2] ms, %3")
+        .arg(num(left()*1000),num(end*1000),t.clockName(c));
+    QString coverage,reason;
+    const bool comparing=record.count()&&reference.count();
+    if(comparing){
+        if(r<2)reason=trLab("Выберите канал опоры.","Select a reference channel.");
+        else if(t.unit(c)!=reference.unit(r))
+            reason=trLab("Разные единицы (%1 и %2).","Different units (%1 and %2).").arg(t.unit(c),reference.unit(r));
+        else if(events!=(reference.input(r)||reference.spikes(r)))
+            reason=trLab("Разные типы сигналов.","Incompatible signal types.");
+        else if(!std::isfinite(m.commonFirst))
+            reason=trLab("Нет общих отсчётов в выбранном окне.","No shared samples in the selected window.");
+        else{
+            coverage=trLab("Общее окно [%1 … %2] мс, %3 / %4","Common window [%1 … %2] ms, %3 / %4")
+                .arg(num(m.commonFirst*1000),num(m.commonLast*1000),t.clockName(c),reference.clockName(r));
+            coverage+=events?trLab(" · фронты ±0,25 мс"," · edges ±0.25 ms"):
+                trLab(" · пар %1, линейная интерполяция %2"," · %1 pairs, %2 linearly interpolated").arg(m.matched).arg(m.interpolated);
+        }
+    }
+    if(!reason.isEmpty())coverage=reason;
+    const QString detail=coverage.isEmpty()?local:local+"\n"+coverage;
+    cmp.coverage->setText(detail);cmp.coverage->show();
+    // With only an archive open, allow choosing a display mode for the next run.
+    const bool delta=!record.count()||(comparing&&m.matched>0&&cmp.overlay->isChecked());
+    cmp.difference->setEnabled(delta);
+    if(!delta)cmp.difference->setChecked(false);
+    cmp.difference->setToolTip(!reason.isEmpty()?reason:events?
+        trLab("Для разрядов сравниваются события.","Spike signals use event matching."):
+        trLab("Разность непрерывных сигналов при включённой опоре.","Continuous signal difference with the reference enabled."));
+    auto add=[&](QString label,double v){
+        if(!std::isfinite(v))return;
+        row(cmp.results,{label,num(v,10)});
+        cmp.results->item(cmp.results->rowCount()-1,1)->setToolTip(detail);
+    };
     add("Min · "+t.unit(c),m.minimum);add("Max · "+t.unit(c),m.maximum);add("t max · ms",m.peak*1000);
     QString text="min "+num(m.minimum)+"   max "+num(m.maximum)+"  "+t.unit(c)+"   ·   t max "+num(m.peak*1000)+" ms";
     if(events){
@@ -667,7 +720,8 @@ void NeuronLabWorkspace::metrics(){
         }
     }
     add("Δt max · ms",m.peakDelay*1000);add("RMSE",m.rms);add("L2 / L2 ref · %",m.relative*100);add("max |Δ|",m.maxError);add("ΔV / ΔV ref",m.attenuation);
-    if(std::isfinite(m.rms))text+="   ·   RMSE "+num(m.rms,5)+(t.hz!=reference.hz||reference.meta.value("irregular").toBool()?trLab(" (интерполяция)"," (interpolated)"):"");
-    cmp.summary->setText(text);cmp.summary->setToolTip(text);
+    if(std::isfinite(m.rms))text+="   ·   RMSE "+num(m.rms,5)+(m.interpolated?trLab(" (интерполяция)"," (interpolated)"):"");
+    if(!reason.isEmpty())text=reason+"   ·   "+text;
+    cmp.summary->setText(text);cmp.summary->setToolTip(text+"\n"+detail);
 }
 }

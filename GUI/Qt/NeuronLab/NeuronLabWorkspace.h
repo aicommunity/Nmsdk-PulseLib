@@ -40,7 +40,7 @@ struct ExperimentComparisonWidget {
     QString runId,referenceId,preferredSignal;
     QMap<QString,QString> references;
     QDoubleSpinBox *left,*right;
-    QLabel* summary;
+    QLabel *summary,*coverage;
     QCheckBox *overlay,*zoom,*difference;
     QPushButton* pinRef=nullptr;
     QTableWidget* results;
@@ -72,6 +72,7 @@ struct ExperimentSeriesWidget {
     QWidget* chart;
     QCheckBox* family;
     QLabel* planSummary=nullptr;
+    std::function<void()> refreshPreview;
     QVector<QVector<QPointF>> curves;
     QStringList curveLabels;
 };
@@ -210,6 +211,8 @@ public:
     void applyStimulus();
     void setupSeries();
     void seriesPreset();
+    QString seriesMetricIssue(int metric)const;
+    void updateSeriesMetrics();
     void startSeries();
     void runPoint();
     void pointFinished(bool);

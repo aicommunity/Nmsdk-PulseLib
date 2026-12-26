@@ -17,12 +17,18 @@ QVector<double> range(QString data,int kind){
 }
 class SeriesChart final:public QWidget{
     NeuronLabWorkspace& w;
-    QVector<QPointF> points;
+    struct Hit{QRectF area;QVector<int> rows;};
+    QVector<Hit> hits;
+    bool heat=false;
 public:
-    explicit SeriesChart(NeuronLabWorkspace& host):w(host){setMinimumHeight(124);}
+    explicit SeriesChart(NeuronLabWorkspace& host):w(host){
+        setMinimumHeight(124);
+        setToolTip(trLab("×N — число совпадающих точек. Показан выбранный или последний повтор. Нажмите для выбора повтора.",
+                         "×N marks coincident points. The selected or last repeat is shown. Click to select a repeat."));
+    }
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.fillRect(rect(),palette().base());p.setRenderHint(QPainter::Antialiasing);
-        points.clear();
+        hits.clear();
         if(w.series.family->isChecked()&&!w.series.curves.empty()){
             const int fh=p.fontMetrics().height();
             QRectF r=rect().adjusted(48,fh+6,-14,-fh-8);
@@ -69,14 +75,17 @@ public:
         std::sort(xs.begin(),xs.end());std::sort(ys.begin(),ys.end());
         const int fh=p.fontMetrics().height();
         const int topPad=fh+8,botPad=fh+10;
-        const bool heat=ys.size()>1;
+        heat=ys.size()>1;
         const int rightPad=heat?22:16;
         int dx=qMax(10,width()-48-rightPad),dy=qMax(10,height()-topPad-botPad);
         const auto xName=w.series.plan["x"].toString().section('.',-1);
         const auto yName=w.series.plan["y"].toString().section('.',-1);
         const auto metricName=w.series.plan["label"].toString();
         p.setPen(palette().text().color());
-        const auto title=heat?(metricName+"  ("+yName+" / "+xName+")"):metricName;
+        auto title=heat?(metricName+"  ("+yName+" / "+xName+")"):metricName;
+        const int selected=w.series.rows->currentRow();
+        if(selected>=0 && selected<list.size() && w.series.plan["repeats"].toInt()>1)
+            title+=trLab(" · повтор %1"," · repeat %1").arg(list.at(selected).toObject()["repeat"].toInt());
         p.drawText(QRect(48,1,dx,fh+2),Qt::AlignLeft,p.fontMetrics().elidedText(title,Qt::ElideRight,dx));
         p.drawText(4,topPad+fh-2,num(heat?ys.last():high,4));p.drawText(4,height()-botPad,num(heat?ys.first():low,4));
         p.drawText(48,height()-3,num(xs.first(),4));
@@ -90,26 +99,63 @@ public:
             }
         }
         p.setPen(QPen(QColor("#128985"),1.8));QPointF prev;
-        for(auto elem:list){
-            auto obj=elem.toObject();double x=obj["x"].toDouble(),y=obj["y"].toDouble(),v=obj["value"].toDouble();
+        QMap<QPair<double,double>,QVector<int>> groups;
+        for(int i=0;i<list.size();++i){
+            const auto obj=list[i].toObject();
+            if(!obj["value"].isDouble()||!obj["done"].toBool())continue;
+            groups[qMakePair(obj["x"].toDouble(),obj[heat?"y":"value"].toDouble())].append(i);
+        }
+        for(int i=0;i<list.size();++i){
+            auto obj=list[i].toObject();double x=obj["x"].toDouble(),y=obj["y"].toDouble(),v=obj["value"].toDouble();
+            if(!obj["value"].isDouble()||!obj["done"].toBool())continue;
+            const auto rows=groups.value(qMakePair(x,heat?y:v));
+            if(i!=(rows.contains(selected)?selected:rows.last()))continue;
+            const int repeats=rows.size();
+            const auto badge=repeats>1?" ×"+QString::number(repeats):QString();
             double norm=high>low?(v-low)/(high-low):.5;
-            if(!obj["value"].isDouble()){points<<QPointF(-100,-100);continue;}
             if(heat){
                 double a=double(dx)/xs.size(),b=double(dy)/ys.size();
                 QRectF cell(48+a*xs.indexOf(x),topPad+b*(ys.size()-1-ys.indexOf(y)),a,b);
-                p.fillRect(cell,QColor::fromHsvF(.55-.48*norm,.77,.85));points<<cell.center();
-                if(a>48&&b>18){p.setPen(Qt::white);p.drawText(cell,Qt::AlignCenter,num(v,4));}
+                p.fillRect(cell,QColor::fromHsvF(.55-.48*norm,.77,.85));hits.append(Hit{cell,rows});
+                if(a>24&&b>18){
+                    p.setPen(Qt::white);
+                    auto label=num(v,4)+badge;
+                    if(p.fontMetrics().horizontalAdvance(label)>a-4)label=badge;
+                    p.drawText(cell,Qt::AlignCenter,label);
+                }
             }else{
                 QPointF q(48+dx*(xs.last()>xs.first()?(x-xs.first())/(xs.last()-xs.first()):.5),topPad+(1-norm)*dy);
-                if(!prev.isNull())p.drawLine(prev,q);p.setBrush(QColor("#128985"));p.drawEllipse(q,4,4);prev=q;points<<q;
+                if(!prev.isNull())p.drawLine(prev,q);p.setBrush(QColor("#128985"));p.drawEllipse(q,4,4);prev=q;
+                hits.append(Hit{QRectF(q.x()-6,q.y()-6,12,12),rows});
+                if(repeats>1)p.drawText(q+QPointF(5,-3),badge);
             }
         }
     }
     void mousePressEvent(QMouseEvent* e)override{
-        if(w.process||points.empty())return;
-        int idx=-1;double best=1e9;
-        for(int i=0;i<points.size();++i){auto d=QLineF(points[i],e->pos()).length();if(d<best&&points[i].x()>0){best=d;idx=i;}}
-        if(idx>=0)w.guard([&]{w.openPoint(idx);});
+        if(w.process||e->button()!=Qt::LeftButton)return;
+        QVector<int> rows;
+        double best=INFINITY;
+        for(const auto& hit:hits){
+            if(!hit.area.contains(e->pos()))continue;
+            const double distance=QLineF(hit.area.center(),e->pos()).length();
+            if(distance<best&&(heat||distance<=6)){rows=hit.rows;best=distance;}
+        }
+        if(rows.isEmpty())return;
+        if(rows.size()==1){w.guard([&]{w.openPoint(rows.first());});return;}
+        auto* menu=new QMenu(this);menu->setObjectName("seriesRepeats");
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        const auto points=w.series.plan["points"].toArray();
+        for(int i:rows){
+            const auto point=points.at(i).toObject();
+            const auto folder=w.series.folder;
+            const auto caption=trLab("Повтор %1 · %2","Repeat %1 · %2")
+                .arg(point["repeat"].toInt()).arg(num(point["value"].toDouble(),10));
+            menu->addAction(caption,this,[this,i,point,folder]{
+                if(w.series.folder==folder&&w.series.plan["points"].toArray().at(i).toObject()==point)
+                    w.guard([&]{w.openPoint(i);});
+            });
+        }
+        menu->popup(e->globalPos());
     }
 };
 }
@@ -158,16 +204,23 @@ void NeuronLabWorkspace::setupSeries(){
                 return;
             }
             const qint64 n=qint64(xv.size())*(k==3?1:yv.size())*s.repeats->value();
-            s.planSummary->setText(trLab("Будет запущено: %1 %2","Planned runs: %1 %2")
+            const bool edited=!s.plan.isEmpty()&&(
+                s.plan["metric"].toInt()!=s.metric->currentIndex()||s.plan["kind"].toInt()!=k||
+                s.plan["x"].toString()!=s.x->currentText()||s.plan["y"].toString()!=s.y->currentText()||
+                s.plan["xs"].toString()!=s.xs->text()||s.plan["ys"].toString()!=s.ys->text()||
+                s.plan["repeats"].toInt()!=s.repeats->value()||
+                (!s.response->currentText().isEmpty()&&s.plan["channel"].toString()!=s.response->currentText()));
+            s.planSummary->setText((edited?trLab("План изменён. ","Edited plan. "):QString())+
+                trLab("Будет запущено: %1 %2","Planned runs: %1 %2")
                 .arg(n).arg(two&&k!=3?QString("(%1 × %2 × %3)").arg(xv.size()).arg(yv.size()).arg(s.repeats->value()):QString()));
         }catch(const std::exception& e){
             s.planSummary->setText(QString::fromUtf8(e.what()));
         }
     };
-    for(auto box:{s.x,s.y,s.kind})connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,[updatePreview]{updatePreview();});
+    for(auto box:{s.x,s.y,s.kind,s.metric,s.response})connect(box,&QComboBox::currentTextChanged,this,[updatePreview]{updatePreview();});
     for(auto edit:{s.xs,s.ys})connect(edit,&QLineEdit::textChanged,this,[updatePreview]{updatePreview();});
     connect(s.repeats,qOverload<int>(&QSpinBox::valueChanged),this,[updatePreview]{updatePreview();});
-    updatePreview();
+    s.refreshPreview=updatePreview;updatePreview();
     auto h=line(l);
     button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries");
     button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries");
@@ -198,12 +251,14 @@ void NeuronLabWorkspace::setupSeries(){
                 series.curves.append(line);
                 auto tag=num(obj["x"].toDouble(),4);
                 if(two)tag+="/"+num(obj["y"].toDouble(),4);
+                if(series.plan["repeats"].toInt()>1)tag+=" #"+QString::number(obj["repeat"].toInt());
                 series.curveLabels.append(tag);
             }
             series.chart->update();
         });
     });
     s.chart=new SeriesChart(*this);l->addWidget(s.chart,2);
+    connect(s.rows,&QTableWidget::currentCellChanged,this,[this]{series.chart->update();});
     connect(s.rows,&QTableWidget::cellDoubleClicked,this,[this](int i,int){guard([&]{openPoint(i);});});
     connect(s.preset,qOverload<int>(&QComboBox::activated),this,[this]{guard([this]{seriesPreset();});});
 }
@@ -307,34 +362,85 @@ void NeuronLabWorkspace::seriesPreset(){
         else for(int i=0;i<cmp.signal->count();++i)if(current().spikes(current().col(cmp.signal->itemText(i)))){cmp.signal->setCurrentIndex(i);break;}
     }
 }
+QString NeuronLabWorkspace::seriesMetricIssue(int metric)const{
+    const auto& t=current();
+    const auto key=series.response->currentText().isEmpty()?cmp.signal->currentText():series.response->currentText();
+    const auto c=t.col(key);
+    // Some generated outputs are only present after the first run, e.g. P14.Signal.
+    const bool generated=key.endsWith(".Signal")&&!node(model.model,key.section('.',0,-2)).isNull();
+    if(c<2&&!generated)return trLab("Выберите записанный отклик.","Select a recorded response.");
+    const bool binary=c<2?generated:(t.input(c)||t.spikes(c));
+    if((metric>=3&&metric<=6)||metric==8){
+        if(!binary)return trLab("Для этого показателя нужен импульсный отклик.","This metric requires a spike signal.");
+        if((metric==6||metric==8)&&t.col(cmp.input->currentText())<2)
+            return trLab("Укажите канал стимула.","Select a stimulus channel.");
+    }
+    if(metric==7||metric==9){
+        const int r=referenceChannel(c);
+        if(binary||r<2||reference.input(r)||reference.spikes(r)||reference.unit(r)!=t.unit(c))
+            return trLab("Нужны непрерывный отклик и опора в одинаковых единицах.",
+                         "Choose a continuous response and reference with matching units.");
+    }
+    return {};
+}
+void NeuronLabWorkspace::updateSeriesMetrics(){
+    auto& s=series;
+    auto* items=qobject_cast<QStandardItemModel*>(s.metric->model());
+    if(!items)return;
+    for(int k=0;k<s.metric->count();++k){
+        auto* item=items->item(k);
+        const auto why=seriesMetricIssue(k);
+        item->setEnabled(why.isEmpty());item->setToolTip(why);
+    }
+    const auto why=seriesMetricIssue(s.metric->currentIndex());
+    s.metric->setToolTip(why);
+}
 void NeuronLabWorkspace::startSeries(){
     auto& s=series;
     require(!process&&!s.x->currentText().isEmpty()&&s.x->currentText()!=s.y->currentText()&&channel()>=2,trLab("Выберите параметры и сигнал.","Select independent axes and a signal."));
+    const auto issue=seriesMetricIssue(s.metric->currentIndex());require(issue.isEmpty(),issue);
+    const auto response=s.response->currentText().isEmpty()?cmp.signal->currentText():s.response->currentText();
+    const int responseIndex=current().col(response);
+    const int referenceIndex=referenceChannel(responseIndex);
     int kind=s.kind->currentIndex();auto x=range(s.xs->text(),kind);
     require(left()<qMin(right(),duration->value()/1000.),trLab("Проверьте границы окна измерения.","Check the measurement interval."));
     bool two=!s.y->currentText().isEmpty();auto y=two?range(s.ys->text(),kind):QVector<double>{0};
     require(kind!=3||(two&&x.size()==y.size()),"X / Y");
     require(qint64(x.size())*(kind==3?1:y.size())*s.repeats->value()<=10000,"Maximum 10000 runs");
     QJsonArray rows;
+    const auto planId=QUuid::createUuid().toString(QUuid::WithoutBraces);
     for(int i=0;i<x.size();++i)for(int j=0;j<(kind==3?1:y.size());++j)for(int r=1;r<=s.repeats->value();++r)
-        rows.append(QJsonObject{{"x",x[i]},{"y",y[kind==3?i:j]},{"repeat",r}});
+        rows.append(QJsonObject{{"x",x[i]},{"y",y[kind==3?i:j]},{"repeat",r},{"id",planId+"-"+QString::number(rows.size())}});
     s.folder=home()+"/Series-"+stamp();model.publish(s.folder+"/model");
     if(reference.count()){
         save(s.folder+"/reference.json",QJsonDocument(reference.meta).toJson());
         save(s.folder+"/reference.bin",QByteArray::fromRawData(reinterpret_cast<const char*>(reference.data.constData()),int(reference.data.size()*8)));
     }
     s.plan={{"x",s.x->currentText()},{"y",s.y->currentText()},{"metric",s.metric->currentIndex()},{"label",s.metric->currentText()},
-        {"channel",s.response->currentText().isEmpty()?cmp.signal->currentText():s.response->currentText()},{"reference",cmp.other->currentText()},{"stimulus",cmp.input->currentText()},
+        {"channel",response},{"reference",reference.names.value(referenceIndex)},{"stimulus",cmp.input->currentText()},
+        {"unit",responseIndex>=2?current().unit(responseIndex):QString("pulse")},{"id",planId},
         {"start",left()},{"end",qMin(right(),duration->value()/1000.)},{"duration",duration->value()},{"points",rows},
         {"kind",s.kind->currentIndex()},{"xs",s.xs->text()},{"ys",s.ys->text()},{"repeats",s.repeats->value()}};
     seriesRows();runPoint();
 }
 void NeuronLabWorkspace::seriesRows(){
     auto& s=series;s.family->setChecked(false);s.rows->setRowCount(0);s.chart->update();
+    s.refreshPreview();
+    const auto x=s.plan["x"].toString(),y=s.plan["y"].toString();
+    const auto details=QString("%1 · %2 [%3] · %4 … %5 ms · %6")
+        .arg(s.plan["label"].toString(),s.plan["channel"].toString(),s.plan["unit"].toString("?"),
+             num(1000*s.plan["start"].toDouble()),num(1000*s.plan["end"].toDouble()),s.plan["reference"].toString());
+    s.rows->setHorizontalHeaderLabels({"X · "+x.section('.',-1),y.isEmpty()?"Y":"Y · "+y.section('.',-1),"№",trLab("Итог","Value")+" · "+details});
+    s.rows->horizontalHeaderItem(0)->setToolTip(x);s.rows->horizontalHeaderItem(1)->setToolTip(y);
+    s.rows->horizontalHeaderItem(3)->setToolTip(details);
     for(auto v:s.plan["points"].toArray()){
         auto obj=v.toObject();
         row(s.rows,{num(obj["x"].toDouble()),s.plan["y"].toString().isEmpty()?"":num(obj["y"].toDouble()),QString::number(obj["repeat"].toInt()),
             obj["done"].toBool()?num(obj["value"].toDouble(NAN)):"…"});
+        if(obj.contains("unavailable")){
+            auto* cell=s.rows->item(s.rows->rowCount()-1,3);
+            cell->setText("— "+obj["unavailable"].toString());cell->setToolTip(cell->text());
+        }
     }
 }
 void NeuronLabWorkspace::runPoint(){
@@ -374,8 +480,20 @@ void NeuronLabWorkspace::pointFinished(bool ok){
     require(idx>=2,"Unrecorded channel");
     auto m=measure(record,idx,s.plan["start"].toDouble(),s.plan["end"].toDouble()+1e-13,&reference,
         reference.col(s.plan["reference"].toString()),record.col(s.plan["stimulus"].toString()));
-    QVector<double> values={m.maximum,m.minimum,m.peak*1000,double(m.count),m.frequency,m.interval*1000,m.latency*1000,m.rms,m.phase,m.attenuation};
-    point["value"]=values.value(s.plan["metric"].toInt(),NAN);point["folder"]=QFileInfo(directory).fileName();point["done"]=true;
+    const bool pulses=record.input(idx)||record.spikes(idx);
+    QVector<double> values={m.maximum,m.minimum,m.peak*1000,pulses?double(m.count):NAN,pulses?m.frequency:NAN,
+                            m.interval*1000,m.latency*1000,m.rms,m.phase,m.attenuation};
+    point["runId"]=record.id;
+    const int metric=s.plan["metric"].toInt();
+    const double value=values.value(metric,NAN);
+    point["value"]=std::isfinite(value)?QJsonValue(value):QJsonValue(QJsonValue::Null);
+    if(!std::isfinite(value)){
+        point["unavailable"]=(metric==7||metric==9)?
+            trLab("Нет сопоставимых данных или размаха опоры.","No comparable data or reference range."):
+            (metric>=3&&metric<=8)?trLab("Недостаточно событий в окне.","Not enough events in the window."):
+            trLab("Нет отсчётов в окне.","No samples in the window.");
+    }
+    point["folder"]=QFileInfo(directory).fileName();point["done"]=true;
     list[i]=point;s.plan["points"]=list;seriesRows();
     QTimer::singleShot(0,this,[this]{guard([this]{runPoint();});});
 }
@@ -383,10 +501,16 @@ void NeuronLabWorkspace::openPoint(int i){
     auto list=series.plan["points"].toArray();require(!process&&i>=0&&i<list.size()&&list[i].toObject()["done"].toBool(),trLab("Нет записи","Point not recorded"));
     auto folder=childFile(series.folder,list[i].toObject()["folder"].toString());
     Project p;p.open(folder+"/model/project.ini");Trace t;t.open(folder+"/trace");
+    t.id=list[i].toObject()["runId"].toString(t.id);
     diagram->reset();model=p;record=t;directory=folder;rebuild(selection);
     if(QFile::exists(folder+"/assembled.xml"))diagram->setAssembled(Project::parse(load(folder+"/assembled.xml")));
     bindTrace();series.rows->selectRow(i);buttons();
-    cmp.signal->setCurrentText(series.plan["channel"].toString());
+    cmp.group->setCurrentIndex(0);
+    cmp.signal->setCurrentIndex(cmp.signal->findText(series.plan["channel"].toString()));
+    cmp.other->setCurrentIndex(cmp.other->findText(series.plan["reference"].toString()));
+    cmp.input->setCurrentIndex(cmp.input->findText(series.plan["stimulus"].toString()));
+    cmp.left->setValue(series.plan["start"].toDouble()*1000);
+    cmp.right->setValue(series.plan["end"].toDouble()*1000);
     if(view->currentIndex()!=5 && view->currentIndex()!=2 && view->currentIndex()!=3)scheme->show();
     setStatus(folder);
 }
