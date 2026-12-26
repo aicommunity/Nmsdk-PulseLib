@@ -588,7 +588,10 @@ void NeuronLabWorkspace::pointFinished(bool ok){
     }
     point["folder"]=QFileInfo(directory).fileName();point["done"]=true;
     list[i]=point;s.plan["points"]=list;seriesRows();
-    QTimer::singleShot(0,this,[this]{guard([this]{runPoint();});});
+    // Commit this result before returning to the event loop: a queued open or
+    // save can otherwise see an incomplete manifest or replace the active plan.
+    // The next point starts a new asynchronous process, so this does not recurse.
+    runPoint();
 }
 void NeuronLabWorkspace::openPoint(int i){
     auto list=series.plan["points"].toArray();require(!process&&i>=0&&i<list.size()&&list[i].toObject()["done"].toBool(),trLab("Нет записи","Point not recorded"));
