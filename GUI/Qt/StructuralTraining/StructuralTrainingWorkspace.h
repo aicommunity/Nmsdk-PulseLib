@@ -36,6 +36,8 @@ public:
     bool consoleRunning() const {return consoleProcess!=nullptr;}
     void stopExperiment() {cancel();}
     void savePendingRuns();
+    QJsonObject projectSettings() const;
+    void restoreProjectSettings(const QJsonObject& settings);
     UComponentGuiContext subject() const {return context;}
 signals:
     void relatedExperiment(QString name);
@@ -151,6 +153,7 @@ private:
     void cancel();
     void snapshot();
     void reload();
+    bool confirmInputChange(const PatternDataset& previous,size_t width);
     void displayRun(int i);
     void refreshRuns();
     void addRun();

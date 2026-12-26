@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,9 @@ struct TrainingConfiguration
     int maxLength = 100, normalization = 0, maxSynapses = 0;
     bool preset = false, lateral = true, learner = true;
     int compatibility = 0; // NNeuronLearner::Compatibility, scoped to a single neuron.
+    // Unspecified values leave preconfigured learners untouched, including
+    // sessions started by legacy clients and models loaded from older reports.
+    std::optional<bool> refinedSynapseLock, discreteStart;
 };
 
 struct NeuronStructureSnapshot

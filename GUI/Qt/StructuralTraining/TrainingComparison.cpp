@@ -38,6 +38,31 @@ QVector<double> asSeries(QJsonValue v){
     QVector<double> data;for(auto i:v.toArray())data.append(i.toDouble());return data;
 }
 }
+void writeLearnerModes(QJsonObject& values,const TrainingConfiguration& config)
+{
+    if(config.refinedSynapseLock)values["RefinedSynapseLock"]=*config.refinedSynapseLock;
+    if(config.discreteStart)values["UseDiscreteStart"]=*config.discreteStart;
+}
+QString learnerModeText(const TrainingConfiguration& c)
+{
+    auto state=[](const std::optional<bool>& enabled){
+        if(!enabled)return trText("не записано","not recorded");
+        return *enabled?trText("вкл.","on"):trText("выкл.","off");
+    };
+    QString text=trText("Фиксация синапсов • %1, дискретный старт • %2",
+                        "Refined synapse lock • %1, discrete start • %2")
+        .arg(state(c.refinedSynapseLock),state(c.discreteStart));
+    if(c.preset && c.discreteStart.value_or(false))
+        text+=trText(" (пропущен из-за начального приближения)"," (skipped for the analytical preset)");
+    return text;
+}
+bool comparableModes(const ExperimentResult& a,const ExperimentResult& b)
+{
+    if(a.backend!=b.backend || a.config.compatibility!=b.config.compatibility)return false;
+    if(a.backend!="NNeuronLearner")return true;
+    return a.config.refinedSynapseLock && a.config.discreteStart &&
+        a.config.refinedSynapseLock==b.config.refinedSynapseLock && a.config.discreteStart==b.config.discreteStart;
+}
 QJsonObject conditions(const TrainingRequest& r,const PatternDataset& dataset,int protocol,const SessionView& v){
     auto c=r.config;
     QJsonObject input=encodeDataset(dataset);
@@ -48,6 +73,7 @@ QJsonObject conditions(const TrainingRequest& r,const PatternDataset& dataset,in
         {"normalization",c.normalization},{"tolerance",c.tolerance},{"maxSynapses",c.maxSynapses},{"maxLength",c.maxLength},
         {"HistoricalCompatibility",c.compatibility},{"lateral",c.lateral},{"learner",c.learner},{"protocol",protocol},{"initial",int(r.initial)},
         {"dataset",QString::fromLatin1(hash.toHex())}};
+    writeLearnerModes(o,c);
     if(r.initial==Initial::Manual){
         o["D"]=array(r.lengths);o["S"]=array(r.synapses);
     }else if(r.initial==Initial::Existing && !v.structures.empty()){
@@ -57,10 +83,15 @@ QJsonObject conditions(const TrainingRequest& r,const PatternDataset& dataset,in
 }
 QStringList deviations(const QJsonObject& base,const QJsonObject& actual){
     QStringList errors;
+    for(const auto key:{"RefinedSynapseLock","UseDiscreteStart"}){
+        if(base.contains(key)!=actual.contains(key))
+            errors.append(QString(key)+trText(" • не записано"," • not recorded"));
+    }
     if(!base.contains("HistoricalCompatibility") && actual["HistoricalCompatibility"].toInt()!=0)
         errors.append("HistoricalCompatibility");
     for(auto it=base.constBegin();it!=base.constEnd();++it){
         auto v=actual.value(it.key());
+        if(v.isUndefined() && (it.key()=="RefinedSynapseLock" || it.key()=="UseDiscreteStart"))continue;
         if(v==it.value())continue;
         if(v.isDouble() && it.value().isDouble() && qFuzzyCompare(v.toDouble(),it.value().toDouble()))continue;
         errors.append(it.key()=="dataset"?trText("набор паттернов","dataset"):
@@ -98,7 +129,9 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
     }
     auto& r=run.result;
     bool native=study["action"]=="epochs";
-    const auto changes=deviations(study["baseline"].toObject(),run.conditions);
+    auto changes=deviations(study["baseline"].toObject(),run.conditions);
+    if(run.subject=="NNeuronLearner" && (!r.config.refinedSynapseLock || !r.config.discreteStart))
+        changes.append(learnerModeText(r.config));
     bool comparable=changes.isEmpty() && !run.conditions.isEmpty();
     out.note=changes.isEmpty()?trText("Δ относительно контрольного расчёта. Пустая ячейка означает отсутствие данных.",
         "Δ from the control run. A blank cell indicates missing data."):

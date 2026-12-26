@@ -164,6 +164,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         {"weight",cfg.weight},{"Rm",cfg.membraneResistance},{"C",cfg.capacitance},{"maxLength",cfg.maxLength},
         {"compatibility",cfg.compatibility},{"preset",cfg.preset},{"learner",cfg.learner},{"lateral",cfg.lateral},{"normalization",cfg.normalization},
         {"tolerance",cfg.tolerance},{"maxSynapses",cfg.maxSynapses}};
+    writeLearnerModes(params,cfg);
     QJsonObject experiment{{"schema","pulse.experiment/1"},{"id",qs(r.id)},{"subject",run.subject},
         {"pattern",qs(r.pattern)},{"backend",qs(r.backend)},{"settings",params},{"labels",array(r.labels)},
         {"counts",array(r.counts)},{"prototypeIds",array(r.prototypeIds)},{"effective",r.effective},
@@ -174,9 +175,9 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
     experiment.insert("layout",encodeDataset(run.trained.dataset));
     experiment.insert("excitatoryLinks",run.trained.excitatoryLinks);
     experiment.insert("inhibitoryLinks",run.trained.inhibitoryLinks);
+    if(!run.conditions.isEmpty())experiment["conditions"]=run.conditions;
     if(!run.study.isEmpty()){
         experiment["study"]=run.study;
-        experiment["conditions"]=run.conditions;
         experiment["stages"]=run.stages;
         experiment["console"]=run.console;
         if(!run.stages.isEmpty() || !run.checks.isEmpty())traces=true;
@@ -283,6 +284,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             test.name().toHtmlEscaped(),htmlRows,
             trText("Для сети графики обучения и D, S относятся к первому прототипу. Время измерено на общем канале.",
                    "For networks, training plots and D, S refer to the first prototype. Time is measured on the shared channel."));
+    if(run.subject=="NNeuronLearner")html+="<p>"+learnerModeText(cfg).toHtmlEscaped()+"</p>";
     if(cfg.compatibility)
         html+="<p>"+trText("Режим Learner","Learner mode")+" · "+
             (cfg.compatibility==2?trText("Реконструкция 2022 · задержки до 0,1 мс, целое число тактов",
@@ -364,6 +366,8 @@ SavedExperiment loadExperiment(const QString& path)
     c.normalization=settings["normalization"].toInt();c.tolerance=settings["tolerance"].toDouble();
     c.maxSynapses=settings["maxSynapses"].toInt();
     c.compatibility=settings["compatibility"].toInt();
+    if(settings["RefinedSynapseLock"].isBool())c.refinedSynapseLock=settings["RefinedSynapseLock"].toBool();
+    if(settings["UseDiscreteStart"].isBool())c.discreteStart=settings["UseDiscreteStart"].toBool();
     require(c.compatibility>=0 && c.compatibility<=2,"Invalid HistoricalCompatibility");
     const bool traces=root["fullTraces"].toBool();
     const bool expanded=root["traceVersion"].toInt()==2;

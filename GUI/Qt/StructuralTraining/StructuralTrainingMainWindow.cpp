@@ -333,9 +333,7 @@ void StructuralTrainingMainWindow::save()
     require(work && work->ready() && !work->busy(),trText("Заверши или останови эксперимент","Finish or stop the run"));
     require(app.SaveProject(),trText("Не удалось сохранить конфигурацию","Cannot save project"));
     auto path=QFileInfo(currentFile).dir().filePath("patterns.json");
-    QJsonObject preferences;
-    for(auto* field:work->findChild<QWidget*>("neuronParameters")->findChildren<QLineEdit*>())
-        if(!field->objectName().isEmpty())preferences[field->objectName()]=field->text();
+    const auto preferences=work->projectSettings();
     writeFile(QFileInfo(currentFile).dir().filePath("training-settings.json"),QJsonDocument(preferences).toJson());
     writeFile(path,QJsonDocument(encodeDataset(work->findChild<PatternDatasetWidget*>()->data())).toJson());
     work->savePendingRuns();dirty=false;
@@ -358,11 +356,15 @@ bool StructuralTrainingMainWindow::confirm()
     if(!dirty)return true;
     const auto answer=QMessageBox::question(this,windowTitle(),trText("Сохранить изменения и результаты?","Save changes and results?"),
         QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
-    if(answer==QMessageBox::Cancel)return false;
+    // Closing or rejecting the dialog may return NoButton. Discard requires
+    // an explicit choice, even when confirm() is called during a mode switch.
+    if(answer!=QMessageBox::Save && answer!=QMessageBox::Discard)return false;
     if(answer==QMessageBox::Save){
         if(work->ready() && currentFile==fileName(app))save();
         else{
             work->savePendingRuns();
+            writeFile(QFileInfo(currentFile).dir().filePath("training-settings.json"),
+                      QJsonDocument(work->projectSettings()).toJson());
             auto path=QFileInfo(currentFile).dir().filePath("patterns.json");
             writeFile(path,QJsonDocument(encodeDataset(work->findChild<PatternDatasetWidget*>()->data())).toJson());
         }
@@ -488,11 +490,17 @@ void StructuralTrainingMainWindow::attach(UComponentGuiContext requested)
     auto* settingsPane=work->findChild<QWidget*>("neuronParameters");
     QJsonObject saved;
     if(QFileInfo::exists(preferences))saved=QJsonDocument::fromJson(readFile(preferences)).object();
-    for(auto* field:settingsPane->findChildren<QLineEdit*>()){
-        if(saved.contains(field->objectName()))field->setText(saved[field->objectName()].toString());
-        connect(field,&QLineEdit::textEdited,this,[this]{dirty=true;});
-    }
     if(!card.isEmpty())work->configureStudy(card);
+    work->restoreProjectSettings(saved);
+    auto modified=[this]{dirty=true;};
+    for(auto* field:settingsPane->findChildren<QLineEdit*>())
+        connect(field,&QLineEdit::textEdited,this,modified);
+    for(auto* box:settingsPane->findChildren<QComboBox*>())
+        connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,modified);
+    for(auto* option:settingsPane->findChildren<QCheckBox*>())
+        connect(option,&QCheckBox::toggled,this,modified);
+    connect(settingsPane->findChild<QTableWidget*>("manualStructure"),&QTableWidget::cellChanged,this,modified);
+    connect(work->findChild<QComboBox*>("protocol"),qOverload<int>(&QComboBox::currentIndexChanged),this,modified);
     remember(currentFile);
     connect(work,&StructuralTrainingWorkspace::archiveSaved,this,[this](QString file){remember(file);});
     setWindowTitle("NeuroModeler  ·  "+trainingScenario().title+"  —  "+QFileInfo(currentFile).dir().dirName());

@@ -410,11 +410,13 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     });});
     connect(recover,&QPushButton::clicked,this,[this]{guard([this]{
         ensureIdleChannel();
-        int i=saved->currentRow();
-        require(i>=0,trText("Выбери эксперимент","Select a run"));
+        const auto selected=saved->selectionModel()->selectedRows();
+        require(selected.size()==1,trText("Выбери один запуск","Select a single run"));
+        const int i=selected.first().row();
         const auto& run=runs.at(i);
         require(run.subject==context.componentClassName,trText("Другой тип компонента","Different component type"));
         require(!run.after.isEmpty(),trText("Нет конечной структуры","No final graph"));
+        if(!run.dataset.rows.empty() && !confirmInputChange(patterns->data(),run.dataset.rows.front().seconds.size()))return;
         snapshot();session->restore(run.after.toStdString(),run.result.config.step);
         reload();patterns->replace(run.dataset);
         liveRun=i;
@@ -446,6 +448,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto compareRuns=[this]{
         auto selected=saved->selectionModel()->selectedRows();
         if(selected.size()==1) displayRun(selected.first().row());
+        else controls();
         if(selected.size()<2){
             comparison->setText(trText("Выбери 2 или более запуска (Ctrl/Shift) для подробного сравнения и графиков сходимости",
                                        "Select 2 or more runs (Ctrl/Shift) for side-by-side metrics and convergence plots"));
@@ -457,7 +460,12 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         std::sort(idx.begin(),idx.end());
         const auto& base=runs.at(idx.front()).result;
         const auto& last=runs.at(idx.back()).result;
-        comparison->setText(trText("Сравнение %1 запусков   •   Δ времени %2 с   •   Δ итераций %3   •   Δ эффективных %4",
+        const bool differentModes=std::any_of(idx.begin(),idx.end(),[&](int i){
+            return !comparableModes(base,runs.at(i).result);
+        });
+        const auto caution=trText("Режимы обучения различаются или не записаны. Для таких пар Δ не вычисляется.",
+            "Training modes differ or were not recorded. No delta for such pairs.");
+        comparison->setText(differentModes?caution:trText("Сравнение %1 запусков   •   Δ времени %2 с   •   Δ итераций %3   •   Δ эффективных %4",
             "Comparing %1 runs   •   Δ time %2 s   •   Δ iterations %3   •   Δ effective %4")
             .arg(idx.size()).arg(num(last.seconds-base.seconds))
             .arg(int(last.history.size())-int(base.history.size())).arg(last.effective-base.effective));
@@ -465,9 +473,12 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         experiments::ComparisonData data;
         QStringList rules;
         data.note=trText("Δ относительно запуска № %1.","Δ relative to run #%1.").arg(idx.front()+1);
+        if(differentModes)data.note+=" "+caution;
         data.columns=QStringList{trText("Запуск","Run"),trText("Модель","Model"),trText("Время, с","Time, s"),
                       trText("Δ время, с","Δ time, s"),"N",trText("Эфф.","Eff."),"D","S",trText("Тест • по ID","Test by ID"),
                       trText("Правило","Rule")};
+        const bool hasLearner=std::any_of(idx.begin(),idx.end(),[&](int i){return runs.at(i).subject=="NNeuronLearner";});
+        if(hasLearner)data.columns<<trText("Режим Learner","Learner mode");
         experiments::ComparisonPlot dtPlot,duPlot;
         dtPlot.title=trText("Сходимость: ошибка времени Δt, мс","Convergence: timing error Δt, ms");
         duPlot.title=trText("Сходимость: ошибка амплитуды ΔU","Convergence: amplitude error ΔU");
@@ -476,9 +487,11 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
             const QString tag=QString("#%1 ").arg(rIndex+1)+qs(r.pattern.empty()?r.id:r.pattern);
             const auto test=evaluateTest(r,Rule(monitor->decision->currentIndex()));
             if(test.total && !rules.contains(test.name()))rules.append(test.name());
-            data.rows.append(QStringList{tag,qs(r.backend),num(r.seconds),rIndex==idx.front()?QStringLiteral("0"):num(r.seconds-base.seconds),
+            const auto deltaText=comparableModes(base,r)?num(r.seconds-base.seconds):QString();
+            data.rows.append(QStringList{tag,qs(r.backend),num(r.seconds),deltaText,
                               QString::number(r.history.size()),QString::number(r.effective),
                               numbers(r.finalStructure.lengths),numbers(r.finalStructure.synapses),test.score(),test.name()});
+            if(hasLearner)data.rows.last()<<(runs.at(rIndex).subject=="NNeuronLearner"?learnerModeText(r.config):QString());
             if(!r.history.empty()){
                 QVector<double> dt,du;
                 dt.reserve(int(r.history.size()));du.reserve(int(r.history.size()));
@@ -924,6 +937,7 @@ void StructuralTrainingWorkspace::describeProtocol()
     protocol->setToolTip(tip);protocol->setAccessibleDescription(tip);
     const auto key=protocol->currentData(Qt::UserRole+1).toString();
     protocol->setProperty("helpTopic","training-protocols.html#"+key);
+    params->setProtocol(key);
     if(loaded && step)step->setProperty("help",key=="native"?
         trText("До следующей итерации или ответа (F10)","Next iteration or response (F10)"):
         trText("До следующей границы итерации (F10)","Advance to the next iteration boundary (F10)"));
@@ -984,7 +998,17 @@ void StructuralTrainingWorkspace::controls()
         returnStepFocus=false;
     }
     protocol->setEnabled(idle);
-    for(auto id:{"trainPrototype","restoreRun","testSplit","calibrate"})
+    auto* recover=findChild<QPushButton*>("restoreRun");
+    const auto selected=saved->selectionModel()->selectedRows();
+    const int row=selected.size()==1?selected.first().row():-1;
+    const auto* record=row>=0 && row<int(runs.size())?&runs[row]:nullptr;
+    const bool compatible=record && record->subject==context.componentClassName;
+    recover->setEnabled(idle && loaded && compatible && !record->after.isEmpty());
+    recover->setToolTip(record && !compatible?
+        trText("Структура %1 несовместима с текущей моделью %2. Доступен просмотр.",
+               "A %1 structure cannot be loaded into %2. Inspection is available.").arg(record->subject,context.componentClassName):
+        !record?trText("Выбери один запуск","Select a single run"):QString());
+    for(auto id:{"trainPrototype","testSplit","calibrate"})
         if(auto* w=findChild<QPushButton*>(id)) w->setEnabled(idle && loaded);
     for(auto id:{"testSplit","calibrate"})
         findChild<QPushButton*>(id)->setEnabled(idle && loaded && !view.training);
@@ -1218,7 +1242,7 @@ void StructuralTrainingWorkspace::training(int row,int group)
     lastTraining.dataset=data;
     lastTraining.before=rollback;
     lastTraining.step=rollbackStep;
-    lastTraining.conditions=study.isEmpty()?QJsonObject():conditions(params->request(),data,protocol->currentIndex(),view);
+    lastTraining.conditions=conditions(params->request(),data,protocol->currentIndex(),view);
     monitor->tabs->setCurrentIndex(0);
     schedule();
 }
@@ -1390,13 +1414,15 @@ void StructuralTrainingWorkspace::addRun()
     SavedExperiment record;
     const bool trainingJob=!queue.empty() && queue.front().training.has_value();
     record.dataset=trainingJob?lastTraining.dataset:patterns->data();
+    if(trainingJob){
+        record.conditions=lastTraining.conditions;
+        record.conditions["initial"]=int(queue.front().training->initial);
+    }
     if(!study.isEmpty()){
         record.study=study;record.console=consoleStages;
-        record.conditions=trainingJob?lastTraining.conditions:
-            conditions(params->request(),record.dataset,protocol->currentIndex(),view);
+        if(!trainingJob)record.conditions=conditions(params->request(),record.dataset,protocol->currentIndex(),view);
         if(trainingJob){
             auto& job=*queue.front().training;
-            record.conditions["initial"]=int(job.initial);
             // Only a study with a designated target can train on the wrong first example.
             const auto target=study.value("target").toString();
             if(!target.isEmpty() && !job.examples.empty() && qs(job.examples.front().id)!=target)
@@ -1638,7 +1664,9 @@ void StructuralTrainingWorkspace::openReport(const QString& path)
     refreshRuns();displayRun(currentRun);
     monitor->tabs->setCurrentIndex(5);
     archiveSubTabs->setCurrentIndex(0);
-    if(run.subject!=context.componentClassName)
+    if(run.subject=="NNeuronLearner" && run.subject==context.componentClassName)
+        setStatus("ready",trText("Открыт архив. ","Archive open. ")+learnerModeText(run.result.config));
+    else if(run.subject!=context.componentClassName)
         setStatus("ready",trText("Открыт архив другого типа (%1). Просмотр доступен; загрузка структуры требует совместимой модели.",
             "Opened an archive of another component (%1). Inspection works; loading the structure requires a matching model.").arg(run.subject));
     else
@@ -1666,6 +1694,28 @@ void StructuralTrainingWorkspace::AClearInterface()
     UVisualControllerWidget::AClearInterface();
 }
 
+bool StructuralTrainingWorkspace::confirmInputChange(const PatternDataset& previous,size_t width)
+{
+    if(previous.rows.empty() || !width || std::all_of(previous.rows.begin(),previous.rows.end(),
+        [width](const auto& pattern){return pattern.seconds.size()==width;}))return true;
+    const auto path=filePath(project,"patterns-before-"+runId()+".json");
+    QMessageBox prompt(QMessageBox::Question,trText("Изменилось число входов","Input count changed"),
+        trText("Строк в прежнем наборе — %1. Число входов изменилось с %2 на %3. Последний вход калибровочный. Заменить набор?",
+               "The current dataset has %1 rows and %2 inputs. The new structure has %3 inputs. The last is the calibration input. Replace the dataset?")
+            .arg(previous.rows.size()).arg(previous.rows.front().seconds.size()).arg(width),
+        QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
+    prompt.setObjectName("inputCountChanged");
+    prompt.setTextFormat(Qt::PlainText);
+    prompt.button(QMessageBox::Save)->setText(trText("Сохранить и заменить","Save and replace"));
+    prompt.button(QMessageBox::Discard)->setText(trText("Заменить","Replace"));
+    prompt.button(QMessageBox::Cancel)->setText(trText("Оставить прежний","Keep current"));
+    prompt.setDefaultButton(QMessageBox::Cancel);
+    prompt.setInformativeText(trText("Копия прежнего набора с ID и выборками будет записана при сохранении в %1",
+        "Save and replace keeps a copy with the original IDs and splits in %1").arg(QDir::toNativeSeparators(path)));
+    const int choice=prompt.exec();
+    if(choice==QMessageBox::Save)writeFile(path,QJsonDocument(encodeDataset(previous)).toJson());
+    return choice==QMessageBox::Save || choice==QMessageBox::Discard;
+}
 bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
 {
     if(loaded && suspendForDesign()==previous)return false;
@@ -1681,20 +1731,88 @@ bool StructuralTrainingWorkspace::rebindIfChanged(const QByteArray& previous)
     rollback.clear();rollbackRun=-1;
     nativeInitial.clear();nativeRan=false;
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
+    const auto model=session->inspect();
+    const auto width=model.dataset.rows.empty()?size_t(0):model.dataset.rows.front().seconds.size();
+    const bool mismatch=width && !dataset.rows.empty() && std::any_of(dataset.rows.begin(),dataset.rows.end(),
+        [width](const auto& pattern){return pattern.seconds.size()!=width;});
+    const bool replace=mismatch && confirmInputChange(dataset,width);
     reload();
-    if(!dataset.rows.empty() && !view.dataset.rows.empty() &&
-            dataset.rows.front().seconds.size()==view.dataset.rows.front().seconds.size())
-        patterns->replace(dataset,false);
+    if(!dataset.rows.empty())patterns->replace(replace?view.dataset:dataset,false);
+    const auto message=mismatch?(replace?
+        trText(" Использован набор модели, входов %1."," Using model dataset with %1 inputs."):
+        trText(" Прежний набор оставлен. Для текущей структуры нужно входов %1.",
+               " Current dataset retained. This structure expects %1 inputs.")).arg(width):
+        trText(" Сохранены паттерны, калибровочный вход и выборки."," Patterns, calibration input and splits retained.");
     if(protocol->currentData()=="native"){
         protocol->setCurrentIndex(0);
         setStatus("changed",trText("Модель изменена в проектировании · переключено в свободный режим (для эталона нажми «Сначала»).",
-            "Model changed in Design · switched to interactive mode (use Reopen for the original historical study)."));
+            "Model changed in Design · switched to interactive mode (use Reopen for the original historical study).")+message);
     }else
-        setStatus("changed",trText("Модель изменилась. Параметры перечитаны. Начни новый эксперимент.",
-            "Model changed. Parameters refreshed. Start a new run."));
+        setStatus("changed",trText("Модель изменилась. Параметры перечитаны.",
+            "Model changed. Parameters refreshed.")+message);
     return true;
 }
 
+QJsonObject StructuralTrainingWorkspace::projectSettings() const
+{
+    // Keep the original text fields at the top level for older readers.
+    QJsonObject settings{{"schema","pulse.training-settings/2"},
+                         {"protocol",protocol->currentData(Qt::UserRole+1).toString()}};
+    for(auto* field:params->findChildren<QLineEdit*>())
+        if(!field->objectName().isEmpty())settings[field->objectName()]=field->text();
+    for(auto* box:params->findChildren<QComboBox*>())
+        if(!box->objectName().isEmpty())settings[box->objectName()]=box->currentIndex();
+    for(auto* option:params->findChildren<QCheckBox*>())
+        if(!option->objectName().isEmpty())settings[option->objectName()]=option->isChecked();
+    auto* manual=params->findChild<QTableWidget*>("manualStructure");
+    QJsonArray rows;
+    for(int row=0;row<manual->rowCount();++row){
+        QJsonArray cells;
+        for(int col=0;col<manual->columnCount();++col){
+            auto* item=manual->item(row,col);
+            cells.append(item?item->text():QString());
+        }
+        rows.append(cells);
+    }
+    settings["manualStructure"]=rows;
+    return settings;
+}
+void StructuralTrainingWorkspace::restoreProjectSettings(const QJsonObject& settings)
+{
+    if(settings.isEmpty())return;
+    const auto mode=settings.value("protocol").toString();
+    const int index=protocol->findData(mode,Qt::UserRole+1);
+    if(!mode.isEmpty() && index>=0)protocol->setCurrentIndex(index);
+    // A native historical replay takes its inputs only from the fixed model.
+    if(protocol->currentData()=="native")return;
+    for(auto* field:params->findChildren<QLineEdit*>()){
+        const auto value=settings.value(field->objectName());
+        if(value.isString())field->setText(value.toString());
+    }
+    for(auto* option:params->findChildren<QCheckBox*>()){
+        const auto value=settings.value(option->objectName());
+        if(value.isBool())option->setChecked(value.toBool());
+    }
+    for(auto* box:params->findChildren<QComboBox*>()){
+        const int value=settings.value(box->objectName()).toInt(-1);
+        if(value>=0 && value<box->count() && box->model()->flags(box->model()->index(value,0)).testFlag(Qt::ItemIsEnabled))
+            box->setCurrentIndex(value);
+    }
+    auto* manual=params->findChild<QTableWidget*>("manualStructure");
+    const auto rows=settings.value("manualStructure").toArray();
+    if(rows.size()==manual->rowCount()){
+        for(int i=0;i<rows.size();++i){
+            const auto cells=rows.at(i).toArray();
+            if(cells.size()!=manual->columnCount())continue;
+            for(int j=0;j<cells.size();++j)
+                if(cells.at(j).isString())cell(manual,i,j,cells.at(j).toString(),true);
+        }
+    }
+    bool ok=false;
+    const auto savedStep=params->findChild<QLineEdit*>("TimeStep")->text().replace(',','.').toDouble(&ok);
+    if(ok && savedStep>0)patterns->setStep(savedStep*.001);
+    controls();
+}
 void StructuralTrainingWorkspace::savePendingRuns()
 {
     int i=0;
