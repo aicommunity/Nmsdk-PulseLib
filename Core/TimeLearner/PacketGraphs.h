@@ -10,6 +10,8 @@ struct Line {
     RDK::UEPtr<NAxoneSegment> first;
     RDK::UEPtr<NAxoneDelay> delay1,delay2;
     RDK::UEPtr<NPulseSynapseCommon> contact;
+    // All synapses of the branch. The first one is contact.
+    std::vector<RDK::UEPtr<NPulseSynapseCommon>> contacts;
     RDK::UEPtr<NPulseMembrane> soma;
 };
 using Visitor=std::function<void(AxoneArborBindings&,RDK::UEPtr<NAxoneSegment>,
