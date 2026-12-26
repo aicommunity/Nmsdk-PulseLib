@@ -47,9 +47,16 @@ void NeuronLabWorkspace::setupWork(){
     play->setText(trLab("Продолжить","Resume"));
     play->setMinimumWidth(qMax(80,play->sizeHint().width()));
     play->setText(trLab("Пуск","Run"));
-    pause=button(bar,trLab("Пауза","Pause"),[this]{paused=true;buttons();setStatus(trLab("Пауза","Paused"));},"pause");
+    pause=button(bar,trLab("Пауза","Pause"),[this]{
+        paused=true;buttons();
+        setStatus(busy?trLab("Пауза · ожидаем текущий блок…","Pausing · waiting for the current block…"):trLab("Пауза","Paused"));
+    },"pause");
+    pause->setToolTip(trLab("Приостановить после текущего блока отсчётов. Для остановки на событии используйте «До…».",
+                           "Pause after the current sample block. Use Until… to stop on an event."));
     step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
     stop=button(bar,trLab("Стоп","Stop"),[this]{cancel();},"stop");
+    stop->setToolTip(trLab("Принять последний блок, остановить расчёт и сохранить полученную запись.",
+                          "Receive the last block, stop the run and save the recorded samples."));
     auto until=new LabMenuButton(trLab("До…","Until…"));
     until->setObjectName("untilMenu");
     auto commands=new QMenu(until);until->setMenu(commands);bar->addWidget(until);
@@ -350,7 +357,14 @@ void NeuronLabWorkspace::showHome(){
     setStatus(trLab("Доступно офлайн · Статьи %1 · Темы %2 · Конфигурации %3","Offline · Articles %1 · Topics %2 · Configurations %3")
         .arg(catalog.data["publications"].toArray().size()).arg(catalog.data["articles"].toArray().size()).arg(catalog.data["projects"].toArray().size()));
 }
-void NeuronLabWorkspace::setStatus(QString text){status->setText(text.simplified());status->setToolTip(text);}
+void NeuronLabWorkspace::setStatus(QString text){
+    // Do not let a transient message hide the pending stop while the last
+    // worker packet is in flight. finish() clears process before reporting.
+    if(process&&requestedStop)
+        text=busy?trLab("Остановка расчёта · ожидаем последний блок…","Stopping · waiting for the last block…"):
+                  trLab("Остановка расчёта…","Stopping the run…");
+    status->setText(text.simplified());status->setToolTip(text);
+}
 void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int initialView){
     require(!process,"Running");
     saveDraft();
@@ -503,7 +517,7 @@ void NeuronLabWorkspace::launch(QString mode,QString folder){
 void NeuronLabWorkspace::cancel(){
     if(!process||requestedStop)return;
     requestedStop=true;paused=true;
-    buttons();setStatus(trLab("Остановка расчёта…","Stopping the run…"));
+    buttons();setStatus({});
     process->write("stop\n");process->closeWriteChannel();
     QPointer<QProcess> worker(process);
     QTimer::singleShot(3000,this,[this,worker]{
@@ -555,8 +569,10 @@ void NeuronLabWorkspace::lines(){
         }
         QFile data(directory+"/trace.bin");
         require(data.open(QIODevice::ReadOnly)&&data.seek(8LL*before*record.names.size()),data.fileName());
-        record.append(data.readAll());int total=record.count();
-        require(total==pieces.value(2).toInt()&&total>before,"Partial data");
+        const int total=pieces.value(2).toInt();
+        const auto packetData=data.readAll();
+        require(total>before&&packetData.size()==8LL*(total-before)*record.names.size(),"Partial data");
+        record.append(packetData);
         if(!before)bindTrace();
         auto cost=pieces.value(4).toLongLong();cpu+=cost;
         if(before&&cost>0)packet=qBound(1,int(qMin(4096.,40000000.*(total-before)/cost)),4096);
@@ -565,7 +581,7 @@ void NeuronLabWorkspace::lines(){
         time->setText(QString("%1 ms  ·  #%2  ·  Δt %3 µs  ·  %4 Hz  ·  %5 s  ·  %6%")
            .arg(num(now*1e3)).arg(total).arg(num((now-record.val(total-1,0))*1e6)).arg(model.hz).arg(num(clock.elapsed()*.001,4))
            .arg(qMin(100,int(100000*now/duration->value()))));
-        if(requestedStop)return;
+        if(requestedStop){setStatus({});continue;}
         if(now>=duration->value()/1000.-1e-12){process->write("stop\n");process->closeWriteChannel();continue;}
         const int edgeColumn=record.col(edge);
         bool hit=pieces.value(3)=="1"||(!before&&edgeColumn>=2&&record.val(0,edgeColumn)>0);
@@ -584,9 +600,16 @@ void NeuronLabWorkspace::lines(){
 void NeuronLabWorkspace::finish(bool ok){
     process->deleteLater();process=nullptr;paused=busy=false;buttons();
     guard([&]{
-        if(ok){
+        if(ok||(requestedStop&&record.count())){
+            // A forced stop can leave an incomplete tail in the worker's file.
+            // Archive only acknowledged samples and leave the raw file intact.
+            if(!ok)directory=home()+"/Interrupted-"+stamp();
             metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
-            setStatus((requestedStop?trLab("Остановлено","Stopped"):trLab("Готово","Complete"))+"   ·   "+directory);
+            const auto outcome=requestedStop?
+                trLab("Остановлено · #%1 · %2 мс","Stopped · #%1 · %2 ms")
+                    .arg(record.count()).arg(num(record.val(record.count()-1,1)*1000)):
+                trLab("Готово","Complete");
+            setStatus(outcome+(!ok?trLab(" · сохранены подтверждённые отсчёты"," · acknowledged samples saved"):QString())+"   ·   "+directory);
         }else if(requestedStop){
             // Cancellation before LAB DATA is not a failed validation.
             // In particular, keep the user's last edit available to retry.

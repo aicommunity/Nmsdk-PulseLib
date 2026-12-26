@@ -251,6 +251,10 @@ experiments::ComparisonData compareStudy(const SavedExperiment& run){
         if(!table.isEmpty() && !other.isEmpty())out.note+=
             (match?trText(" Совпали структура и ответы общих этапов, всего "," Matching graphs and responses across shared stages "):
                    trText(" Расхождение ответов или структуры. Общих этапов "," Response or structure mismatch. Shared stages "))+QString::number(qMin(table.size(),other.size()));
+        if(study["consoleStopped"].toBool())
+            out.note+=trText(" Консоль остановлена. Получено %1 из %2 ответов. В таблице только полные этапы.",
+                             " Console stopped. Received %1 of %2 responses. Only complete stages are in the table.")
+                .arg(150*other.size()+study["consolePartial"].toArray().size()).arg(150*study["stages"].toInt());
         const int partial=study["partial"].toArray().size();
         if(partial)out.note+=trText(" Этап %1 прерван после %2 из 150 ответов.",
             " Stage %1 stopped after %2 of 150 responses.").arg(table.size()+1).arg(partial);

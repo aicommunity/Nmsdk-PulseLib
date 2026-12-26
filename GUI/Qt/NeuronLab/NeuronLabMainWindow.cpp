@@ -32,7 +32,8 @@ void installLabCopyAction(QMainWindow& w,RDK::UApplication& app,std::function<vo
     if(!menu)return;
     auto* study=new QAction("Open Model Copy in Neuron Experiments",menu);
     menu->insertAction(w.findChild<QAction*>("actionCloseConfig"),study);
-    study->setStatusTip("Copy the entire model, including unsaved edits. The selected component gets focus.");
+    study->setToolTip(QStringLiteral("Перенести копию всей модели с текущими правками / Copy the whole model including unsaved edits"));
+    study->setStatusTip(study->toolTip());
     QObject::connect(menu,&QMenu::aboutToShow,&w,[study,&app]{
         study->setEnabled(app.GetProjectOpenFlag()&&!app.IsChannelStarted(0));
     });

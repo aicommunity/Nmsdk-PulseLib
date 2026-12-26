@@ -34,7 +34,7 @@ public:
     bool ready() const {return loaded;}
     bool busy() const {return !queue.empty() || nativeRunning || consoleProcess;}
     bool consoleRunning() const {return consoleProcess!=nullptr;}
-    void stopExperiment() {cancel();}
+    void stopExperiment();
     void savePendingRuns();
     QJsonObject projectSettings() const;
     void restoreProjectSettings(const QJsonObject& settings);
@@ -111,6 +111,7 @@ private:
     experiments::ExperimentComparisonWidget *comparisonPage=nullptr,*runsComparison=nullptr;
     QCheckBox* allColumns=nullptr;
     QProcess* consoleProcess=nullptr;
+    bool consoleStopping=false;
     QWidget *trialTools=nullptr,*sampleTools=nullptr;
     QPushButton *nextStage=nullptr,*nextAnswer=nullptr,*consoleButton=nullptr,*reopen=nullptr,*unlockButton=nullptr;
     QSpinBox *sampleStage,*sampleNumber;

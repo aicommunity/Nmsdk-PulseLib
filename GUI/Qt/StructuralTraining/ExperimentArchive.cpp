@@ -273,6 +273,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         "<tbody>%21</tbody></table><p><small>%22</small></p>")
         .arg(qs(r.id).toHtmlEscaped(),trText("Структурное обучение","Structural training"),qs(r.backend).toHtmlEscaped(),
              qs(r.pattern).toHtmlEscaped(),num(cfg.frequency),num(cfg.step*1000),num(cfg.threshold),
+             run.study.value("consoleStopped").toBool()?trText("Контроль в консоли остановлен","Console control stopped"):
              r.complete?trText("Итог обучения","Training outcome"):trText("Обучение не завершилось","Training incomplete"))
         .arg(num(r.seconds),trText("Итераций ","Iterations ")+QString::number(r.history.size()),
             trText("Эффективных ","Effective ")+QString::number(r.effective),numbers(r.initial.lengths),numbers(r.finalStructure.lengths),

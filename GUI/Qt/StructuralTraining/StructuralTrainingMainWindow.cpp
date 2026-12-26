@@ -363,7 +363,9 @@ bool StructuralTrainingMainWindow::confirm()
         work->suspendForDesign();
         if(QMessageBox::question(this,windowTitle(),trText("Остановить текущий эксперимент?","Stop this experiment?"),
                 QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return false;
-        work->stopExperiment();dirty=true;
+        if(work->busy())work->stopExperiment();
+        if(work->busy())return false;
+        dirty=true;
     }
     if(!dirty)return true;
     const auto answer=QMessageBox::question(this,windowTitle(),trText("Сохранить изменения и результаты?","Save changes and results?"),

@@ -751,6 +751,8 @@ void StructuralTrainingWorkspace::configureStudy(const QJsonObject& saved)
     if(saved.isEmpty())return;
     const auto card=displayStudy(saved,configs);
     study=card;
+    study.remove("consoleStopped");
+    study.remove("consolePartial");
     const auto paper=card["publication"].toObject(),topic=card["topic"].toObject();
     auto label=paper.isEmpty()?trText("Описание","Description"):trText("Статья","Article");
     if(!studyTabs){
@@ -962,7 +964,7 @@ void StructuralTrainingWorkspace::showSteps(bool active)
 void StructuralTrainingWorkspace::setStatus(QString state,QString text)
 {
     if(!stageProgress.isEmpty() && (state=="paused" || state=="running" || state=="complete" ||
-       state=="stopped" || state=="limit"))text=stageProgress+"   ·   "+text;
+       state=="stopping" || state=="stopped" || state=="limit"))text=stageProgress+"   ·   "+text;
     statusLabel->setText(text);
     statusLabel->setToolTip(text);
     statusLabel->setStyleSheet(state=="error"?"color:#be5225;font-weight:bold":"");
@@ -1076,18 +1078,30 @@ void StructuralTrainingWorkspace::releaseChannel()
 {
     if(owners.value(context.channelIndex)==this) owners.remove(context.channelIndex);
 }
+void StructuralTrainingWorkspace::stopExperiment()
+{
+    if(!busy())return;
+    cancel();
+    // Closing a project must wait for the same final read as the Stop button.
+    if(consoleProcess)consoleProcess->waitForFinished(2000);
+}
 void StructuralTrainingWorkspace::cancel()
 {
     timer->stop();
     if(consoleProcess){
-        auto child=consoleProcess;consoleProcess=nullptr;
-        child->disconnect(this);
-        for(auto t:child->findChildren<QTimer*>())t->stop();
-        child->kill();child->waitForFinished(2000);child->deleteLater();
-        controls();setStatus("stopped",trText("Консоль остановлена","Console stopped"));return;
+        if(consoleStopping)return;
+        consoleStopping=true;
+        stopButton->setEnabled(false);
+        for(auto* poll:consoleProcess->findChildren<QTimer*>())poll->stop();
+        setStatus("stopping",trText("Остановка консоли. Читаю последние ответы.",
+                                    "Stopping the console. Reading final responses."));
+        consoleProcess->kill();
+        return;
     }
+    if(busy())setStatus("stopping",trText("Остановка. Обновляю результаты.","Stopping. Updating results."));
     if(nativeRunning){
-        try{finishHistorical(false);}catch(...){releaseChannel();nativeRunning=false;controls();}
+        try{finishHistorical(false);}
+        catch(const std::exception& e){releaseChannel();nativeRunning=false;controls();setStatus("error",QString::fromUtf8(e.what()));}
         return;
     }
     if(session && (started || session->phase()==Phase::Checking) && app->GetProjectOpenFlag() && project==projectPath(app) && !app->IsChannelStarted(context.channelIndex))
@@ -1111,6 +1125,18 @@ void StructuralTrainingWorkspace::cancel()
             }
         }
         catch(...) { loaded=false; }
+    }
+    if(!queue.empty()){
+        // An interrupted presentation is not a response. Publish only the
+        // previously completed rows, even when the last queued job never ran.
+        if(loaded && finishedJobs && currentRun>=0 && !queue.front().training){
+            try{completeRun();}
+            catch(const std::exception& e){
+                releaseChannel();queue.clear();calibration.clear();started=paused=stepping=false;
+                controls();setStatus("error",QString::fromUtf8(e.what()));return;
+            }
+        }
+        showSteps(false);
     }
     releaseChannel();
     queue.clear();calibration.clear();started=paused=stepping=false;
@@ -1687,7 +1713,7 @@ QByteArray StructuralTrainingWorkspace::suspendForDesign()
 
 void StructuralTrainingWorkspace::AClearInterface()
 {
-    if(consoleProcess)cancel();
+    if(consoleProcess)stopExperiment();
     nativeRunning=false;
     timer->stop();releaseChannel();
     loaded=false;started=paused=stepping=false;
