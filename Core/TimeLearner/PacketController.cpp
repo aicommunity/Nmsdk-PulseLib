@@ -32,6 +32,7 @@
 #include "TimeLearner/NativeRecognitionObservationValidation.h"
 #include "TimeLearner/CapacitanceRegion.h"
 #include <iomanip>
+#include <map>
 #include <set>
 
 static void LoadPacketResources() {
@@ -132,7 +133,13 @@ QJsonObject InitialBranch(const QJsonArray& numbers) {
     return Signed(recipe);
 }
 static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObject& request,
-              double threshold,const Visitor& visit,bool adjustStem) {
+              double threshold,const Visitor& visit,bool adjustStem,double leastGain=1.6) {
+    // Refined modes only: the branches can start from the input itself, and
+    // the synapses can be moved along the dendrites.
+    const bool direct=request.contains("common_segment");
+    const int section=request.contains("section") ? int(Count(request["section"],2,ShortPacket::Refined::LastCounted)) : 1;
+    const int synapses=ShortPacket::Refined::normalizedCount(section);
+    Require(!direct || request["common_segment"]==QJsonValue(false),"packet_common_segment");
     const bool structural=request.contains("unit_links");
     const auto delays=Array(request[structural?"unit_links":"delays"]);
     const auto resistances=structural?Array(request["synapse_ohms"]):QJsonArray{};
@@ -140,7 +147,7 @@ static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObj
         (adjustStem || (Number(request["gain"])==ShortPacket::Axon{}.gain &&
         Number(request["turn_on"])==ShortPacket::Axon{}.turnOn)),"packet_fixed_stem");
     const double gain=Number(request["gain"]),turnOn=Number(request["turn_on"]);
-    Require(delays.size()==4 && delays[3].toInt()==40 && gain>=1.6 && gain<=2.4 &&
+    Require(delays.size()==4 && delays[3].toInt()==40 && gain>=leastGain && gain<=2.4 &&
             turnOn>=.016 && turnOn<=.024,"packet_settings");
     for(int i=0;i<3;++i)Require(int(Count(delays[i],41,12000))>delays[i+1].toInt(),"packet_order");
     AxoneArborBindings arbor;
@@ -162,6 +169,8 @@ static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObj
     stem->Soma->FeedbackGain=gain;
     stem->LTZone->Threshold=turnOn;
     zone->Threshold=threshold;
+    UEPtr<UContainer> feed=stem;
+    if(direct)feed=source;
     std::vector<Line> lines;
     auto requireInput=[](auto target,auto sender){
         std::vector<UCItem> registered;
@@ -180,14 +189,41 @@ static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObj
                 "short_development_connect");
         requireInput(target,sender);
     };
+    if(section>1) {
+        // The branches leave the first sections before the dendrites grow.
+        Require(structural && receiver.receiver->StructureBuildMode.GetData()==2 &&
+                receiver.receiver->NumDendriteMembranePartsVec.GetData()==std::vector<int>(4,1),"packet_section_receiver");
+        for(const auto& path:receiver.paths) {
+            auto old=receiver.receiver->GetComponentL<NPulseSynapseCommon>(path.membranePath+".ExcSynapse1",true);
+            auto leaf=arbor.tree->GetPortComponent(path.port);
+            Require(old && leaf,"short_development_components");
+            requireInput(old,leaf);
+            Require(model->BreakLink(leaf->GetLongName(model.Get()),"Output",old->GetLongName(model.Get()),"Input") &&
+                    old->Input.GetDataSources().empty(),"short_development_disconnect");
+        }
+        receiver.receiver->NumDendriteMembranePartsVec=std::vector<int>(4,section);
+        Require(receiver.receiver->Build(),"packet_section_build");
+    }
     for(const auto& path:receiver.paths){
         auto leaf=dynamic_pointer_cast<NAxoneChainAndDelay>(arbor.tree->GetPortComponent(path.port));
         Require(bool(leaf) && leaf->NumNodes.GetData()==3,"short_development_leaf");
         Line line{leaf->GetComponentL<NAxoneSegment>("Segment1",true),
                   leaf->GetComponentL<NAxoneDelay>("Delay1",true),
                   leaf->GetComponentL<NAxoneDelay>("Delay2",true),
-                  receiver.receiver->GetComponentL<NPulseSynapseCommon>(path.membranePath+".ExcSynapse1",true),
-                  receiver.receiver->GetComponentL<NPulseMembrane>(path.somaPath,true)};
+                  {},{},receiver.receiver->GetComponentL<NPulseMembrane>(path.somaPath,true)};
+        const auto place=path.membranePath.substr(0,path.membranePath.rfind('_')+1)+std::to_string(section);
+        if(synapses>1) {
+            auto membrane=receiver.receiver->GetComponentL<NPulseMembrane>(place,true);
+            Require(bool(membrane),"packet_section_membrane");
+            membrane->NumExcitatorySynapses=synapses;
+            Require(membrane->Build(),"packet_section_build");
+        }
+        for(int j=1;j<=synapses;++j) {
+            auto contact=receiver.receiver->GetComponentL<NPulseSynapseCommon>(place+".ExcSynapse"+std::to_string(j),true);
+            Require(bool(contact),"short_development_components");
+            line.contacts.push_back(contact);
+        }
+        line.contact=line.contacts.front();
         auto second=leaf->GetComponentL<NAxoneSegment>("Segment2",true);
         Require(line.first && second && line.delay1 && line.delay2 && line.contact && line.soma,
                 "short_development_components");
@@ -197,15 +233,39 @@ static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObj
             line.delay2->BuildUnitChain(40);
             const double resistance=Number(resistances[int(lines.size())]);
             Require(resistance>0 && resistance<=86e6,"packet_synapse_bounds");
-            line.contact->Resistance=resistance;
+            for(const auto& contact:line.contacts)contact->Resistance=resistance;
         } else {
             line.delay1->DelayTime=std::nextafter(count/20000.,std::numeric_limits<double>::infinity());
             Require(line.delay1->Build(),"short_development_delay_build");
         }
-        connect(line.delay1,line.first,stem);
+        connect(line.delay1,line.first,feed);
         connect(line.delay2,second,line.delay1);
-        connect(line.contact,leaf,line.delay2);
+        if(section==1)connect(line.contact,leaf,line.delay2);
+        else for(const auto& contact:line.contacts) {
+            Require(contact->Input.GetDataSources().empty() &&
+                    model->CreateLink(line.delay2->GetLongName(model.Get()),"Output",contact->GetLongName(model.Get()),"Input"),
+                    "short_development_connect");
+            requireInput(contact,line.delay2);
+        }
         lines.push_back(line);
+    }
+    if(section>1) {
+        receiver.receiver->Init();
+        // Passive sections keep an idle synapse. Only the last ones are driven.
+        for(const auto& path:receiver.paths)for(int j=1;j<=section;++j) {
+            const auto name=path.membranePath.substr(0,path.membranePath.rfind('_')+1)+std::to_string(j);
+            auto part=receiver.receiver->GetComponentL<NPulseMembrane>(name,true);
+            auto channel=receiver.receiver->GetComponentL<NPulseChannel>(name+".ExcChannel",true);
+            Require(part && channel && channel->Capacity.GetData()==25e-12 && channel->GetTimeStep()==20000 &&
+                    part->NumExcitatorySynapses.GetData()==(j==section ? synapses : 1),"packet_section_membrane");
+            for(int k=1;k<=part->NumExcitatorySynapses.GetData();++k) {
+                auto synapse=receiver.receiver->GetComponentL<NPulseSynapseCommon>(name+".ExcSynapse"+std::to_string(k),true);
+                Require(synapse && synapse->GetTimeStep()==20000 &&
+                        int(synapse->Input.GetDataSources().size())==int(j==section),"packet_section_drive");
+            }
+        }
+        const auto assessment=AssessNativeIntegration(receiver.receiver,source->Amplitude.GetData());
+        Require(assessment.valid,assessment.reason.c_str());
     }
 
     model->GetEnvironment()->GetTime().SetTime(0);
@@ -215,14 +275,15 @@ static void ConfigureStem(UEPtr<UNet> model,const QByteArray& raw,const QJsonObj
                 stem->LTZone->Threshold.GetData()==turnOn,"short_development_settings");
         int index=0;
         for(const auto& line:lines){
-            requireInput(line.delay1,stem);
+            requireInput(line.delay1,feed);
             requireInput(line.delay2,line.delay1);
-            requireInput(line.contact,line.delay2);
+            for(const auto& contact:line.contacts)requireInput(contact,line.delay2);
             Require(line.delay1->GetTimeStep()==20000 && line.delay2->GetTimeStep()==20000,
                     "short_development_clock");
             if(structural)Require(line.delay1->UnitLinkCount()==delays[index].toInt() &&
                     line.delay2->UnitLinkCount()==40 &&
-                    line.contact->Resistance.GetData()==resistances[index].toDouble(),"packet_link_graph");
+                    std::all_of(line.contacts.begin(),line.contacts.end(),[&](const auto& contact){
+                        return contact->Resistance.GetData()==resistances[index].toDouble();}),"packet_link_graph");
             else Require(std::floor(line.delay1->DelayTime.GetData()*20000.)==delays[index].toInt() &&
                     std::floor(line.delay2->DelayTime.GetData()*20000.)==40.,"short_development_delays");
             ++index;
@@ -1168,6 +1229,11 @@ struct PacketController::Session {
                 {"passes",history},{"selected",search.selectedPass()},{"presentations",history.size()*trainingCount}};
     }
 
+    ShortPacket::Refined::Range range() const { return {refined.accept(),refined.reject()}; }
+    L::Label classify(const Ticks& goal,const Ticks& row) const {
+        return refined.active() ? ShortPacket::Refined::label(goal,row,range()) : L::label(goal,row,rule);
+    }
+
     void readCalibration(const Ticks& goal,const QJsonObject& spec,bool axon) {
         Require(spec.size()==3+int(spec.contains("training"))+int(spec.contains("stem"))+
                              int(spec.contains("first_contact"))+int(spec.contains("fixed_geometry")) &&
@@ -1194,7 +1260,7 @@ struct PacketController::Session {
         // The panel, the search and the graph of the refined modes are not
         // compatible with the additional options of the previous ones.
         Require(!refined.active() || (spec.size()==3 && rule==L::Rule::Tolerant),"packet_refined_calibration");
-        const auto generated=refined.hardPanel ? ShortPacket::Refined::hardPanel(goal) :
+        const auto generated=refined.hardPanel ? ShortPacket::Refined::hardPanel(goal,range()) :
                                                  L::trainingPanel(goal,rule,options);
         if(spec.contains("fixed_geometry")) {
             Require(spec["fixed_geometry"]==QJsonValue(true) && !options.customStem && !options.firstContact,
@@ -1216,7 +1282,7 @@ struct PacketController::Session {
         for(const auto& value:rows) {
             const auto entry=Object(value);
             auto row=ReadTicks(Array(entry["ticks"]));
-            const auto expected=L::label(goal,row,rule);
+            const auto expected=classify(goal,row);
             Require(entry.size()==2 && entry["label"]==ClassName(expected),"packet_calibration_class");
             if(refined.active() && std::find(panel.begin(),panel.end(),row)!=panel.end()) {
                 skipped.append(QJsonObject{{"ticks",PacketNumbers(row)},{"reason","training"}});
@@ -1229,7 +1295,7 @@ struct PacketController::Session {
     // A close pair joins the training part. The same input is not measured
     // twice: a waiting calibration row gives way to it.
     void extendTraining(const Ticks& goal,const Ticks& row) {
-        Require(L::label(goal,row,rule)==L::Label::Negative,"packet_refined_pair");
+        Require(classify(goal,row)==L::Label::Negative,"packet_refined_pair");
         const auto last=panel.begin()+trainingCount;
         Require(std::find(panel.begin(),last,row)==last,"packet_duplicate");
         const auto same=std::find(last,panel.end(),row);
@@ -1252,7 +1318,10 @@ struct PacketController::Session {
             auto state=ShortPacket::Presentation::initial(true);
             state.a.gain=options.stemSettings.gain;
             for(int i=0;i<4;++i)state.a.delays[i]=s.place[i];
-            return PacketFit::baselineRequest(state,goal,true,.99);
+            auto request=PacketFit::baselineRequest(state,goal,true,.99);
+            if(refined.direct)request["common_segment"]=false;
+            if(s.section>1)request["section"]=s.section;
+            return request;
         }
         QJsonArray sections,synapses;
         for(int i=0;i<4;++i) {
@@ -1306,9 +1375,11 @@ struct PacketController::Session {
             }
             QJsonArray place,synapses;
             for(int i=0;i<4;++i){place.append(s.place[i]);synapses.append(s.synapses[i]);}
-            history.append(QJsonObject{{"purpose",QLatin1String(purpose)},{"place",place},{"synapses",synapses},
+            QJsonObject record{{"purpose",QLatin1String(purpose)},{"place",place},{"synapses",synapses},
                 {"low",pass.bounds.low},{"high",pass.bounds.high},{"score",pass.margin()},
-                {"lower_row",pass.bounds.lowerRow},{"upper_row",pass.bounds.upperRow},{"rows",trainingCount}});
+                {"lower_row",pass.bounds.lowerRow},{"upper_row",pass.bounds.upperRow},{"rows",trainingCount}};
+            if(refined.section)record["section"]=s.section;
+            history.append(record);
             return pass;
         };
         N::Trainer trainer;
@@ -1320,7 +1391,7 @@ struct PacketController::Session {
             const std::vector<Ticks> training(panel.begin(),panel.begin()+trainingCount);
             const Ticks* strongest=nullptr;
             double peak=pass.bounds.low;
-            const auto pairs=N::closePairs(goal,training);
+            const auto pairs=N::closePairs(goal,training,range());
             for(const auto& row:pairs) {
                 const auto x=show(request,row);
                 const double value=std::max({x.early,x.late,x.tail});
@@ -1348,6 +1419,35 @@ struct PacketController::Session {
                 return true;
             };
             const auto aligned=P::align(state,arrivals);
+            if(refined.aligned()) {
+                const auto lengths=structure(aligned).place;
+                if(!refined.section)result=trainer.axon(lengths);
+                else {
+                    // Every section starts from the same panel and keeps its own pairs.
+                    struct Trial {
+                        N::Trainer::Result result;
+                        std::vector<Ticks> panel;
+                        std::vector<L::Label> labels;
+                        QJsonArray examples,skipped,added;
+                        int count=0;
+                    };
+                    const Trial origin{{},panel,labels,examples,skipped,added,trainingCount};
+                    const auto restore=[&](const Trial& t) {
+                        panel=t.panel;labels=t.labels;examples=t.examples;
+                        skipped=t.skipped;added=t.added;trainingCount=t.count;
+                    };
+                    std::map<int,Trial> trials;
+                    const int chosen=N::chooseWidth(refined.accept(),[&](int i) {
+                        restore(origin);
+                        const auto found=trainer.axon(lengths,N::Widths[i].section);
+                        trials[i]={found,panel,labels,examples,skipped,added,trainingCount};
+                        return found.best.margin();
+                    });
+                    restore(trials.at(chosen));
+                    result=trials.at(chosen).result;
+                    result.variants=int(trials.size());
+                }
+            } else {
             if(P::layout(aligned)!=P::layout(state))test(aligned,"arrival");
             if(best.margin()<=0.) {
                 const auto parent=state;
@@ -1355,6 +1455,7 @@ struct PacketController::Session {
                     test(P::adjacent(parent,1,1),"next");
             }
             result=trainer.axon(best.structure.place);
+            }
         } else {
             std::vector<L::Example> training;
             for(int j=0;j<trainingCount;++j)training.push_back({panel[j],labels[j]});
@@ -1378,7 +1479,7 @@ struct PacketController::Session {
                 "packet_refined_added");
         for(const auto& row:added)extendTraining(goal,ReadTicks(Array(row)));
         const auto passes=Array(fitted["passes"]);
-        const int chosen=int(Count(fitted["selected"],0,1023));
+        const int chosen=int(Count(fitted["selected"],0,refined.section ? 8191 : 1023));
         Require(chosen<passes.size(),"packet_refined_selection");
         const auto pass=Object(passes[chosen]);
         ShortPacket::Refined::Structure s;
@@ -1388,6 +1489,7 @@ struct PacketController::Session {
             s.place[i]=int(Count(place[i],1,ShortPacket::Refined::MaximumLinks));
             s.synapses[i]=int(Count(synapses[i],1,4));
         }
+        if(refined.section)s.section=int(Count(pass["section"],1,ShortPacket::Refined::LastCounted));
         Require(refinedRequest(s,goal,axon)==Object(fitted["request"]),"packet_refined_selection");
     }
 
@@ -1431,15 +1533,24 @@ struct PacketController::Session {
             {"source",QString::fromStdString(source->GetLongName(model.Get()))},
             {"receiver",QString::fromStdString(neuron->GetLongName(model.Get()))}};
         if(!paths.empty()) {
-            manifest["stem"]=QString::fromStdString(stem->GetLongName(model.Get()));
+            // Without the common segment the branches start from the source. The
+            // segment stays in the graph but drives nothing.
+            if(!refined.direct)manifest["stem"]=QString::fromStdString(stem->GetLongName(model.Get()));
             QJsonArray wiring;
             for(const auto& path:paths) {
                 QJsonArray nodes;
                 for(const auto& delay:{path.delay1,path.delay2})
                     nodes.append(QJsonObject{{"path",QString::fromStdString(delay->GetLongName(model.Get()))},
                                               {"links",delay->UnitLinkCount()}});
-                wiring.append(QJsonObject{{"delays",nodes},
-                     {"contact",QString::fromStdString(path.contact->GetLongName(model.Get()))}});
+                QJsonObject record{{"delays",nodes},
+                     {"contact",QString::fromStdString(path.contact->GetLongName(model.Get()))}};
+                if(path.contacts.size()>1) {
+                    QJsonArray contacts;
+                    for(const auto& contact:path.contacts)
+                        contacts.append(QString::fromStdString(contact->GetLongName(model.Get())));
+                    record["contacts"]=contacts;
+                }
+                wiring.append(record);
             }
             manifest["paths"]=wiring;
         }
@@ -1565,7 +1676,8 @@ struct PacketController::Session {
                 neuron=arbor.receivers.front().receiver;
                 zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
             },options.customStem || pathSearch=="stem" ||
-              ((baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0));
+              ((baseline==3 || baseline==6 || baseline==7 || baseline==19) && fitted["collision"].toInt()>0),
+              refined.gain!=0 ? 1.4 : 1.6);
         applyReceiver(request,true);
     }
     // Build the physical contacts before the first window. Five possible
@@ -2172,9 +2284,16 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
-            if(refined.active())binding["refined"]=QJsonObject{{"scheme",refined.scheme},
-                {"hard_panel",refined.hardPanel},{"transfers",refined.transfers},
-                {"trim",refined.trim},{"gain",refined.gain}};
+            if(refined.active()) {
+                QJsonObject options{{"scheme",refined.scheme},
+                    {"hard_panel",refined.hardPanel},{"transfers",refined.transfers},
+                    {"trim",refined.trim},{"gain",refined.gain}};
+                // Absent when off: the models saved before these options stay valid.
+                if(refined.direct)options["direct"]=true;
+                if(refined.section)options["section"]=true;
+                if(refined.tolerance)options["tolerance"]=refined.tolerance;
+                binding["refined"]=options;
+            }
             if(spec.isObject()) {
                 Require(baseline==1 || baseline==2,"packet_labelled_family");
                 auto panel=spec.object();

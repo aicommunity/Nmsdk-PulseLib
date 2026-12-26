@@ -2,6 +2,7 @@
 #include "PacketPresentation.h"
 #include "PacketRefinedSettings.h"
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -20,11 +21,24 @@ constexpr int Rounds=4;
 constexpr int MaximumSection=512, MaximumLinks=1023, LastCounted=130;
 
 // Dendrites: sections of the synapses and their numbers, in the order of the
-// pulses. Axon: relay links of the branches, one synapse each.
+// pulses. Axon: relay links of the branches, the synapses of every branch are
+// on the same section of its own dendrite.
 struct Structure {
     Numbers place{}, synapses{1,1,1,1};
-    bool operator==(const Structure& x) const { return place==x.place && synapses==x.synapses; }
+    int section=1;
+    bool operator==(const Structure& x) const {
+        return place==x.place && synapses==x.synapses && section==x.section;
+    }
 };
+
+// Shifts of the second and third pulses which must be accepted and rejected.
+struct Range { int accept=Accept,reject=Reject; };
+static_assert(NominalTolerance==Accept && 3*NominalTolerance==Reject,"nominal tolerance");
+inline Label label(const Packet& goal,const Packet& input,const Range& range) {
+    check(ShortPacket::valid(goal) && ShortPacket::valid(input),"packet_grid");
+    const int d=std::max(std::abs(input[1]-goal[1]),std::abs(input[2]-goal[2]));
+    return d<=range.accept ? Label::Positive : d>=range.reject ? Label::Negative : Label::Unscored;
+}
 enum class Kind { Common, Independent, Axon };
 
 inline bool valid(const Structure& s,Kind kind) {
@@ -34,7 +48,7 @@ inline bool valid(const Structure& s,Kind kind) {
         if(s.place[i]<least || s.place[i]>most || s.synapses[i]<1 || s.synapses[i]>4)return false;
         if(kind!=Kind::Independent && i && s.place[i-1]<=s.place[i])return false;
     }
-    return true;
+    return s.section==1 || (kind==Kind::Axon && s.section>1 && s.section<=LastCounted);
 }
 
 // Smallest number of synapses whose isolated response is not weaker than the
@@ -44,15 +58,30 @@ inline int normalizedCount(int section) {
     return section==1 ? 1 : section<=28 ? 2 : section<=74 ? 3 : 4;
 }
 
+// Sections tried by the joint scheme and the widths of the response to one
+// pulse in ticks: sqrt(h/|h''|) at the maximum, with the normalized number of
+// synapses (R=86 MOhm, C=25 pF, 20 kHz).
+struct Width { int section; double ticks; };
+constexpr std::array<Width,10> Widths{{{1,12.304},{3,15.169},{5,16.835},{10,20.437},{15,23.329},
+    {20,25.844},{25,27.821},{30,29.808},{35,31.752},{40,33.350}}};
+
+// The width of 1.4 of the tolerance is where the search begins.
+inline int initialWidth(int accept) {
+    int best=0;
+    for(int i=1;i<int(Widths.size());++i)
+        if(std::abs(Widths[i].ticks-1.4*accept)<std::abs(Widths[best].ticks-1.4*accept))best=i;
+    return best;
+}
+
 // Admissible pattern of the required class closest to the desired shift.
-inline std::optional<Packet> nearest(const Packet& goal,int x,int y,Label expected) {
+inline std::optional<Packet> nearest(const Packet& goal,int x,int y,Label expected,const Range& range={}) {
     const bool positive=expected==Label::Positive;
-    const int span=positive ? Accept : Reject+12;
+    const int span=positive ? range.accept : range.reject+12;
     std::optional<Packet> best;
     std::tuple<int,int,int,int> cost;
     for(int u=-span;u<=span;++u)for(int v=-span;v<=span;++v) {
         const Packet row{20,goal[1]+u,goal[2]+v,520};
-        if(!ShortPacket::valid(row) || label(goal,row,Rule::Tolerant)!=expected)continue;
+        if(!ShortPacket::valid(row) || label(goal,row,range)!=expected)continue;
         const auto now=std::make_tuple((u-x)*(u-x)+(v-y)*(v-y),std::abs(u-x)+std::abs(v-y),u,v);
         if(!best || now<cost){best=row;cost=now;}
     }
@@ -61,25 +90,26 @@ inline std::optional<Packet> nearest(const Packet& goal,int x,int y,Label expect
 
 // The target, corners of its tolerance, the nearest distractors in eight
 // directions, pairs of merging pulses and the two shortest patterns.
-inline Limits::Panel hardPanel(const Packet& goal) {
+inline Limits::Panel hardPanel(const Packet& goal,const Range& range={}) {
     check(ShortPacket::valid(goal),"packet_grid");
     Limits::Panel p;
     auto append=[&](const std::optional<Packet>& row,Label expected) {
-        if(!row || label(goal,*row,Rule::Tolerant)!=expected)return;
+        if(!row || label(goal,*row,range)!=expected)return;
         for(const auto& item:p.rows)if(item.ticks==*row) {
             p.skipped.push_back({*row,"duplicate"});return;
         }
         p.rows.push_back({*row,expected});
     };
     append(goal,Label::Positive);
-    for(int x:{-Accept,Accept})for(int y:{-Accept,Accept})
-        append(nearest(goal,x,y,Label::Positive),Label::Positive);
-    const auto distractor=[&](int x,int y){append(nearest(goal,x,y,Label::Negative),Label::Negative);};
+    const int accept=range.accept,reject=range.reject;
+    for(int x:{-accept,accept})for(int y:{-accept,accept})
+        append(nearest(goal,x,y,Label::Positive,range),Label::Positive);
+    const auto distractor=[&](int x,int y){append(nearest(goal,x,y,Label::Negative,range),Label::Negative);};
     for(int s:{-1,1}) {
-        distractor(s*Reject,s*(Reject/3));
-        distractor(s*(Reject/3),s*Reject);
-        distractor(s*Reject,0);
-        distractor(0,s*Reject);
+        distractor(s*reject,s*(reject/3));
+        distractor(s*(reject/3),s*reject);
+        distractor(s*reject,0);
+        distractor(0,s*reject);
     }
     for(int t:{goal[1],goal[2]}) {
         const int first=std::min(std::max(t-27,60),440);
@@ -91,11 +121,12 @@ inline Limits::Panel hardPanel(const Packet& goal) {
 }
 
 // Second and third pulses at the least interval, over the whole pattern.
-inline std::vector<Packet> closePairs(const Packet& goal,const std::vector<Packet>& training) {
+inline std::vector<Packet> closePairs(const Packet& goal,const std::vector<Packet>& training,
+                                      const Range& range={}) {
     std::vector<Packet> rows;
     for(int first=60;first<=440;first+=10) {
         const Packet row{20,first,first+MinInterval,520};
-        if(label(goal,row,Rule::Tolerant)==Label::Negative &&
+        if(label(goal,row,range)==Label::Negative &&
            std::find(training.begin(),training.end(),row)==training.end())rows.push_back(row);
     }
     return rows;
@@ -235,11 +266,36 @@ struct Trainer {
     }
     // Lengths that align the arrivals are given. A late intermediate pulse
     // costs more than an early one, hence the shorter branches.
-    Result axon(const Numbers& aligned) const {
+    Result axon(const Numbers& aligned,int section=1) const {
         Structure start{aligned};
+        start.section=section;
+        start.synapses.fill(normalizedCount(section));
         for(int i:{1,2})start.place[i]-=settings.trim;
         if(!valid(start,kind))start.place=aligned;
         return {search(start,"trimmed"),1};
     }
 };
+
+// The joint scheme: the lengths are found again for every section, each time
+// from the same panel. The neighbouring sections are tried as long as the
+// margin on the training panel grows. Returns the index of the chosen width.
+inline int chooseWidth(int accept,const std::function<double(int)>& margin) {
+    std::map<int,double> known;
+    const auto at=[&](int i) {
+        const auto found=known.find(i);
+        return found!=known.end() ? found->second : known[i]=margin(i);
+    };
+    int best=initialWidth(accept);
+    double score=at(best);
+    for(;;) {
+        int next=-1;
+        double value=0;
+        for(int i:{best-1,best+1})if(i>=0 && i<int(Widths.size())) {
+            const double x=at(i);
+            if(next<0 || x>value){next=i;value=x;}
+        }
+        if(value<=score)return best;
+        best=next;score=value;
+    }
+}
 } // namespace NMSDK::TimeLearner::ShortPacket::Refined

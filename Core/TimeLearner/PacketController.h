@@ -37,6 +37,8 @@ template<class Owner> struct PacketProperties {
     Parameter<int> scheme,transfers,trim;
     Parameter<bool> hardPanel;
     Parameter<double> stemGain;
+    Parameter<bool> direct,section;
+    Parameter<int> tolerance;
     Parameter<std::string> target,calibration,patterns,model,traceDirectory,exportDirectory;
     Parameter<std::string> phase,error,responses,prefixTicks,evidence,exportError;
     Parameter<int> completed,spikes;
@@ -46,7 +48,8 @@ template<class Owner> struct PacketProperties {
     explicit PacketProperties(Owner* o):
         enabled("PacketMode",o),robust("PacketRobustness",o),prefixWindow("PacketPrefixWindow",o),baseline("PacketBaseline",o),
         scheme("PacketDendriteScheme",o),transfers("PacketTransferLimit",o),trim("PacketPathTrim",o),
-        hardPanel("PacketHardPanel",o),stemGain("PacketStemGain",o),target("PacketTarget",o),calibration("PacketCalibration",o),
+        hardPanel("PacketHardPanel",o),stemGain("PacketStemGain",o),
+        direct("PacketDirectBranches",o),section("PacketSectionSearch",o),tolerance("PacketTolerance",o),target("PacketTarget",o),calibration("PacketCalibration",o),
         patterns("PacketInputs",o),model("PacketModel",o),
         traceDirectory("PacketTraceDirectory",o),exportDirectory("PacketExportDirectory",o),phase("PacketPhase",o),
         error("PacketError",o),responses("PacketResponses",o),prefixTicks("PacketPrefixTicks",o),evidence("PacketEvidence",o),
@@ -56,7 +59,8 @@ template<class Owner> struct PacketProperties {
         stimulus("PacketStimulus",o),calibrated("PacketCalibrated",o),prefixMatch("PacketPrefixMatch",o){}
     void defaults(){
         enabled=false;robust=false;prefixWindow=false;baseline=0;
-        scheme=0;transfers=0;trim=0;hardPanel=false;stemGain=0.;target="";calibration="";patterns="";model="";traceDirectory="";
+        scheme=0;transfers=0;trim=0;hardPanel=false;stemGain=0.;
+        direct=false;section=false;tolerance=0;target="";calibration="";patterns="";model="";traceDirectory="";
         exportDirectory="";
         reset();
     }
@@ -70,7 +74,8 @@ template<class Owner> struct PacketProperties {
     bool calculate(Owner& owner,bool axon,bool autoClear=true){
         auto& flag=owner.IsNeedToTrain;
         const ShortPacket::Refined::Settings refined{scheme.GetData(),hardPanel.GetData(),
-            transfers.GetData(),trim.GetData(),stemGain.GetData()};
+            transfers.GetData(),trim.GetData(),stemGain.GetData(),direct.GetData(),section.GetData(),
+            tolerance.GetData()};
         control.step(owner,axon,flag.GetData(),target.GetData(),calibration.GetData(),
                      patterns.GetData(),model.GetData(),traceDirectory.GetData(),robust.GetData(),baseline.GetData(),
                      prefixWindow.GetData(),exportDirectory.GetData(),refined);
