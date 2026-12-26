@@ -64,7 +64,7 @@ public:
             }
             return;
         }
-        auto list=w.series.plan["points"].toArray();if(list.isEmpty())return;
+        auto list=w.series.plan.value("points").toArray();if(list.isEmpty())return;
         double low=INFINITY,high=-INFINITY;QVector<double> xs,ys;
         for(auto elem:list){
             auto obj=elem.toObject();double x=obj["x"].toDouble(),y=obj["y"].toDouble();
@@ -164,7 +164,8 @@ void NeuronLabWorkspace::setupSeries(){
     s.preset=combo({trLab("Свой план","Custom"),trLab("Задержка возбуждения","Latency"),trLab("Пространственная суммация","Spatial summation"),
         trLab("Временная суммация","Temporal summation"),trLab("Размер нейрона","Size"),trLab("Частотный ответ","Frequency response"),
         trLab("Торможение","Inhibition"),trLab("Пейсмекер","Pacemaker"),trLab("Кабель","Cable"),trLab("Сходимость","Convergence"),trLab("Связанные клетки","Coupled cells")});
-    l->addWidget(s.preset);
+    auto header=line(l);header->addWidget(s.preset,1);
+    button(header,trLab("Канал…","Channel…"),[this]{configureChannel();},"configureSeries");
     s.kind=combo({trLab("Списки X × Y","Lists X × Y"),trLab("Линейно · от до N","Linear · min max N"),trLab("Логарифм · от до N","Log · min max N"),trLab("Согласованные пары","Paired rows")});
     l->addWidget(s.kind);
     s.x=combo();s.y=combo();s.xs=new QLineEdit;s.ys=new QLineEdit;
@@ -186,10 +187,14 @@ void NeuronLabWorkspace::setupSeries(){
     s.metric=combo({"max","min","t max, ms","N","Hz","ISI, ms","Latency, ms","RMSE","φ, °","ΔV / ΔV ref"});
     auto options=line(l);options->addWidget(s.metric);options->addWidget(new QLabel(trLab("Повторы","Repeats")));
     s.repeats=new QSpinBox;s.repeats->setRange(1,1000);options->addWidget(s.repeats);
-    s.planSummary=new QLabel;s.planSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    s.planSummary=wrap();s.planSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     l->addWidget(s.planSummary);
     auto updatePreview=[this]{
         auto& s=series;
+        const auto issue=seriesPlanIssue();
+        if(!issue.isEmpty()){
+            s.planSummary->setText(issue);return;
+        }
         if(s.x->currentText().isEmpty()||s.xs->text().trimmed().isEmpty()){
             s.planSummary->setText(trLab("Укажите ось X и значения для расчёта серии.","Set X axis and values to plan a series."));
             return;
@@ -233,8 +238,8 @@ void NeuronLabWorkspace::setupSeries(){
         series.curves.clear();series.curveLabels.clear();series.chart->update();
         if(!show)return;
         guard([&]{
-            const bool two=!series.plan["y"].toString().isEmpty();
-            for(auto val:series.plan["points"].toArray()){
+            const bool two=!series.plan.value("y").toString().isEmpty();
+            for(auto val:series.plan.value("points").toArray()){
                 if(series.curves.size()>=12)break;
                 auto obj=val.toObject();if(!obj["done"].toBool())continue;
                 Trace t;t.open(childFile(series.folder,obj["folder"].toString())+"/trace");
@@ -270,9 +275,22 @@ void NeuronLabWorkspace::seriesPreset(){
         {".Frequency","2 5 10 20","","",4},{".InhSynapse1.Weight","0.1 0.5 1",".Delay","0.01 0.05",3},
         {".FeedbackCoefficient","1 1.5 2","","",4},{".ModelMaxLength","0.0002 0.0005 0.001",".dx","0.0001 0.00005",2},
         {"@hz","2000 4000 8000 16000",".IntegrationMethod","0 1",7},{".ExcSynapse1.Resistance","1e7 2e7 4e7","","",8}};
-    if(!s.preset->currentIndex())return;
-    auto spec=specs[s.preset->currentIndex()];s.kind->setCurrentIndex(0);s.response->setCurrentText("");
-    if(s.preset->currentIndex()==6&&!node(model.model,"NMotor.Dendrite1_3.InhSynapse1").isNull()){
+    const int preset=s.preset->currentIndex();
+    s.needsY=false;setStatus({});
+    if(!preset){s.refreshPreview();return;}
+    auto spec=specs[preset];s.kind->setCurrentIndex(0);s.response->setCurrentText("");
+    s.needsY=!spec.y.isEmpty();
+    const auto sample=card.value("kind")=="user"?QString():card.value("name").toString();
+    const bool historicalPair=preset==10&&sample=="N02Six";
+    // Only the original examples have a prescribed choice among several
+    // valid parameters. For a different project the researcher must decide.
+    if(historicalPair)spec.x="NSixB.Dendrite1_2.ExcSynapse1.Resistance";
+    if(sample=="CableNeuronMulti"&&preset==8){
+        spec.x="CableNeuron3.Soma1.ExcChannel.ModelMaxLength";
+        spec.y="CableNeuron3.Soma1.ExcChannel.dx";
+    }
+    if(sample=="Fig5"&&preset==9)spec.y="CSNM.IntegrationMethod";
+    if(sample=="N05Return"&&preset==6&&!node(model.model,"NMotor.Dendrite1_3.InhSynapse1").isNull()){
         // Independent, delayed inhibition. Keep the historical closed-loop copy in undo history.
         if(node(model.model,"Inhibitor1").isNull()){
             if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST") &&
@@ -292,10 +310,10 @@ void NeuronLabWorkspace::seriesPreset(){
         spec.x="NMotor.Dendrite1_3.InhSynapse1.Weight";spec.y="Inhibitor1.Delay";spec.ys="0.15 0.155 0.16";
         setStatus(trLab("На копии вместо обратной связи подключён независимый тормозной генератор.","Independent inhibitory drive replaces feedback in this copy."));
     }
-    if(s.preset->currentIndex()==2 && s.x->findText("CSNM.Nsyn")>=0)spec.x="CSNM.Nsyn";
-    if(s.preset->currentIndex()==3 && s.y->findText("CSNM.MembraneCapacity")>=0)spec.y="CSNM.MembraneCapacity";
-    if(s.preset->currentIndex()==5&&s.x->findText("PGenerator.PatternFrequency")>=0)spec.x="PGenerator.PatternFrequency";
-    if(s.preset->currentIndex()==7&&s.x->findText("P14.DendriteFeedbackDepth")>=0){
+    if(sample=="Fig5"&&preset==2 && s.x->findText("CSNM.Nsyn")>=0)spec.x="CSNM.Nsyn";
+    if(sample=="Fig5"&&preset==3 && s.y->findText("CSNM.MembraneCapacity")>=0)spec.y="CSNM.MembraneCapacity";
+    if(sample=="N02Rate"&&preset==5&&s.x->findText("PGenerator.PatternFrequency")>=0)spec.x="PGenerator.PatternFrequency";
+    if(sample=="N02Pace"&&preset==7&&s.x->findText("P14.DendriteFeedbackDepth")>=0){
         spec.x="P14.DendriteFeedbackDepth";spec.xs="0 1 2 3";
     }
     for(auto box:{s.x,s.y}){
@@ -309,24 +327,22 @@ void NeuronLabWorkspace::seriesPreset(){
         else if(rawSuffix==".InhSynapse1.Weight")candidates<<".Weight"<<".InhSynapse";
         else if(rawSuffix==".ExcSynapse1.Resistance")candidates<<".SynapseResistance"<<".Resistance";
         else if(rawSuffix==".ModelMaxLength")candidates<<".Length";
-        int found=rawSuffix.isEmpty()?0:-1;
+        int found=0;
         for(const auto& suffix:candidates){
             if(suffix.isEmpty())break;
-            int idx=box->findText(suffix,Qt::MatchEndsWith);
+            QVector<int> matches;
             for(int k=1;k<box->count();++k){
-                auto id=box->itemText(k);
-                if(!id.endsWith(suffix))continue;
-                if(model.get(id.section('.',0,-2)+".Mode")=="2"&&(suffix==".Nd"||suffix==".Ns"))continue;
-                idx=k;break;
+                const auto id=box->itemText(k);
+                if(suffix.startsWith('.')?!id.endsWith(suffix):id!=suffix)continue;
+                if((suffix==".Nd"||suffix==".Ns")&&model.get(id.section('.',0,-2)+".Mode")=="2")continue;
+                matches.append(k);
             }
-            if(idx>=0){found=idx;break;}
+            if(matches.size()==1)found=matches.first();
+            if(!matches.isEmpty())break;
         }
-        box->setCurrentIndex(qMax(0,found));(box==s.x?s.xs:s.ys)->setText(box==s.x?spec.xs:spec.ys);
-        if(found<0){
-            setStatus(trLab("Для этой модели не найден параметр %1 — выберите ось X/Y вручную из списка.",
-                            "Parameter %1 is absent in this model — choose X/Y manually from the list.").arg(rawSuffix));
-            return;
-        }
+        box->setCurrentIndex(found);
+        (box==s.x?s.xs:s.ys)->setText(box==s.x?spec.xs:spec.ys);
+        box->setToolTip(found?box->currentText():rawSuffix);
     }
     // A lesson may focus on recovery after the stimulus. Include the input
     // and the full response when selecting a new plan. The user can then
@@ -336,31 +352,68 @@ void NeuronLabWorkspace::seriesPreset(){
     cmp.zoom->setChecked(false);
     s.metric->setCurrentIndex(spec.metric);
     cmp.group->setCurrentIndex(0);
-    auto component=s.x->currentText().section('.',0,0);
-    auto output=component+".Output[0]";
-    if(cmp.signal->findText(output)>=0)cmp.signal->setCurrentText(output);
-    if(s.preset->currentIndex()==8){
-        auto signal=s.x->currentText().section('.',0,-2)+".Output";
-        cmp.signal->setCurrentText(signal);
-        setStatus(trLab("Кабель · Проверьте сходимость по dx. Пик первого отсчёта не измеряет время передачи.",
-                        "Cable · Check mesh convergence. A peak in the first sample does not measure transmission time."));
-    }
-    if(s.preset->currentIndex()==9&&cmp.signal->findText("CSNM.Output[0]")>=0){
-        cmp.signal->setCurrentText("CSNM.Output[0]");s.y->setCurrentText("CSNM.IntegrationMethod");
-    }
-    if(spec.metric==3||spec.metric==4||spec.metric==6||spec.metric==8){
-        auto target=component+".Signal";
-        if(s.preset->currentIndex()==7)target="P14.Signal";
-        if(s.preset->currentIndex()==6)target="NMotor.LTZone.Output";
-        if(s.preset->currentIndex()==10){
-            target="NSixB.LTZone.Output";cmp.input->setCurrentText("NSixA.LTZone.Output");
-            s.x->setCurrentText("NSixB.Dendrite1_2.ExcSynapse1.Resistance");
+    const auto component=s.x->currentText().section('.',0,0);
+    const auto& t=current();
+    const bool eventMetric=(spec.metric>=3&&spec.metric<=6)||spec.metric==8;
+    QString target=t.assigned("response");
+    if(target.isEmpty()&&!eventMetric)target=t.assigned("potential");
+    if(sample=="Fig5"){
+        target=eventMetric?"CSNM.Output[1]":"CSNM.Output[0]";
+    }else if(sample=="CableNeuronMulti"&&preset==8)target="CableNeuron3.Soma1.ExcChannel.Output";
+    else if(sample=="N02Rate"&&preset==5)target="L1P1.Signal";
+    else if(sample=="N05Return"&&preset==6)target="NMotor.LTZone.Output";
+    else if(sample=="N02Pace"&&preset==7)target="P14.Signal";
+    else if(historicalPair){
+        target="NSixB.LTZone.Output";
+        cmp.input->setCurrentIndex(cmp.input->findText("NSixA.LTZone.Output"));
+    }else if(target.isEmpty()){
+        QStringList matches;
+        for(int i=2;i<t.names.size();++i){
+            if(t.input(i)||t.spikes(i)!=eventMetric)continue;
+            if(eventMetric||t.names[i].contains("Potential")||t.names[i].endsWith("Output[0]"))matches<<t.names[i];
         }
-        if(s.preset->currentIndex()==7&&component=="P14"){s.response->setCurrentText(target);return;}
-        if(cmp.signal->findText(target)>=0)cmp.signal->setCurrentText(target);
-        else if(cmp.signal->findText(component+".Output[1]")>=0)cmp.signal->setCurrentText(component+".Output[1]");
-        else for(int i=0;i<cmp.signal->count();++i)if(current().spikes(current().col(cmp.signal->itemText(i)))){cmp.signal->setCurrentIndex(i);break;}
+        if(matches.size()==1)target=matches.first();
     }
+    if(preset==10&&!historicalPair){
+        const auto stimulus=t.assigned("stimulus");
+        cmp.input->setCurrentIndex(cmp.input->findText(stimulus));
+    }
+    if(t.col(target)>=2)cmp.signal->setCurrentText(target);
+    else if(!(sample=="N02Pace"&&preset==7&&component=="P14"))target.clear();
+    s.response->setCurrentText(target);
+    if(target.isEmpty())cmp.signal->setCurrentIndex(-1);
+    s.refreshPreview();
+    const auto issue=seriesPlanIssue();
+    if(!issue.isEmpty())setStatus(issue);
+}
+QString NeuronLabWorkspace::seriesPlanIssue()const{
+    const auto& s=series;
+    if(!current().count())
+        return trLab("Сначала нажмите «Пуск». После записи выберите канал и параметры серии.",
+                     "Run once to record the channels, then select the response and axes.");
+    const auto x=s.x->currentText(),y=s.y->currentText();
+    if(x.isEmpty()||s.x->findText(x)<1){
+        if(s.preset->currentIndex()==10)
+            return trLab("Связанные клетки · выберите ось X входного синапса второй клетки.",
+                         "Coupled cells · choose the input synapse of the second cell as X.");
+        return trLab("Выберите ось X из параметров этой модели.","Choose X from the parameters of this model.");
+    }
+    if((s.needsY&&y.isEmpty())||(!y.isEmpty()&&(s.y->findText(y)<1||x==y)))
+        return trLab("Выберите отдельный параметр модели для оси Y.","Choose another parameter for Y.");
+    const auto response=s.response->currentText().isEmpty()?cmp.signal->currentText():s.response->currentText();
+    if(s.preset->currentIndex()==10){
+        const auto source=cmp.input->currentText().section('.',0,0);
+        const auto receiver=response.section('.',0,0);
+        const auto axis=x.section('.',0,-2);
+        bool paired=false;
+        if(!source.isEmpty()&&!receiver.isEmpty()&&source!=receiver&&x.section('.',0,0)==receiver)
+            for(const auto& link:links(model.model)){
+                if(link.a.section('.',0,0)==source&&link.b==axis&&link.input=="Input"){paired=true;break;}
+            }
+        if(!paired)return trLab("Связанные клетки · укажите стимул первой клетки, отклик второй и X её входного синапса.",
+                                 "Coupled cells · select the first cell as stimulus, the second as response and its receiving synapse as X.");
+    }
+    return seriesMetricIssue(s.metric->currentIndex());
 }
 QString NeuronLabWorkspace::seriesMetricIssue(int metric)const{
     const auto& t=current();
@@ -397,8 +450,8 @@ void NeuronLabWorkspace::updateSeriesMetrics(){
 }
 void NeuronLabWorkspace::startSeries(){
     auto& s=series;
-    require(!process&&!s.x->currentText().isEmpty()&&s.x->currentText()!=s.y->currentText()&&channel()>=2,trLab("Выберите параметры и сигнал.","Select independent axes and a signal."));
-    const auto issue=seriesMetricIssue(s.metric->currentIndex());require(issue.isEmpty(),issue);
+    require(!process,trLab("Дождитесь окончания расчёта.","Wait until the run finishes."));
+    const auto issue=seriesPlanIssue();require(issue.isEmpty(),issue);
     const auto response=s.response->currentText().isEmpty()?cmp.signal->currentText():s.response->currentText();
     const int responseIndex=current().col(response);
     const int referenceIndex=referenceChannel(responseIndex);
@@ -412,6 +465,7 @@ void NeuronLabWorkspace::startSeries(){
     for(int i=0;i<x.size();++i)for(int j=0;j<(kind==3?1:y.size());++j)for(int r=1;r<=s.repeats->value();++r)
         rows.append(QJsonObject{{"x",x[i]},{"y",y[kind==3?i:j]},{"repeat",r},{"id",planId+"-"+QString::number(rows.size())}});
     s.folder=home()+"/Series-"+stamp();model.publish(s.folder+"/model");
+    s.originalRun=record;
     if(reference.count()){
         save(s.folder+"/reference.json",QJsonDocument(reference.meta).toJson());
         save(s.folder+"/reference.bin",QByteArray::fromRawData(reinterpret_cast<const char*>(reference.data.constData()),int(reference.data.size()*8)));
@@ -462,7 +516,8 @@ void NeuronLabWorkspace::runPoint(){
         try{launch({},s.folder+"/"+QString::number(i)+"-"+stamp());}catch(...){s.index=-1;throw;}
         return;
     }
-    model.open(s.folder+"/model/project.ini");rebuild(selection);clearRun();bindTrace();
+    model.open(s.folder+"/model/project.ini");rebuild(selection);clearRun();
+    record=s.originalRun;s.originalRun={};bindTrace();buttons();
     setStatus(trLab("Серия завершена","Series complete")+" · "+s.folder);
 }
 void NeuronLabWorkspace::pointFinished(bool ok){
@@ -502,6 +557,11 @@ void NeuronLabWorkspace::openPoint(int i){
     auto folder=childFile(series.folder,list[i].toObject()["folder"].toString());
     Project p;p.open(folder+"/model/project.ini");Trace t;t.open(folder+"/trace");
     t.id=list[i].toObject()["runId"].toString(t.id);
+    if(QFile::exists(folder+"/experiment.json")){
+        const auto meta=json(folder+"/experiment.json");
+        if(meta.contains("channelSettings"))t.configure(meta.value("channelSettings").toObject());
+    }
+    t.origin=trLab("Точка серии","Series point")+" "+QString::number(i+1);
     diagram->reset();model=p;record=t;directory=folder;rebuild(selection);
     if(QFile::exists(folder+"/assembled.xml"))diagram->setAssembled(Project::parse(load(folder+"/assembled.xml")));
     bindTrace();series.rows->selectRow(i);buttons();

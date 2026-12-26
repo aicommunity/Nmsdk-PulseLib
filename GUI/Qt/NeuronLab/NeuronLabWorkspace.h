@@ -68,6 +68,8 @@ struct ExperimentSeriesWidget {
     QTableWidget* rows;
     QJsonObject plan;
     QString folder;
+    bool needsY=false;
+    Trace originalRun;
     int index=-1;
     QWidget* chart;
     QCheckBox* family;
@@ -148,7 +150,7 @@ public:
     QElapsedTimer clock;
     QTimer replay;
     Project model,original;
-    QJsonObject card;
+    QJsonObject card,channelSettings;
     Trace record,reference;
     QString directory,selection,refPath,stderrText,edge,stage;
     QJsonArray history;
@@ -209,7 +211,9 @@ public:
     void setupStimulus();
     void readStimulus();
     void applyStimulus();
+    void configureChannel();
     void setupSeries();
+    QString seriesPlanIssue()const;
     void seriesPreset();
     QString seriesMetricIssue(int metric)const;
     void updateSeriesMetrics();

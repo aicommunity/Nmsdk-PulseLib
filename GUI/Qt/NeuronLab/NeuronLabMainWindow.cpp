@@ -195,7 +195,9 @@ void NeuronLabWorkspace::newProject(){
     titles<<trLab("Одна составная клетка","Single composite cell")<<trLab("Цепочка из двух клеток","Two-cell chain")<<trLab("Один NArticleNeuron","Single NArticleNeuron");
     bool ok=false;auto title=QInputDialog::getItem(this,labScenario().title,trLab("Шаблон","Template"),titles,0,false,&ok);if(!ok)return;
     auto e=findCard(names[titles.indexOf(title)]);Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+e["path"].toString());
-    attach(p,e,{},0);changed=true;
+    // A project created from a template is independent of its archived recording.
+    attach(p,{{"kind","user"},{"name",title},{"template",e.value("name")},{"seconds",e.value("seconds")}}, {},0);
+    changed=true;
     int which=titles.indexOf(title);
     if(which>=8){
         for(QString target:QStringList{"Recorder",which==10?"IaF":"Single"}){
