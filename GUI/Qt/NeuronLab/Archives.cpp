@@ -355,7 +355,8 @@ void NeuronLabWorkspace::exportData(QString type){
         report+="<p>t0 → t1 · RMSE · Δt ±0.25 ms · ISI ≤ 20 ms</p>";
         report+="<pre>"+article.text->toPlainText().toHtmlEscaped()+"</pre>";
         if(!series.plan.isEmpty()){
-            report+="<h2>"+series.plan["label"].toString()+"</h2>"+image(series.chart)+htmlTable(series.rows);
+            report+="<h2>"+series.plan["label"].toString().toHtmlEscaped()+"</h2>"+image(series.chart)
+                +"<p>"+series.resultSummary->toPlainText().toHtmlEscaped()+"</p>"+htmlTable(series.rows);
             for(auto point:series.plan["points"].toArray()){
                 auto entry=point.toObject();if(!entry["done"].toBool())continue;
                 auto url=QUrl::fromLocalFile(childFile(series.folder,entry["folder"].toString())+"/experiment.json");

@@ -66,6 +66,7 @@ struct ExperimentSeriesWidget {
     QLineEdit *xs,*ys;
     QSpinBox* repeats;
     QTableWidget* rows;
+    QTextEdit* resultSummary;
     QJsonObject plan;
     QString folder;
     bool needsY=false;

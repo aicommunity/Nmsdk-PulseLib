@@ -1,4 +1,7 @@
 #include "NeuronLabWorkspace.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 namespace NMSDK::lab {
 NeuronLabWorkspace::NeuronLabWorkspace(QWidget* parent):QWidget(parent){
     auto l=new QVBoxLayout(this);l->setContentsMargins(2,2,2,2);l->setSpacing(2);
@@ -371,6 +374,8 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int
     saveDraft();
     diagram->reset();clearRun();series.family->setChecked(false);series.response->clear();series.plan={};series.folder.clear();series.rows->setRowCount(0);
     series.rows->setHorizontalHeaderLabels({"X","Y","№",trLab("Итог","Value")});series.chart->update();
+    for(int col:{0,1,3})series.rows->horizontalHeaderItem(col)->setToolTip({});
+    series.resultSummary->clear();series.resultSummary->hide();
     series.originalRun={};series.originalReference={};series.conditions={};series.preset->setCurrentIndex(0);series.needsY=false;
     for(auto box:{series.x,series.y})box->setCurrentText("");
     channelSettings={};cmp.difference->setChecked(false);cmp.overlay->setChecked(true);
@@ -517,14 +522,40 @@ void NeuronLabWorkspace::launch(QString mode,QString folder){
     });
     buttons();worker->start(console(),{"-c",file,"--neuron-lab"});
 }
+#ifdef Q_OS_WIN
+// The child can already be gone while Qt is still waiting for its exit
+// notification. Only ask QProcess to drain pipes and emit finished once
+// Windows confirms termination. Polling a live child via waitForFinished
+// would set a spurious Timedout error.
+static bool collectExitedWorker(QProcess* worker){
+    if(worker->state()!=QProcess::Running)return false;
+    HANDLE handle=OpenProcess(SYNCHRONIZE,FALSE,DWORD(worker->processId()));
+    if(!handle)return false;
+    const bool exited=WaitForSingleObject(handle,0)==WAIT_OBJECT_0;
+    CloseHandle(handle);
+    if(exited)worker->waitForFinished(0);
+    return exited;
+}
+#endif
 void NeuronLabWorkspace::cancel(){
     if(!process||requestedStop)return;
     requestedStop=true;paused=true;
     buttons();setStatus({});
     process->write("stop\n");process->closeWriteChannel();
     QPointer<QProcess> worker(process);
+#ifdef Q_OS_WIN
+    auto* check=new QTimer(process);
+    connect(check,&QTimer::timeout,this,[this,worker]{
+        if(worker&&process==worker)collectExitedWorker(worker);
+    });
+    check->start(250);
+#endif
     QTimer::singleShot(3000,this,[this,worker]{
-        if(worker && process==worker && worker->state()!=QProcess::NotRunning)worker->kill();
+        if(!worker||process!=worker||worker->state()==QProcess::NotRunning)return;
+#ifdef Q_OS_WIN
+        if(collectExitedWorker(worker))return;
+#endif
+        worker->kill();
     });
 }
 void NeuronLabWorkspace::nextBlock(){
