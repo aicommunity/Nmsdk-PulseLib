@@ -485,7 +485,17 @@ void NeuronLabWorkspace::seriesRows(){
         .arg(s.plan["label"].toString(),s.plan["channel"].toString(),s.plan["unit"].toString("?"),
              num(1000*s.plan["start"].toDouble()),num(1000*s.plan["end"].toDouble()),s.plan["reference"].toString());
     s.rows->setHorizontalHeaderLabels({"X · "+x.section('.',-1),y.isEmpty()?"Y":"Y · "+y.section('.',-1),"№",trLab("Итог","Value")+" · "+details});
-    s.rows->horizontalHeaderItem(0)->setToolTip(x);s.rows->horizontalHeaderItem(1)->setToolTip(y);
+    auto* header=s.rows->horizontalHeader();
+    header->setTextElideMode(Qt::ElideRight);
+    // Size changed axes once. A manual resize must survive subsequent points.
+    for(int col=0;col<2;++col){
+        const auto key=col==0?x:y;
+        auto* item=s.rows->horizontalHeaderItem(col);
+        if(item->toolTip()!=key){
+            item->setToolTip(key);
+            header->resizeSection(col,qBound(64,header->sectionSizeHint(col)+8,180));
+        }
+    }
     s.rows->horizontalHeaderItem(3)->setToolTip(details);
     for(auto v:s.plan["points"].toArray()){
         auto obj=v.toObject();
