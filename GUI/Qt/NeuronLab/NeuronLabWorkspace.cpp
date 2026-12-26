@@ -194,7 +194,7 @@ void NeuronLabWorkspace::setupWork(){
     button(choices,trLab("Выбрать…","Choose…"),[this]{
         auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"*.json *.csv *.tsv *.log *.txt");
         if(!f.isEmpty())setReference(f);
-    });
+    },"chooseReference");
     charts=new QSplitter(Qt::Vertical);body->addWidget(charts,1);scheme=new NeuronMonitorWidget(*this,true);
     plot=new NeuronMonitorWidget(*this,false);charts->addWidget(scheme);
     diagram=new NeuronLabDiagram(*this);charts->addWidget(diagram);diagram->hide();charts->addWidget(plot);
@@ -205,6 +205,7 @@ void NeuronLabWorkspace::setupWork(){
     for(auto box:{cmp.group,cmp.signal,cmp.input,cmp.other})box->setMinimumWidth(48);
     body->addWidget(signalsBar);
     info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
+    connect(editor.watch,&QLineEdit::textChanged,this,[this]{if(!series.plan.isEmpty())series.refreshPreview();});
     for(auto* box:{series.metric,series.response})connect(box,&QComboBox::currentTextChanged,this,[this]{updateSeriesMetrics();});
     auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
     button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
@@ -370,7 +371,7 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int
     saveDraft();
     diagram->reset();clearRun();series.family->setChecked(false);series.response->clear();series.plan={};series.folder.clear();series.rows->setRowCount(0);
     series.rows->setHorizontalHeaderLabels({"X","Y","№",trLab("Итог","Value")});series.chart->update();
-    series.originalRun={};series.preset->setCurrentIndex(0);series.needsY=false;
+    series.originalRun={};series.originalReference={};series.conditions={};series.preset->setCurrentIndex(0);series.needsY=false;
     for(auto box:{series.x,series.y})box->setCurrentText("");
     channelSettings={};cmp.difference->setChecked(false);cmp.overlay->setChecked(true);
     expandArticleProperties(p);
@@ -463,6 +464,8 @@ void NeuronLabWorkspace::buttons(){
     rate->setEnabled(ready&&!active);play->setEnabled(available);step->setEnabled(available);
     pause->setEnabled(active&&!paused&&!stopping);stop->setEnabled(active&&!stopping);
     if(cmp.pinRef)cmp.pinRef->setEnabled(!active&&record.count()>0);
+    duration->setEnabled(!active||series.index<0);
+    if(auto* b=findChild<QPushButton*>("chooseReference"))b->setEnabled(!active||series.index<0);
     if(auto* b=findChild<QToolButton*>("untilMenu"))b->setEnabled(available);
     if(auto* b=findChild<QToolButton*>("exportMenu"))b->setEnabled(!active&&(ready||current().count()>0));
     if(auto* b=findChild<QPushButton*>("repeatArticle"))b->setEnabled(ready&&!active);
@@ -573,7 +576,10 @@ void NeuronLabWorkspace::lines(){
         const auto packetData=data.readAll();
         require(total>before&&packetData.size()==8LL*(total-before)*record.names.size(),"Partial data");
         record.append(packetData);
-        if(!before)bindTrace();
+        if(!before){
+            bindTrace();
+            if(series.index>=0)restoreSeriesChannels();
+        }
         auto cost=pieces.value(4).toLongLong();cpu+=cost;
         if(before&&cost>0)packet=qBound(1,int(qMin(4096.,40000000.*(total-before)/cost)),4096);
         cursor->setMaximum(total-1);cursor->setValue(total-1);
@@ -604,6 +610,7 @@ void NeuronLabWorkspace::finish(bool ok){
             // A forced stop can leave an incomplete tail in the worker's file.
             // Archive only acknowledged samples and leave the raw file intact.
             if(!ok)directory=home()+"/Interrupted-"+stamp();
+            if(series.index>=0)restoreSeriesChannels();
             metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
             const auto outcome=requestedStop?
                 trLab("Остановлено · #%1 · %2 мс","Stopped · #%1 · %2 ms")

@@ -63,6 +63,14 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
     const bool portableSeries=dir!=directory&&!series.plan.isEmpty()&&!series.folder.isEmpty()&&view->currentIndex()==3;
     if(portableSeries){
         Project base;base.open(series.folder+"/model/project.ini");base.publish(dir+"/model");meta["series"]=series.plan;
+        meta["seriesConditions"]=series.conditions;
+        // A portable copy preserves both the current comparison and the
+        // reference that the series was started with, if they diverged.
+        if(series.originalReference.id!=reference.id||series.originalReference.meta!=reference.meta||
+                series.originalReference.data!=reference.data){
+            writeTrace(dir+"/comparison",reference);
+            meta["separateComparison"]=true;
+        }
         for(auto row:series.plan["points"].toArray()){
             auto item=row.toObject();if(!item["done"].toBool())continue;
             auto leaf=item["folder"].toString(),source=childFile(series.folder,leaf),dest=childFile(dir,leaf);
@@ -78,7 +86,8 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
     if(!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",record);
     if(!portableSeries&&!directory.isEmpty()&&dir!=directory&&QFile::exists(directory+"/assembled.xml"))save(dir+"/assembled.xml",load(directory+"/assembled.xml"));
     if(!original.file.isEmpty())original.publish(dir+"/base");
-    if(reference.count())writeTrace(dir+"/reference",reference);
+    // Continue always writes the series manifest against this original file.
+    writeTrace(dir+"/reference",portableSeries?series.originalReference:reference);
     meta["state"]=state.isEmpty()?trLab("Сохранено","Saved"):state;
     save(dir+"/experiment.json",QJsonDocument(meta).toJson());changed=false;setStatus(dir);
 }
@@ -94,17 +103,21 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
             if(meta.contains("columns")){importData(file,false);return;}
             require(false,"Unknown archive");
         }
-        Project p,orig;Trace refTrace,recTrace;QDomDocument assembledDoc;
+        Project p,orig;Trace refTrace,recTrace,seriesRef;QDomDocument assembledDoc;
+        const bool separate=meta.contains("series")&&meta.value("separateComparison").toBool();
+        const auto activeRef=dir+(separate?"/comparison":"/reference");
+        if(separate&&QFile::exists(dir+"/reference.bin"))seriesRef.open(dir+"/reference");
         if(QFile::exists(dir+"/model/project.ini"))p.open(dir+"/model/project.ini");
         if(QFile::exists(dir+"/base/project.ini"))orig.open(dir+"/base/project.ini");
-        if(QFile::exists(dir+"/reference.bin"))refTrace.open(dir+"/reference");
+        if(QFile::exists(activeRef+".bin"))refTrace.open(activeRef);
         if(QFile::exists(dir+"/trace.bin")){recTrace.open(dir+"/trace");recTrace.origin=recTrace.meta["origin"].toString(trLab("Запись пользователя","User recording"));}
         if(recTrace.count()&&QFile::exists(dir+"/assembled.xml"))assembledDoc=Project::parse(load(dir+"/assembled.xml"));
         replay.stop();
         attach(p,meta["card"].toObject(),meta["node"].toString());
         if(!orig.file.isEmpty())original=std::move(orig);
+        if(meta.contains("series")&&!refTrace.count()){reference={};refPath.clear();}
         if(refTrace.count()){
-            reference=std::move(refTrace);refPath=dir+"/reference";
+            reference=std::move(refTrace);refPath=activeRef;
             if(!reference.meta.contains("traceId"))reference.id=meta["referenceId"].toString(reference.id);
         }
         if(recTrace.count()){
@@ -151,6 +164,11 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
             s.preset->setCurrentIndex(preset>=0&&preset<s.preset->count()?preset:0);
             s.needsY=meta.value("seriesNeedsY").toBool();
             s.originalRun=record;
+            s.conditions=meta.contains("seriesConditions")?meta.value("seriesConditions").toObject():seriesConditions();
+            if(!meta.contains("seriesConditions")&&meta.contains("referenceId"))
+                s.conditions["referenceId"]=meta.value("referenceId");
+            if(separate)s.originalReference=std::move(seriesRef);
+            else if(!s.conditions.value("referenceId").toString().isEmpty())s.originalReference=reference;
             s.x->setCurrentText(s.plan["x"].toString());s.y->setCurrentText(s.plan["y"].toString());s.metric->setCurrentIndex(s.plan["metric"].toInt());
             s.response->setCurrentText(s.plan["channel"].toString());s.kind->setCurrentIndex(s.plan["kind"].toInt());s.repeats->setValue(s.plan["repeats"].toInt(1));
             s.xs->setText(s.plan["xs"].toString());s.ys->setText(s.plan["ys"].toString());
@@ -181,6 +199,7 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
     attach(p,entry,selected);
 }
 void NeuronLabWorkspace::setReference(QString file){
+    require(!process||series.index<0,trLab("Дождитесь окончания серии.","Wait until the series finishes."));
     replay.stop();
     if(file.endsWith(".json",Qt::CaseInsensitive)){
         auto obj=json(file);

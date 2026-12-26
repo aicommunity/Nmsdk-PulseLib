@@ -193,7 +193,7 @@ void NeuronLabWorkspace::setupSeries(){
         auto& s=series;
         const auto issue=seriesPlanIssue();
         if(!issue.isEmpty()){
-            s.planSummary->setText(issue);return;
+            s.planSummary->setText((s.plan.isEmpty()?QString():trLab("План изменён. ","Edited plan. "))+issue);return;
         }
         if(s.x->currentText().isEmpty()||s.xs->text().trimmed().isEmpty()){
             s.planSummary->setText(trLab("Укажите ось X и значения для расчёта серии.","Set X axis and values to plan a series."));
@@ -209,12 +209,16 @@ void NeuronLabWorkspace::setupSeries(){
                 return;
             }
             const qint64 n=qint64(xv.size())*(k==3?1:yv.size())*s.repeats->value();
+            const auto response=s.response->currentText().isEmpty()?cmp.signal->currentText():s.response->currentText();
             const bool edited=!s.plan.isEmpty()&&(
                 s.plan["metric"].toInt()!=s.metric->currentIndex()||s.plan["kind"].toInt()!=k||
                 s.plan["x"].toString()!=s.x->currentText()||s.plan["y"].toString()!=s.y->currentText()||
                 s.plan["xs"].toString()!=s.xs->text()||s.plan["ys"].toString()!=s.ys->text()||
                 s.plan["repeats"].toInt()!=s.repeats->value()||
-                (!s.response->currentText().isEmpty()&&s.plan["channel"].toString()!=s.response->currentText()));
+                s.plan["channel"].toString()!=response||s.plan["stimulus"].toString()!=cmp.input->currentText()||
+                s.plan["reference"].toString()!=reference.names.value(referenceChannel(current().col(response)))||
+                s.plan["duration"].toDouble()!=duration->value()||s.plan["start"].toDouble()!=left()||
+                s.plan["end"].toDouble()!=qMin(right(),duration->value()/1000.)||s.conditions!=seriesConditions());
             s.planSummary->setText((edited?trLab("План изменён. ","Edited plan. "):QString())+
                 trLab("Будет запущено: %1 %2","Planned runs: %1 %2")
                 .arg(n).arg(two&&k!=3?QString("(%1 × %2 × %3)").arg(xv.size()).arg(yv.size()).arg(s.repeats->value()):QString()));
@@ -448,6 +452,19 @@ void NeuronLabWorkspace::updateSeriesMetrics(){
     const auto why=seriesMetricIssue(s.metric->currentIndex());
     s.metric->setToolTip(why);
 }
+QJsonObject NeuronLabWorkspace::seriesConditions()const{
+    return {{"keys",editor.watch->text()},{"channelSettings",channelSettings},{"referenceId",reference.id},
+            {"referenceSettings",reference.meta.value("channelSettings").toObject()}};
+}
+void NeuronLabWorkspace::restoreSeriesChannels(){
+    const auto& plan=series.plan;
+    cmp.group->setCurrentIndex(0);
+    cmp.signal->setCurrentIndex(cmp.signal->findText(plan["channel"].toString()));
+    cmp.other->setCurrentIndex(cmp.other->findText(plan["reference"].toString()));
+    cmp.input->setCurrentIndex(cmp.input->findText(plan["stimulus"].toString()));
+    cmp.left->setValue(plan["start"].toDouble()*1000);
+    cmp.right->setValue(plan["end"].toDouble()*1000);
+}
 void NeuronLabWorkspace::startSeries(){
     auto& s=series;
     require(!process,trLab("Дождитесь окончания расчёта.","Wait until the run finishes."));
@@ -465,9 +482,10 @@ void NeuronLabWorkspace::startSeries(){
     for(int i=0;i<x.size();++i)for(int j=0;j<(kind==3?1:y.size());++j)for(int r=1;r<=s.repeats->value();++r)
         rows.append(QJsonObject{{"x",x[i]},{"y",y[kind==3?i:j]},{"repeat",r},{"id",planId+"-"+QString::number(rows.size())}});
     s.folder=home()+"/Series-"+stamp();model.publish(s.folder+"/model");
-    s.originalRun=record;
+    s.originalRun=record;s.originalReference=reference;s.conditions=seriesConditions();
     if(reference.count()){
-        save(s.folder+"/reference.json",QJsonDocument(reference.meta).toJson());
+        auto header=reference.meta;header["traceId"]=reference.id;header["origin"]=reference.origin;
+        save(s.folder+"/reference.json",QJsonDocument(header).toJson());
         save(s.folder+"/reference.bin",QByteArray::fromRawData(reinterpret_cast<const char*>(reference.data.constData()),int(reference.data.size()*8)));
     }
     s.plan={{"x",s.x->currentText()},{"y",s.y->currentText()},{"metric",s.metric->currentIndex()},{"label",s.metric->currentText()},
@@ -509,8 +527,18 @@ void NeuronLabWorkspace::seriesRows(){
 }
 void NeuronLabWorkspace::runPoint(){
     auto& s=series;require(!process&&!s.folder.isEmpty(),"Open series");
+    // Check before writing the series manifest. A channel label is not a trace identity.
+    const int metric=s.plan["metric"].toInt();
+    require((metric!=7&&metric!=9)||s.originalReference.col(s.plan["reference"].toString())>=2,
+        trLab("В архиве отсутствует исходная опора серии.","The series archive lacks the original reference."));
+    require(seriesConditions()==s.conditions&&s.originalReference.id==reference.id,
+        trLab("Опора или условия записи изменены. Откройте выполненную точку или исходную серию для продолжения.",
+              "The reference or recording settings changed. Open a completed point or the original series to continue."));
+    reference=s.originalReference;
     auto list=s.plan["points"].toArray();s.index=-1;
-    auto data=snapshot();data["series"]=s.plan;data["state"]=trLab("Серия","Series");
+    auto data=snapshot();data["series"]=s.plan;data["seriesConditions"]=s.conditions;
+    for(auto key:{"start","end","duration"})data[key]=s.plan[key];
+    data["state"]=trLab("Серия","Series");
     data["column"]=s.plan["channel"];data["reference"]=s.plan["reference"];data["stimulus"]=s.plan["stimulus"];
     save(s.folder+"/experiment.json",QJsonDocument(data).toJson());
     for(int i=0;i<list.size();++i)if(!list[i].toObject()["done"].toBool()){
@@ -543,8 +571,8 @@ void NeuronLabWorkspace::pointFinished(bool ok){
     auto list=s.plan["points"].toArray();auto point=list[i].toObject();
     int idx=record.col(s.plan["channel"].toString());
     require(idx>=2,"Unrecorded channel");
-    auto m=measure(record,idx,s.plan["start"].toDouble(),s.plan["end"].toDouble()+1e-13,&reference,
-        reference.col(s.plan["reference"].toString()),record.col(s.plan["stimulus"].toString()));
+    auto m=measure(record,idx,s.plan["start"].toDouble(),s.plan["end"].toDouble()+1e-13,&s.originalReference,
+        s.originalReference.col(s.plan["reference"].toString()),record.col(s.plan["stimulus"].toString()));
     const bool pulses=record.input(idx)||record.spikes(idx);
     QVector<double> values={m.maximum,m.minimum,m.peak*1000,pulses?double(m.count):NAN,pulses?m.frequency:NAN,
                             m.interval*1000,m.latency*1000,m.rms,m.phase,m.attenuation};
@@ -567,20 +595,32 @@ void NeuronLabWorkspace::openPoint(int i){
     auto folder=childFile(series.folder,list[i].toObject()["folder"].toString());
     Project p;p.open(folder+"/model/project.ini");Trace t;t.open(folder+"/trace");
     t.id=list[i].toObject()["runId"].toString(t.id);
-    if(QFile::exists(folder+"/experiment.json")){
-        const auto meta=json(folder+"/experiment.json");
-        if(meta.contains("channelSettings"))t.configure(meta.value("channelSettings").toObject());
-    }
+    const auto meta=QFile::exists(folder+"/experiment.json")?json(folder+"/experiment.json"):QJsonObject{};
+    const auto& saved=series.conditions;
+    const auto settings=meta.value("channelSettings").isObject()?meta.value("channelSettings").toObject():
+                        saved.value("channelSettings").toObject();
+    if(meta.contains("channelSettings")||saved.contains("channelSettings"))t.configure(settings);
+    // Older series can have different references on individual points. Prefer the
+    // point's own recording and fall back only to a matching series reference.
+    const auto refId=meta.value("referenceId").toString(saved.value("referenceId").toString());
+    const bool own=QFile::exists(folder+"/reference.bin");
+    Trace ref;
+    if(own){
+        ref.open(folder+"/reference");
+        if(!ref.meta.contains("traceId")&&!refId.isEmpty())ref.id=refId;
+    }else if(!refId.isEmpty())ref=series.originalReference;
+    const int metric=series.plan["metric"].toInt();
+    require((refId.isEmpty()||ref.id==refId)&&((metric!=7&&metric!=9)||ref.col(series.plan["reference"].toString())>=2),
+        trLab("В архиве отсутствует исходная опора точки.","The point archive lacks its original reference."));
+    reference=ref;refPath=ref.count()?(own?folder:series.folder)+"/reference":QString();
+    channelSettings=settings;editor.watch->setText(meta.value("keys").toString(saved.value("keys").toString()));
+    duration->setValue(series.plan["duration"].toDouble(duration->value()));
     t.origin=trLab("Точка серии","Series point")+" "+QString::number(i+1);
     diagram->reset();model=p;record=t;directory=folder;rebuild(selection);
     if(QFile::exists(folder+"/assembled.xml"))diagram->setAssembled(Project::parse(load(folder+"/assembled.xml")));
     bindTrace();series.rows->selectRow(i);buttons();
-    cmp.group->setCurrentIndex(0);
-    cmp.signal->setCurrentIndex(cmp.signal->findText(series.plan["channel"].toString()));
-    cmp.other->setCurrentIndex(cmp.other->findText(series.plan["reference"].toString()));
-    cmp.input->setCurrentIndex(cmp.input->findText(series.plan["stimulus"].toString()));
-    cmp.left->setValue(series.plan["start"].toDouble()*1000);
-    cmp.right->setValue(series.plan["end"].toDouble()*1000);
+    series.response->setCurrentText(series.plan["channel"].toString());
+    restoreSeriesChannels();metrics();
     if(view->currentIndex()!=5 && view->currentIndex()!=2 && view->currentIndex()!=3)scheme->show();
     setStatus(folder);
 }

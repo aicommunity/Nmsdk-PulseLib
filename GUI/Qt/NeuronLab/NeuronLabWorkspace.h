@@ -69,7 +69,8 @@ struct ExperimentSeriesWidget {
     QJsonObject plan;
     QString folder;
     bool needsY=false;
-    Trace originalRun;
+    Trace originalRun,originalReference;
+    QJsonObject conditions;
     int index=-1;
     QWidget* chart;
     QCheckBox* family;
@@ -218,6 +219,8 @@ public:
     QString seriesMetricIssue(int metric)const;
     void updateSeriesMetrics();
     void startSeries();
+    QJsonObject seriesConditions()const;
+    void restoreSeriesChannels();
     void runPoint();
     void pointFinished(bool);
     void seriesRows();
