@@ -310,6 +310,8 @@ void setupNeuron(Net node, const TrainingRequest& request)
         update(learner->ExperimentMode,false);
         check(config.compatibility>=0 && config.compatibility<=2,"Invalid HistoricalCompatibility");
         update(learner->HistoricalCompatibility,config.compatibility);
+        if(config.refinedSynapseLock)update(learner->RefinedSynapseLock,*config.refinedSynapseLock);
+        if(config.discreteStart)update(learner->UseDiscreteStart,*config.discreteStart);
         if (!existing)
         {
             learner->ClearTrainingStructure();
@@ -532,6 +534,10 @@ SessionView StructuralTrainingSession::inspect() const
                 {
                     config.preset = l->UseAutoPreset.GetData();
                     config.compatibility = l->HistoricalCompatibility.GetData();
+                    if(net.kind==ModelKind::Learner){
+                        config.refinedSynapseLock=l->RefinedSynapseLock.GetData();
+                        config.discreteStart=l->UseDiscreteStart.GetData();
+                    }
                 }
                 if (auto* t = dynamic_cast<NNeuronTrainer*>(node.Get()))
                 {
@@ -622,6 +628,10 @@ void StructuralTrainingSession::begin(const TrainingRequest& request)
         {
             check(request.additional || rows.size() == 1,"One pattern per independent run");
             setupNeuron(net.subject,job);
+            if(auto* learner=dynamic_cast<NNeuronLearner*>(net.subject.Get())){
+                p->result.config.refinedSynapseLock=learner->RefinedSynapseLock.GetData();
+                p->result.config.discreteStart=learner->UseDiscreteStart.GetData();
+            }
             p->result.labels.push_back(rows[0].label);
             p->result.prototypeIds.push_back(rows[0].id);
             p->result.counts.push_back(1);

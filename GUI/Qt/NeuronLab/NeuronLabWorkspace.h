@@ -25,6 +25,7 @@ public:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void drawGraph(QPainter&);
+    QVector<int> channels() const;
     int laneHeight()const;
     int laneCapacity()const;
     void drawCells(QPainter&);
@@ -36,8 +37,10 @@ struct ArticleExperimentWidget {
 };
 struct ExperimentComparisonWidget {
     QComboBox *signal,*other,*input,*group;
+    QString runId,referenceId,preferredSignal;
+    QMap<QString,QString> references;
     QDoubleSpinBox *left,*right;
-    QLabel* summary;
+    QLabel *summary,*coverage;
     QCheckBox *overlay,*zoom,*difference;
     QPushButton* pinRef=nullptr;
     QTableWidget* results;
@@ -65,10 +68,14 @@ struct ExperimentSeriesWidget {
     QTableWidget* rows;
     QJsonObject plan;
     QString folder;
+    bool needsY=false;
+    Trace originalRun,originalReference;
+    QJsonObject conditions;
     int index=-1;
     QWidget* chart;
     QCheckBox* family;
     QLabel* planSummary=nullptr;
+    std::function<void()> refreshPreview;
     QVector<QVector<QPointF>> curves;
     QStringList curveLabels;
 };
@@ -131,6 +138,7 @@ public:
     QSlider* cursor;
     QPlainTextEdit* notes;
     QPushButton *play,*pause,*step,*stop,*saveButton,*back,*reset;
+    QAction* saveCopyAction=nullptr;
     QDoubleSpinBox* duration;
     QSpinBox* rate;
     QLabel *status,*name,*time,*info;
@@ -143,7 +151,7 @@ public:
     QElapsedTimer clock;
     QTimer replay;
     Project model,original;
-    QJsonObject card;
+    QJsonObject card,channelSettings;
     Trace record,reference;
     QString directory,selection,refPath,stderrText,edge,stage;
     QJsonArray history;
@@ -157,6 +165,8 @@ public:
     void setupCatalog();
     void recent();
     void showHome();
+    bool canSave()const{return stack->currentWidget()==work&&(!model.file.isEmpty()||current().count());}
+    void saveDraft();
     void openEntry(){catalog.openEntry();}
     void openCatalogExperiment(const QJsonObject& entry,QString topicId={});
     void newProject();
@@ -179,7 +189,9 @@ public:
     void finish(bool ok);
     void cancel();
     void clearRun();
-    void bindTrace();
+    void bindTrace(bool filterOnly=false);
+    void selectReference();
+    int referenceChannel(int c)const;
     void seek(double);
     void moveEvent(int);
     void metrics();
@@ -187,7 +199,10 @@ public:
     double timeAt() const{return current().val(cursor->value(),1);}
     double left()const{return cmp.left->value()/1000.;}
     double right()const{return cmp.right->value()/1000.;}
-    int channel()const{return current().col(cmp.signal->currentText());}
+    int channel()const{
+        int c=cmp.signal->currentData().toInt();
+        return c>=2&&current().names.value(c)==cmp.signal->currentText()?c:-1;
+    }
     void setupEditor();
     void rebuild(QString path={});
     void properties();
@@ -197,9 +212,15 @@ public:
     void setupStimulus();
     void readStimulus();
     void applyStimulus();
+    void configureChannel();
     void setupSeries();
+    QString seriesPlanIssue()const;
     void seriesPreset();
+    QString seriesMetricIssue(int metric)const;
+    void updateSeriesMetrics();
     void startSeries();
+    QJsonObject seriesConditions()const;
+    void restoreSeriesChannels();
     void runPoint();
     void pointFinished(bool);
     void seriesRows();

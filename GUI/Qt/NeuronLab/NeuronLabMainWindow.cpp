@@ -32,7 +32,8 @@ void installLabCopyAction(QMainWindow& w,RDK::UApplication& app,std::function<vo
     if(!menu)return;
     auto* study=new QAction("Open Model Copy in Neuron Experiments",menu);
     menu->insertAction(w.findChild<QAction*>("actionCloseConfig"),study);
-    study->setStatusTip("Copy the entire model, including unsaved edits. The selected component gets focus.");
+    study->setToolTip(QStringLiteral("Перенести копию всей модели с текущими правками / Copy the whole model including unsaved edits"));
+    study->setStatusTip(study->toolTip());
     QObject::connect(menu,&QMenu::aboutToShow,&w,[study,&app]{
         study->setEnabled(app.GetProjectOpenFlag()&&!app.IsChannelStarted(0));
     });
@@ -65,6 +66,9 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
     experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));});
     experiments->addAction(trLab("Открыть архив или конфигурацию…","Open archive or configuration…"),workspace->findChild<QPushButton*>("open"),&QPushButton::click,QKeySequence::Open);
     auto* saveCopy=experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
+    workspace->saveCopyAction=saveCopy;
+    connect(workspace->stack,&QStackedWidget::currentChanged,workspace,[this]{workspace->buttons();});
+    workspace->buttons();
     auto* exportArch=experiments->addAction(trLab("Архив с данными…","Export archive…"),this,[this]{
         workspace->guard([this]{
             if(workspace->process)return;
@@ -77,10 +81,10 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
         workspace->guard([this]{workspace->designer();});
     });
     connect(experiments,&QMenu::aboutToShow,this,[this,saveCopy,exportArch,toDesigner]{
-        const bool inWork=workspace->stack->currentWidget()==workspace->work && !workspace->model.file.isEmpty() && !workspace->process;
-        saveCopy->setEnabled(inWork);
-        exportArch->setEnabled(inWork);
-        toDesigner->setEnabled(inWork);
+        const bool available=workspace->canSave()&&!workspace->process;
+        saveCopy->setEnabled(available);
+        exportArch->setEnabled(available);
+        toDesigner->setEnabled(available&&!workspace->model.file.isEmpty());
     });
     auto* help=menuBar()->addMenu(trLab("Справка","Help"));
     help->setObjectName("menuAbout");
@@ -109,10 +113,10 @@ void NeuronLabMainWindow::suspend(){
 }
 bool NeuronLabMainWindow::canExit(){
     if(workspace->process && QMessageBox::question(this,windowTitle(),trLab("Остановить расчёт перед выходом?","Stop calculation before exiting?"))!=QMessageBox::Yes)return false;
+    bool saved=false;
+    workspace->guard([&]{workspace->saveDraft();saved=true;});
+    if(!saved)return false;
     workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());
-    if(workspace->changed && !workspace->model.file.isEmpty()){
-        try{workspace->archive({},trLab("Черновик","Draft"));}catch(std::exception& e){QMessageBox::warning(this,windowTitle(),QString::fromUtf8(e.what()));return false;}
-    }
     return true;
 }
 void NeuronLabMainWindow::closeEvent(QCloseEvent* e){e->ignore();if(context.exit)context.exit();}
@@ -192,7 +196,9 @@ void NeuronLabWorkspace::newProject(){
     titles<<trLab("Одна составная клетка","Single composite cell")<<trLab("Цепочка из двух клеток","Two-cell chain")<<trLab("Один NArticleNeuron","Single NArticleNeuron");
     bool ok=false;auto title=QInputDialog::getItem(this,labScenario().title,trLab("Шаблон","Template"),titles,0,false,&ok);if(!ok)return;
     auto e=findCard(names[titles.indexOf(title)]);Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+e["path"].toString());
-    attach(p,e,{},0);changed=true;
+    // A project created from a template is independent of its archived recording.
+    attach(p,{{"kind","user"},{"name",title},{"template",e.value("name")},{"seconds",e.value("seconds")}}, {},0);
+    changed=true;
     int which=titles.indexOf(title);
     if(which>=8){
         for(QString target:QStringList{"Recorder",which==10?"IaF":"Single"}){

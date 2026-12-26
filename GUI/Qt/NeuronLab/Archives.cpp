@@ -6,7 +6,7 @@ namespace NMSDK::lab {
 namespace {
 void writeTrace(QString path,const Trace& t){
     if(!t.count())return;
-    auto header=t.meta;header["origin"]=t.origin;
+    auto header=t.meta;header["origin"]=t.origin;header["traceId"]=t.id;
     save(path+".json",QJsonDocument(header).toJson());
     save(path+".bin",QByteArray::fromRawData(reinterpret_cast<const char*>(t.data.constData()),int(t.data.size()*8)));
 }
@@ -31,6 +31,19 @@ QJsonObject NeuronLabWorkspace::snapshot()const{
         {"keys",editor.watch->text()},{"column",cmp.signal->currentText()},{"reference",cmp.other->currentText()},
         {"stimulus",cmp.input->currentText()},{"node",selection},{"cursor",cursor->value()},{"zoom",cmp.zoom->isChecked()},
         {"view",view->currentIndex()},{"overlay",cmp.overlay->isChecked()},{"cpuNs",double(cpu)}};
+    data["coverage"]=cmp.coverage->text();
+    data["channelSettings"]=channelSettings;
+    data["seriesPreset"]=series.preset->currentIndex();
+    data["seriesNeedsY"]=series.needsY;
+    data["group"]=cmp.group->currentIndex();
+    data["pinned"]=QJsonArray::fromStringList(plot->pinnedLanes);
+    data["stableY"]=plot->stableY;
+    data["difference"]=cmp.difference->isChecked();
+    data["runId"]=current().id;data["referenceId"]=reference.id;
+    data["columnIndex"]=channel();data["referenceIndex"]=referenceChannel(channel());
+    QJsonObject pairs;
+    for(auto it=cmp.references.cbegin();it!=cmp.references.cend();++it)pairs[it.key()]=it.value();
+    data["pairs"]=pairs;
     QJsonObject metrics,changes;
     for(int i=0;i<cmp.results->rowCount();++i)metrics[cmp.results->item(i,0)->text()]=cmp.results->item(i,1)->text();
     for(auto path:paths(model.model)){
@@ -50,6 +63,14 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
     const bool portableSeries=dir!=directory&&!series.plan.isEmpty()&&!series.folder.isEmpty()&&view->currentIndex()==3;
     if(portableSeries){
         Project base;base.open(series.folder+"/model/project.ini");base.publish(dir+"/model");meta["series"]=series.plan;
+        meta["seriesConditions"]=series.conditions;
+        // A portable copy preserves both the current comparison and the
+        // reference that the series was started with, if they diverged.
+        if(series.originalReference.id!=reference.id||series.originalReference.meta!=reference.meta||
+                series.originalReference.data!=reference.data){
+            writeTrace(dir+"/comparison",reference);
+            meta["separateComparison"]=true;
+        }
         for(auto row:series.plan["points"].toArray()){
             auto item=row.toObject();if(!item["done"].toBool())continue;
             auto leaf=item["folder"].toString(),source=childFile(series.folder,leaf),dest=childFile(dir,leaf);
@@ -60,10 +81,13 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
         }
     }
     if(!portableSeries&&!model.file.isEmpty()&&(!QFile::exists(dir+"/model/project.ini")||dir==directory))model.publish(dir+"/model");
-    if(!portableSeries&&!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",record);
+    // The projected channels may exist only in the working recording, never
+    // in the reference borrowed from a different model.
+    if(!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",record);
     if(!portableSeries&&!directory.isEmpty()&&dir!=directory&&QFile::exists(directory+"/assembled.xml"))save(dir+"/assembled.xml",load(directory+"/assembled.xml"));
     if(!original.file.isEmpty())original.publish(dir+"/base");
-    if(reference.count())writeTrace(dir+"/reference",reference);
+    // Continue always writes the series manifest against this original file.
+    writeTrace(dir+"/reference",portableSeries?series.originalReference:reference);
     meta["state"]=state.isEmpty()?trLab("Сохранено","Saved"):state;
     save(dir+"/experiment.json",QJsonDocument(meta).toJson());changed=false;setStatus(dir);
 }
@@ -79,40 +103,89 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
             if(meta.contains("columns")){importData(file,false);return;}
             require(false,"Unknown archive");
         }
-        Project p,orig;Trace refTrace,recTrace;QDomDocument assembledDoc;
+        Project p,orig;Trace refTrace,recTrace,seriesRef;QDomDocument assembledDoc;
+        const bool separate=meta.contains("series")&&meta.value("separateComparison").toBool();
+        const auto activeRef=dir+(separate?"/comparison":"/reference");
+        if(separate&&QFile::exists(dir+"/reference.bin"))seriesRef.open(dir+"/reference");
         if(QFile::exists(dir+"/model/project.ini"))p.open(dir+"/model/project.ini");
         if(QFile::exists(dir+"/base/project.ini"))orig.open(dir+"/base/project.ini");
-        if(QFile::exists(dir+"/reference.bin"))refTrace.open(dir+"/reference");
+        if(QFile::exists(activeRef+".bin"))refTrace.open(activeRef);
         if(QFile::exists(dir+"/trace.bin")){recTrace.open(dir+"/trace");recTrace.origin=recTrace.meta["origin"].toString(trLab("Запись пользователя","User recording"));}
         if(recTrace.count()&&QFile::exists(dir+"/assembled.xml"))assembledDoc=Project::parse(load(dir+"/assembled.xml"));
         replay.stop();
         attach(p,meta["card"].toObject(),meta["node"].toString());
         if(!orig.file.isEmpty())original=std::move(orig);
-        if(refTrace.count())reference=std::move(refTrace);
-        if(recTrace.count())record=std::move(recTrace);
+        if(meta.contains("series")&&!refTrace.count()){reference={};refPath.clear();}
+        if(refTrace.count()){
+            reference=std::move(refTrace);refPath=activeRef;
+            if(!reference.meta.contains("traceId"))reference.id=meta["referenceId"].toString(reference.id);
+        }
+        if(recTrace.count()){
+            record=std::move(recTrace);
+            // The console writes trace.json before the GUI allocates the run ID.
+            if(!record.meta.contains("traceId"))record.id=meta["runId"].toString(record.id);
+        }
         duration->setValue(meta["duration"].toDouble());cmp.left->setValue(meta["start"].toDouble()*1000);cmp.right->setValue(meta["end"].toDouble()*1000);
         editor.watch->setText(meta["keys"].toString());notes->setPlainText(meta["notes"].toString());
-        bindTrace();cmp.signal->setCurrentText(meta["column"].toString());cmp.other->setCurrentText(meta["reference"].toString());
-        cmp.input->setCurrentText(meta["stimulus"].toString());cursor->setValue(meta["cursor"].toInt());cmp.zoom->setChecked(meta["zoom"].toBool());
+        channelSettings=meta.value("channelSettings").toObject();
+        if(record.count()&&meta.contains("channelSettings"))record.configure(channelSettings);
+        plot->stableY=meta.value("stableY").toBool();
+        for(const auto& item:meta.value("pinned").toArray()){
+            const auto key=item.toString();
+            const bool available=current().col(key)>=2||(meta.contains("series")&&!key.isEmpty());
+            if(available&&plot->pinnedLanes.size()<6&&!plot->pinnedLanes.contains(key))
+                plot->pinnedLanes.append(key);
+        }
+        const int group=meta.value("group").toInt();
+        cmp.group->setCurrentIndex(group>=0&&group<cmp.group->count()?group:0);
+        bindTrace();
+        const auto pairs=meta["pairs"].toObject();
+        for(auto it=pairs.begin();it!=pairs.end();++it)
+            if(current().col(it.key())>=2&&reference.col(it.value().toString())>=2)
+                cmp.references[it.key()]=it.value().toString();
+        auto restore=[&](QComboBox* box,QString key,const Trace& trace,QString id){
+            int index=meta[key+"Index"].toInt(-1);
+            const auto label=meta[key].toString();
+            if(trace.id!=meta[id].toString()||index<2||trace.names.value(index)!=label)
+                index=trace.col(label);
+            box->setCurrentIndex(index>=2?box->findData(index):-1);
+        };
+        if(meta.contains("column"))restore(cmp.signal,"column",current(),"runId");
+        selectReference();
+        if(meta.contains("reference"))restore(cmp.other,"reference",reference,"referenceId");
+        if(meta.contains("stimulus"))cmp.input->setCurrentIndex(cmp.input->findText(meta["stimulus"].toString()));
+        cursor->setValue(meta["cursor"].toInt());cmp.zoom->setChecked(meta["zoom"].toBool());
         if(!assembledDoc.isNull())diagram->setAssembled(assembledDoc);
         diagram->restore(meta["diagram"].toObject());
         view->setCurrentIndex(meta["view"].toInt());layoutView();cmp.overlay->setChecked(meta["overlay"].toBool());directory=dir;
         if(meta.contains("series")){
             auto& s=series;s.folder=dir;s.plan=meta["series"].toObject();
+            const auto preset=meta.value("seriesPreset").toInt();
+            s.preset->setCurrentIndex(preset>=0&&preset<s.preset->count()?preset:0);
+            s.needsY=meta.value("seriesNeedsY").toBool();
+            s.originalRun=record;
+            s.conditions=meta.contains("seriesConditions")?meta.value("seriesConditions").toObject():seriesConditions();
+            if(!meta.contains("seriesConditions")&&meta.contains("referenceId"))
+                s.conditions["referenceId"]=meta.value("referenceId");
+            if(separate)s.originalReference=std::move(seriesRef);
+            else if(!s.conditions.value("referenceId").toString().isEmpty())s.originalReference=reference;
             s.x->setCurrentText(s.plan["x"].toString());s.y->setCurrentText(s.plan["y"].toString());s.metric->setCurrentIndex(s.plan["metric"].toInt());
             s.response->setCurrentText(s.plan["channel"].toString());s.kind->setCurrentIndex(s.plan["kind"].toInt());s.repeats->setValue(s.plan["repeats"].toInt(1));
             s.xs->setText(s.plan["xs"].toString());s.ys->setText(s.plan["ys"].toString());
             view->setCurrentIndex(3);seriesRows();
         }
-        changed=false;metrics();buttons();setStatus(file);return;
+        metrics();
+        cmp.difference->setChecked(cmp.difference->isEnabled()&&meta.value("difference").toBool());
+        changed=false;buttons();setStatus(file);return;
     }
     if(suffix!="ini"&&suffix!="xml"){importData(file,false);return;}
     if(QFile::exists(dir+"/selection.txt"))selected=QString::fromUtf8(load(dir+"/selection.txt"));
     auto key=QFileInfo(dir).fileName();
     auto entry=findCard(key);
-    if(entry.isEmpty())entry={{"name",key},{"seconds",.2},{"kind","user"}};
-    else if(selected.isEmpty() && suffix=="ini" &&
-            QFileInfo(file)==QFileInfo(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString())){
+    const bool catalogueFile=!entry.isEmpty()&&suffix=="ini"&&
+        QFileInfo(file)==QFileInfo(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());
+    if(!catalogueFile)entry={{"name",key},{"seconds",.2},{"kind","user"}};
+    else if(selected.isEmpty()){
         openCatalogExperiment(entry);
         return;
     }
@@ -126,6 +199,7 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
     attach(p,entry,selected);
 }
 void NeuronLabWorkspace::setReference(QString file){
+    require(!process||series.index<0,trLab("Дождитесь окончания серии.","Wait until the series finishes."));
     replay.stop();
     if(file.endsWith(".json",Qt::CaseInsensitive)){
         auto obj=json(file);
@@ -133,21 +207,23 @@ void NeuronLabWorkspace::setReference(QString file){
         auto prefix=obj.contains("columns")?file.left(file.size()-5):path+"/trace";
         Trace t;t.open(prefix,QFile::exists(prefix+".dat"));reference=t;refPath=prefix;
     }else importData(file,true);
-    bindTrace();cmp.overlay->setChecked(true);
+    bindTrace();cmp.overlay->setChecked(true);changed=true;
 }
 void NeuronLabWorkspace::importData(QString file,bool ref){
     Trace out;
     if(file.endsWith(".json",Qt::CaseInsensitive)){
         auto prefix=file.left(file.size()-5);out.open(prefix,QFile::exists(prefix+".dat"));
     }else{
-        auto lines=textOf(load(file)).split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
+        auto bytes=load(file);
+        auto lines=textOf(bytes).split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
         require(lines.size()>1,"No data");
         QRegularExpression sep(lines.first().contains(';')?";":lines.first().contains('\t')?"\\t":lines.first().contains(',')?",":"\\s+");
         auto header=lines.first().trimmed().split(sep);for(auto& part:header)part.remove(QChar(34));bool numeric=false;header.first().toDouble(&numeric);
         if(numeric){for(int k=0;k<header.size();++k)header[k]="c"+QString::number(k+1);}else lines.takeFirst();
         int tcol=0;double scale=1;
-        QVector<int> columns;QStringList labels;QJsonObject units;
-        if(!numeric&&header.size()>2&&header[0]=="t0"&&header[1]=="t1"){
+        QVector<int> columns;QStringList labels,unitNames;QJsonObject units;
+        const bool native=!numeric&&header.size()>2&&header[0]=="t0"&&header[1]=="t1";
+        if(native){
             tcol=1;
             for(int i=2;i<header.size();++i){columns<<i;labels<<header[i];}
         }else{
@@ -168,9 +244,11 @@ void NeuronLabWorkspace::importData(QString file,bool ref){
             tcol=when->currentIndex();scale=std::pow(1.e-3,factor->currentIndex());
             for(int i=0;i<header.size();++i)if(i!=tcol&&table->item(i,0)->checkState()==Qt::Checked){
                 auto key=table->item(i,1)->text().trimmed();
-                require(!key.isEmpty()&&!labels.contains(key)&&key!="t0"&&key!="t1","Duplicate column");
-                columns<<i;labels<<key;units[key]=table->item(i,2)->text().trimmed();
+                require(!key.isEmpty(),trLab("Укажите название столбца.","Enter a column name."));
+                columns<<i;labels<<key;unitNames<<table->item(i,2)->text().trimmed();
             }
+            labels=Trace::uniqueLabels(labels);
+            for(int i=0;i<labels.size();++i)units[labels[i]]=unitNames[i];
         }
         require(!columns.isEmpty()&&lines.size()>=2,"Need time and values");
         auto fields=[&](QString text){
@@ -183,6 +261,17 @@ void NeuronLabWorkspace::importData(QString file,bool ref){
         require(delta>0,"Time must increase");
         auto names=QStringList{"t0","t1"}+labels;
         out.init({{"columns",QJsonArray::fromStringList(names)},{"hz",1./delta},{"units",units},{"irregular",true},{"file",QFileInfo(file).fileName()}});
+        // A modified CSV must never silently inherit stale thresholds or units.
+        const auto sidecar=file+".metadata.json";
+        if(native&&QFile::exists(sidecar)){
+            const auto desc=QJsonDocument::fromJson(load(sidecar)).object();
+            if(desc.value("format")=="NeuronLabCSV/1"&&desc.value("columns")==out.meta.value("columns")&&
+               desc.value("sha256").toString()==QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())){
+                out.meta["units"]=desc.value("units").toObject();
+                out.meta["components"]=desc.value("components").toObject();
+                out.configure(desc.value("channelSettings").toObject());
+            }
+        }
         double last=first-delta;
         for(auto raw:lines){
             auto parts=fields(raw);
@@ -195,10 +284,14 @@ void NeuronLabWorkspace::importData(QString file,bool ref){
         out.origin="CSV · "+QFileInfo(file).fileName();
     }
     if(ref){reference=out;refPath=file;}else{
-        attach(Project{},{{"name",QFileInfo(file).fileName()}});
+        attach(Project{},{{"name",QFileInfo(file).fileName()},{"kind","user"}});
+        channelSettings=out.meta.value("channelSettings").toObject();
         record=out;cmp.right->setValue(1000*out.val(out.count()-1,1));changed=true;
     }
     bindTrace();buttons();
+    if(!file.endsWith(".json",Qt::CaseInsensitive))
+        setStatus(trLab("CSV · проверьте тип, единицу и порог в «Дорожки → Настроить канал».",
+                        "CSV · check type, unit and threshold in Lanes → Configure channel."));
 }
 void NeuronLabWorkspace::designer(){
     require(!model.file.isEmpty(),"No project");auto path=model.publish(home()+"/Designer-"+stamp());
@@ -219,7 +312,7 @@ void NeuronLabWorkspace::exportData(QString type){
         stream.setCodec("UTF-8");
 #endif
         if(excel)stream<<"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">";
-        auto list=series.plan["points"].toArray();bool seriesMode=!list.isEmpty()&&view->currentIndex()==3;
+        auto list=series.plan.value("points").toArray();bool seriesMode=!list.isEmpty()&&view->currentIndex()==3;
         int n=seriesMode?list.size():t.count();auto headers=seriesMode?QStringList{series.plan["x"].toString(),series.plan["y"].toString(),"repeat",series.plan["label"].toString(),"folder"}:t.names;
         require(!excel||headers.size()<=256,trLab("Более 256 столбцов. Выберите CSV.","Over 256 columns. Use CSV."));
         for(int i=0;i<qMax(n,1);++i){
@@ -242,10 +335,22 @@ void NeuronLabWorkspace::exportData(QString type){
         }
         if(excel)stream<<"</Table></Worksheet></Workbook>";
         stream.flush();require(file.commit(),target);
+        if(!excel&&!seriesMode){
+            QFile csv(target);require(csv.open(QIODevice::ReadOnly),target);
+            QCryptographicHash hash(QCryptographicHash::Sha256);require(hash.addData(&csv),target);
+            const QJsonObject description{{"format","NeuronLabCSV/1"},{"columns",t.meta.value("columns")},
+                {"components",t.meta.value("components")},{"units",t.meta.value("units")},
+                {"channelSettings",t.meta.value("channelSettings")},{"sha256",QString::fromLatin1(hash.result().toHex())}};
+            save(target+".metadata.json",QJsonDocument(description).toJson());
+        }
     }else{
         auto report=QString("<!doctype html><meta charset='utf-8'><style>body{font:15px sans-serif;max-width:970px;margin:auto;color:#183748}img{max-width:100%}td,th{padding:4px 10px;border-bottom:1px solid #cdd}pre{white-space:pre-wrap}</style><h1>")+name->text().toHtmlEscaped()+"</h1>";
         report+="<p>NeuroModeler "+QCoreApplication::applicationVersion()+" · "+num(t.hz)+" Hz · "+num(t.count())+" · "+num(left())+" … "+num(right())+" s</p>";
-        report+="<p>"+notes->toPlainText().toHtmlEscaped()+"</p><p>"+cmp.signal->currentText().toHtmlEscaped()+" / "+cmp.other->currentText().toHtmlEscaped()+"</p>";
+        const int c=channel(),r=referenceChannel(c);
+        report+="<p>"+notes->toPlainText().toHtmlEscaped()+"</p><p>"+t.names.value(c).toHtmlEscaped();
+        if(r>=2)report+=" / "+reference.names.value(r).toHtmlEscaped();
+        report+="</p>";
+        report+="<p>"+cmp.coverage->text().toHtmlEscaped().replace("\n","<br>")+"</p>";
         report+=diagram->report()+image(plot)+htmlTable(cmp.results);
         report+="<p>t0 → t1 · RMSE · Δt ±0.25 ms · ISI ≤ 20 ms</p>";
         report+="<pre>"+article.text->toPlainText().toHtmlEscaped()+"</pre>";

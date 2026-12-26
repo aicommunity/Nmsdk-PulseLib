@@ -12,6 +12,7 @@ struct SavedExperiment
     QJsonObject study,conditions;
     QJsonArray stages,console;
     QVector<QByteArray> checks;
+    Rule testRule=Rule::Native;
     QString subject;
     QString path;
 };
