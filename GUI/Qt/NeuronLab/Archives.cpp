@@ -6,7 +6,7 @@ namespace NMSDK::lab {
 namespace {
 void writeTrace(QString path,const Trace& t){
     if(!t.count())return;
-    auto header=t.meta;header["origin"]=t.origin;
+    auto header=t.meta;header["origin"]=t.origin;header["traceId"]=t.id;
     save(path+".json",QJsonDocument(header).toJson());
     save(path+".bin",QByteArray::fromRawData(reinterpret_cast<const char*>(t.data.constData()),int(t.data.size()*8)));
 }
@@ -31,6 +31,11 @@ QJsonObject NeuronLabWorkspace::snapshot()const{
         {"keys",editor.watch->text()},{"column",cmp.signal->currentText()},{"reference",cmp.other->currentText()},
         {"stimulus",cmp.input->currentText()},{"node",selection},{"cursor",cursor->value()},{"zoom",cmp.zoom->isChecked()},
         {"view",view->currentIndex()},{"overlay",cmp.overlay->isChecked()},{"cpuNs",double(cpu)}};
+    data["runId"]=current().id;data["referenceId"]=reference.id;
+    data["columnIndex"]=channel();data["referenceIndex"]=referenceChannel(channel());
+    QJsonObject pairs;
+    for(auto it=cmp.references.cbegin();it!=cmp.references.cend();++it)pairs[it.key()]=it.value();
+    data["pairs"]=pairs;
     QJsonObject metrics,changes;
     for(int i=0;i<cmp.results->rowCount();++i)metrics[cmp.results->item(i,0)->text()]=cmp.results->item(i,1)->text();
     for(auto path:paths(model.model)){
@@ -88,11 +93,32 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         replay.stop();
         attach(p,meta["card"].toObject(),meta["node"].toString());
         if(!orig.file.isEmpty())original=std::move(orig);
-        if(refTrace.count())reference=std::move(refTrace);
-        if(recTrace.count())record=std::move(recTrace);
+        if(refTrace.count()){
+            reference=std::move(refTrace);refPath=dir+"/reference";
+            if(!reference.meta.contains("traceId"))reference.id=meta["referenceId"].toString(reference.id);
+        }
+        if(recTrace.count()){
+            record=std::move(recTrace);
+            // The console writes trace.json before the GUI allocates the run ID.
+            if(!record.meta.contains("traceId"))record.id=meta["runId"].toString(record.id);
+        }
         duration->setValue(meta["duration"].toDouble());cmp.left->setValue(meta["start"].toDouble()*1000);cmp.right->setValue(meta["end"].toDouble()*1000);
         editor.watch->setText(meta["keys"].toString());notes->setPlainText(meta["notes"].toString());
-        bindTrace();cmp.signal->setCurrentText(meta["column"].toString());cmp.other->setCurrentText(meta["reference"].toString());
+        bindTrace();
+        const auto pairs=meta["pairs"].toObject();
+        for(auto it=pairs.begin();it!=pairs.end();++it)
+            if(current().col(it.key())>=2&&reference.col(it.value().toString())>=2)
+                cmp.references[it.key()]=it.value().toString();
+        auto restore=[&](QComboBox* box,QString key,const Trace& trace,QString id){
+            int index=meta[key+"Index"].toInt(-1);
+            const auto label=meta[key].toString();
+            if(trace.id!=meta[id].toString()||index<2||trace.names.value(index)!=label)
+                index=trace.col(label);
+            box->setCurrentIndex(index>=2?box->findData(index):-1);
+        };
+        if(meta.contains("column"))restore(cmp.signal,"column",current(),"runId");
+        selectReference();
+        if(meta.contains("reference"))restore(cmp.other,"reference",reference,"referenceId");
         cmp.input->setCurrentText(meta["stimulus"].toString());cursor->setValue(meta["cursor"].toInt());cmp.zoom->setChecked(meta["zoom"].toBool());
         if(!assembledDoc.isNull())diagram->setAssembled(assembledDoc);
         diagram->restore(meta["diagram"].toObject());
@@ -146,7 +172,7 @@ void NeuronLabWorkspace::importData(QString file,bool ref){
         auto header=lines.first().trimmed().split(sep);for(auto& part:header)part.remove(QChar(34));bool numeric=false;header.first().toDouble(&numeric);
         if(numeric){for(int k=0;k<header.size();++k)header[k]="c"+QString::number(k+1);}else lines.takeFirst();
         int tcol=0;double scale=1;
-        QVector<int> columns;QStringList labels;QJsonObject units;
+        QVector<int> columns;QStringList labels,unitNames;QJsonObject units;
         if(!numeric&&header.size()>2&&header[0]=="t0"&&header[1]=="t1"){
             tcol=1;
             for(int i=2;i<header.size();++i){columns<<i;labels<<header[i];}
@@ -168,9 +194,11 @@ void NeuronLabWorkspace::importData(QString file,bool ref){
             tcol=when->currentIndex();scale=std::pow(1.e-3,factor->currentIndex());
             for(int i=0;i<header.size();++i)if(i!=tcol&&table->item(i,0)->checkState()==Qt::Checked){
                 auto key=table->item(i,1)->text().trimmed();
-                require(!key.isEmpty()&&!labels.contains(key)&&key!="t0"&&key!="t1","Duplicate column");
-                columns<<i;labels<<key;units[key]=table->item(i,2)->text().trimmed();
+                require(!key.isEmpty(),trLab("Укажите название столбца.","Enter a column name."));
+                columns<<i;labels<<key;unitNames<<table->item(i,2)->text().trimmed();
             }
+            labels=Trace::uniqueLabels(labels);
+            for(int i=0;i<labels.size();++i)units[labels[i]]=unitNames[i];
         }
         require(!columns.isEmpty()&&lines.size()>=2,"Need time and values");
         auto fields=[&](QString text){
@@ -245,7 +273,10 @@ void NeuronLabWorkspace::exportData(QString type){
     }else{
         auto report=QString("<!doctype html><meta charset='utf-8'><style>body{font:15px sans-serif;max-width:970px;margin:auto;color:#183748}img{max-width:100%}td,th{padding:4px 10px;border-bottom:1px solid #cdd}pre{white-space:pre-wrap}</style><h1>")+name->text().toHtmlEscaped()+"</h1>";
         report+="<p>NeuroModeler "+QCoreApplication::applicationVersion()+" · "+num(t.hz)+" Hz · "+num(t.count())+" · "+num(left())+" … "+num(right())+" s</p>";
-        report+="<p>"+notes->toPlainText().toHtmlEscaped()+"</p><p>"+cmp.signal->currentText().toHtmlEscaped()+" / "+cmp.other->currentText().toHtmlEscaped()+"</p>";
+        const int c=channel(),r=referenceChannel(c);
+        report+="<p>"+notes->toPlainText().toHtmlEscaped()+"</p><p>"+t.names.value(c).toHtmlEscaped();
+        if(r>=2)report+=" / "+reference.names.value(r).toHtmlEscaped();
+        report+="</p>";
         report+=diagram->report()+image(plot)+htmlTable(cmp.results);
         report+="<p>t0 → t1 · RMSE · Δt ±0.25 ms · ISI ≤ 20 ms</p>";
         report+="<pre>"+article.text->toPlainText().toHtmlEscaped()+"</pre>";

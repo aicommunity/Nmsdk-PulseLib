@@ -15,7 +15,22 @@ struct Trace {
     // once, outside the per-sample plotting and comparison loops.
     QVector<quint8> timeColumns;
     double hz=0;
-    QString origin;
+    QString origin,id;
+    // Keep an unambiguous key for every data column, including legacy archives.
+    // Avoid collisions with literal headings such as "U [1]" and the time axes.
+    static QStringList uniqueLabels(QStringList labels){
+        QHash<QString,int> count,next;
+        QSet<QString> taken{"t0","t1"};
+        for(const auto& key:labels){++count[key];taken.insert(key);}
+        for(auto& key:labels){
+            if(count.value(key)==1 && !key.isEmpty() && key!="t0" && key!="t1")continue;
+            const auto base=key.isEmpty()?trLab("Столбец","Column"):key;
+            QString label;
+            do{label=base+" ["+QString::number(++next[base])+"]";}while(taken.contains(label));
+            taken.insert(label);key=label;
+        }
+        return labels;
+    }
     int count() const{return names.empty()?0:int(data.size()/names.size());}
     double val(int r,int c) const{
         return r<0||r>=count()||c<0||c>=names.size()?NAN:data[r*names.size()+c];
@@ -24,6 +39,18 @@ struct Trace {
     void init(QJsonObject obj){
         meta=obj;names=meta["columns"].toVariant().toStringList();hz=meta["hz"].toDouble();
         require(names.size()>=3 && names[0]=="t0" && names[1]=="t1" && hz>0,"Invalid trace");
+        id=meta.value("traceId").toString();
+        if(id.isEmpty())id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto labels=uniqueLabels(names.mid(2));
+        if(labels!=names.mid(2)){
+            meta["sourceColumns"]=meta["columns"];
+            auto units=meta["units"].toObject();
+            for(int i=2;i<names.size();++i){
+                if(units.contains(names[i]))units[labels[i-2]]=units.value(names[i]);
+                names[i]=labels[i-2];
+            }
+            meta["columns"]=QJsonArray::fromStringList(names);meta["units"]=units;
+        }
         timeColumns.resize(names.size());
         for(int i=0;i<names.size();++i)timeColumns[i]=input(i)?0:1;
         data.clear();
