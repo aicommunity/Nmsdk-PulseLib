@@ -4,6 +4,7 @@
 #include "PacketHistory.h"
 #include "TimeLearner/PacketLimits.h"
 #include "TimeLearner/PacketPresentation.h"
+#include "TimeLearner/PacketRefined.h"
 #include "TimeLearner/BoundedTraining.h"
 #include <QFile>
 #include <QDataStream>
@@ -486,6 +487,7 @@ struct PacketController::Session {
     L::Rule rule=L::Rule::Exact;
     bool groupedThreshold=false;
     bool contactSearch=false;
+    ShortPacket::Refined::Settings refined;
     QString pathSearch;
     int shapeLevel=0;
     std::vector<Ticks> queryPool;
@@ -1189,7 +1191,11 @@ struct PacketController::Session {
             Require(!axon && spec["first_contact"]==QJsonValue(true),"packet_first_contact");
             options.firstContact=true;
         }
-        const auto generated=L::trainingPanel(goal,rule,options);
+        // The panel, the search and the graph of the refined modes are not
+        // compatible with the additional options of the previous ones.
+        Require(!refined.active() || (spec.size()==3 && rule==L::Rule::Tolerant),"packet_refined_calibration");
+        const auto generated=refined.hardPanel ? ShortPacket::Refined::hardPanel(goal) :
+                                                 L::trainingPanel(goal,rule,options);
         if(spec.contains("fixed_geometry")) {
             Require(spec["fixed_geometry"]==QJsonValue(true) && !options.customStem && !options.firstContact,
                     "packet_fixed_control");
@@ -1212,8 +1218,177 @@ struct PacketController::Session {
             auto row=ReadTicks(Array(entry["ticks"]));
             const auto expected=L::label(goal,row,rule);
             Require(entry.size()==2 && entry["label"]==ClassName(expected),"packet_calibration_class");
+            if(refined.active() && std::find(panel.begin(),panel.end(),row)!=panel.end()) {
+                skipped.append(QJsonObject{{"ticks",PacketNumbers(row)},{"reason","training"}});
+                continue;
+            }
             add(row,expected,"calibration");
         }
+    }
+
+    // A close pair joins the training part. The same input is not measured
+    // twice: a waiting calibration row gives way to it.
+    void extendTraining(const Ticks& goal,const Ticks& row) {
+        Require(L::label(goal,row,rule)==L::Label::Negative,"packet_refined_pair");
+        const auto last=panel.begin()+trainingCount;
+        Require(std::find(panel.begin(),last,row)==last,"packet_duplicate");
+        const auto same=std::find(last,panel.end(),row);
+        if(same!=panel.end()) {
+            const int at=int(same-panel.begin());
+            skipped.append(QJsonObject{{"ticks",PacketNumbers(row)},{"reason","training"}});
+            panel.erase(same);
+            labels.erase(labels.begin()+at);
+            examples.removeAt(at);
+        }
+        panel.insert(panel.begin()+trainingCount,row);
+        labels.insert(labels.begin()+trainingCount,L::Label::Negative);
+        examples.insert(trainingCount,QJsonObject{{"ticks",PacketNumbers(row)},
+            {"label",ClassName(L::Label::Negative)},{"role","train"}});
+        ++trainingCount;
+    }
+
+    QJsonObject refinedRequest(const ShortPacket::Refined::Structure& s,const Ticks& goal,bool axon) const {
+        if(axon) {
+            auto state=ShortPacket::Presentation::initial(true);
+            state.a.gain=options.stemSettings.gain;
+            for(int i=0;i<4;++i)state.a.delays[i]=s.place[i];
+            return PacketFit::baselineRequest(state,goal,true,.99);
+        }
+        QJsonArray sections,synapses;
+        for(int i=0;i<4;++i) {
+            sections.append(s.place[i]);
+            synapses.append(s.synapses[i]);
+        }
+        return {{"ticks",PacketNumbers(goal)},{"sections",sections},{"synapses",synapses},
+                {"dendrites",refined.scheme==ShortPacket::Refined::Independent ? 4 : 1},{"threshold",.99}};
+    }
+
+    // Every decision follows a presentation of the panel to the network.
+    // Nothing is computed from the equations of the receiver.
+    QJsonObject fitRefined(UNet& owner,bool axon,const Ticks& goal) {
+        namespace P=ShortPacket::Presentation;
+        namespace N=ShortPacket::Refined;
+        QJsonArray history,added;
+        int shown=0,edits=0;
+        // Rebuilt for every structure, kept for a repeated measurement of it.
+        std::unique_ptr<Session> probe;
+        QJsonObject wired;
+        auto show=[&](const QJsonObject& request,const Ticks& row) {
+            if(!probe || wired!=request) {
+                probe=std::make_unique<Session>();
+                probe->prepare(owner);
+                probe->baseline=baseline;
+                probe->options=options;
+                probe->refined=refined;
+                if(axon)probe->stemGraph(request);else probe->dendriteGraph(request);
+                wired=request;
+            }
+            const auto observation=probe->present(row,axon);
+            observation.validate(axon);
+            Require(std::equal(row.begin(),row.end(),observation.input.begin()),"packet_refined_input");
+            ++shown;
+            return observation;
+        };
+        P::Epoch arrivals;
+        auto measure=[&](const N::Structure& s,const char* purpose) {
+            const auto request=refinedRequest(s,goal,axon);
+            N::Pass pass;
+            pass.structure=s;
+            pass.index=history.size();
+            arrivals=P::Epoch{};
+            for(int j=0;j<trainingCount;++j) {
+                const auto x=show(request,panel.at(j));
+                const auto expected=labels.at(j);
+                std::array<int,3> lag{};
+                for(int i=0;i<3;++i)lag[i]=x.input.back()-x.input[i];
+                pass.add(j,lag,expected,x.early,expected==L::Label::Negative ? std::max(x.late,x.tail) : x.late);
+                if(axon)arrivals.add(x,expected,true);
+            }
+            QJsonArray place,synapses;
+            for(int i=0;i<4;++i){place.append(s.place[i]);synapses.append(s.synapses[i]);}
+            history.append(QJsonObject{{"purpose",QLatin1String(purpose)},{"place",place},{"synapses",synapses},
+                {"low",pass.bounds.low},{"high",pass.bounds.high},{"score",pass.margin()},
+                {"lower_row",pass.bounds.lowerRow},{"upper_row",pass.bounds.upperRow},{"rows",trainingCount}});
+            return pass;
+        };
+        N::Trainer trainer;
+        trainer.kind=axon ? N::Kind::Axon : refined.scheme==N::Independent ? N::Kind::Independent : N::Kind::Common;
+        trainer.settings=refined;
+        trainer.measure=measure;
+        trainer.scan=[&](const N::Pass& pass) {
+            const auto request=refinedRequest(pass.structure,goal,axon);
+            const std::vector<Ticks> training(panel.begin(),panel.begin()+trainingCount);
+            const Ticks* strongest=nullptr;
+            double peak=pass.bounds.low;
+            const auto pairs=N::closePairs(goal,training);
+            for(const auto& row:pairs) {
+                const auto x=show(request,row);
+                const double value=std::max({x.early,x.late,x.tail});
+                if(value>peak){peak=value;strongest=&row;}
+            }
+            if(!strongest)return false;
+            extendTraining(goal,*strongest);
+            added.append(PacketNumbers(*strongest));
+            return true;
+        };
+        N::Trainer::Result result;
+        if(axon) {
+            // Arrival alignment and one adjacent length, as in the previous search.
+            auto state=P::initial(true);
+            auto structure=[](const P::State& s) {
+                N::Structure r;
+                for(int i=0;i<4;++i)r.place[i]=s.a.delays[i];
+                return r;
+            };
+            auto best=measure(structure(state),"initial");
+            auto test=[&](const P::State& trial,const char* purpose) {
+                const auto pass=measure(structure(trial),purpose);
+                if(pass.margin()<=best.margin())return false;
+                best=pass;state=trial;
+                return true;
+            };
+            const auto aligned=P::align(state,arrivals);
+            if(P::layout(aligned)!=P::layout(state))test(aligned,"arrival");
+            if(best.margin()<=0.) {
+                const auto parent=state;
+                if(!test(P::adjacent(parent,1,-1),"previous") && best.margin()<=0.)
+                    test(P::adjacent(parent,1,1),"next");
+            }
+            result=trainer.axon(best.structure.place);
+        } else {
+            std::vector<L::Example> training;
+            for(int j=0;j<trainingCount;++j)training.push_back({panel[j],labels[j]});
+            result=trainer.dendrites(N::sections(training));
+        }
+        const auto& best=result.best;
+        const auto first=Object(history[0]);
+        for(int i=0;i<4;++i)edits+=int(Array(first["place"])[i].toInt()!=best.structure.place[i]);
+        QJsonObject score{{"initial_low",first["low"]},{"initial_high",first["high"]},
+            {"low",best.bounds.low},{"high",best.bounds.high},{"limiter",best.bounds.lowerRow},
+            {"weakest",best.bounds.upperRow},{"proposals",history.size()-1}};
+        if(options.customStem)score["custom_stem"]=true;
+        return {{"baseline",baseline},{"label_version",2},{"stability",score},{"edits",edits},
+                {"request",refinedRequest(best.structure,goal,axon)},{"added",added},
+                {"variants",result.variants},{"passes",history},{"selected",best.index},{"presentations",shown}};
+    }
+    // The saved classifier carries the pairs found during its training.
+    void restoreRefined(const Ticks& goal,bool axon) {
+        const auto added=Array(fitted["added"]);
+        Require(added.size()<=ShortPacket::Refined::Rounds*5 && (refined.hardPanel || added.isEmpty()),
+                "packet_refined_added");
+        for(const auto& row:added)extendTraining(goal,ReadTicks(Array(row)));
+        const auto passes=Array(fitted["passes"]);
+        const int chosen=int(Count(fitted["selected"],0,1023));
+        Require(chosen<passes.size(),"packet_refined_selection");
+        const auto pass=Object(passes[chosen]);
+        ShortPacket::Refined::Structure s;
+        const auto place=Array(pass["place"]),synapses=Array(pass["synapses"]);
+        Require(place.size()==4 && synapses.size()==4,"packet_refined_selection");
+        for(int i=0;i<4;++i) {
+            s.place[i]=int(Count(place[i],1,ShortPacket::Refined::MaximumLinks));
+            s.synapses[i]=int(Count(synapses[i],1,4));
+        }
+        Require(refinedRequest(s,goal,axon)==Object(fitted["request"]),"packet_refined_selection");
     }
 
     int samplesPerWindow() const {
@@ -1409,19 +1584,86 @@ struct PacketController::Session {
         b.validate();
         buildGroups(proposal,b,b.moved==b.units ? 0 : b.site+b.direction);
     }
-    template<class Geometry>
-    void buildGroups(const QJsonObject& proposal,const Geometry& b,int extra) {
-        const auto ticks=ReadTicks(Array(proposal["ticks"]));
-        const auto doc=PacketGraphs::InitialBranch(Array(proposal["ticks"]));
+    NativeModelSpec receiverSpec(const QJsonArray& numbers) {
+        const auto doc=PacketGraphs::InitialBranch(numbers);
         for(const auto& item:doc["profile_archives"].toArray()) {
             auto profile=item.toObject();
             NmsdkTools::PrepareModelArchive(profile,storage,environment,
                 profile["metadata"].toObject()["implementation_id"].toString());
         }
-        auto config=DecodeConfiguredNativeTraining(Object(doc["configuration"]));
-        auto& spec=config.model;
-        Require(spec.branch && spec.inputs.size()==4 && spec.initialIsi.size()==ticks.size(),
+        const auto config=DecodeConfiguredNativeTraining(Object(doc["configuration"]));
+        Require(config.model.branch && config.model.inputs.size()==4 && config.model.initialIsi.size()==4,
                 "packet_transfer_spec");
+        return config.model;
+    }
+    void adoptReceiver() {
+        neuron=model->GetComponentL<NPulseNeuron>("Neuron",true);
+        dataset=model->GetComponentL<NDatasetMatrix>("DatasetMatrix",true);
+        Require(neuron && dataset,"packet_transfer_children");
+        zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
+        source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
+        Require(zone && source,"packet_transfer_source");
+    }
+    void identifyReceiver() {
+        const auto assessment=AssessNativeIntegration(neuron,source->Amplitude.GetData());
+        Require(assessment.valid,assessment.reason.c_str());
+        auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
+        transferRevision=id["sha256"].toString();
+        Require(id["valid"].toBool() && transferRevision.size()==64,"packet_transfer_identity");
+    }
+    // One synapse bank per pulse. Either all of them share one dendrite, or
+    // each has its own dendrite, ending at the bank, and its own soma section.
+    void dendriteGraph(const QJsonObject& proposal) {
+        namespace N=ShortPacket::Refined;
+        const auto sections=Array(proposal["sections"]),synapses=Array(proposal["synapses"]);
+        const int dendrites=int(Count(proposal["dendrites"],1,4));
+        const bool independent=refined.scheme==N::Independent;
+        Require(proposal.size()==5 && sections.size()==4 && synapses.size()==4 &&
+                dendrites==(independent ? 4 : 1),"packet_refined_request");
+        N::Structure s;
+        for(int i=0;i<4;++i) {
+            s.place[i]=int(Count(sections[i],1,N::MaximumSection));
+            s.synapses[i]=int(Count(synapses[i],1,4));
+        }
+        Require(N::valid(s,independent ? N::Kind::Independent : N::Kind::Common),"packet_refined_request");
+        auto spec=receiverSpec(Array(proposal["ticks"]));
+        const double nominal=86e6;
+        spec.branch=!independent;
+        spec.inputs.clear();
+        spec.allocatedCableLengths.clear();
+        for(int i=0;i<4;++i) {
+            spec.inputs.push_back({s.place[i],s.synapses[i],nominal});
+            if(independent || !i)spec.allocatedCableLengths.push_back(s.place[i]);
+        }
+        const auto built=ConstructNativeLearnerModel(*model,spec);
+        Require(built.status==NativeModelBuildStatus::Constructed,built.reason.c_str());
+        adoptReceiver();
+        Require(neuron->NumSomaMembraneParts.GetData()==dendrites &&
+                neuron->UseAverageDendritesPotential.GetData(),"packet_refined_soma");
+        // Passive sections keep an idle synapse. Only driven ones are counted.
+        for(int d=0;d<dendrites;++d)for(int j=1;j<=s.place[d];++j) {
+            auto section=neuron->GetComponentL<NPulseMembrane>(
+                "Dendrite"+std::to_string(d+1)+"_"+std::to_string(j),true);
+            Require(bool(section),"packet_refined_section");
+            int driven=0,expected=0;
+            for(int k=1;k<=section->NumExcitatorySynapses.GetData();++k) {
+                auto syn=section->GetComponentL<NPulseSynapseCommon>("ExcSynapse"+std::to_string(k),true);
+                Require(bool(syn),"packet_refined_synapse");
+                const auto drivers=syn->Input.GetDataSources();
+                if(drivers.empty())continue;
+                Require(drivers.size()==1 && drivers.front()==&source->Output &&
+                        syn->Resistance.GetData()==nominal && syn->GetTimeStep()==20000,"packet_refined_synapse");
+                ++driven;
+            }
+            for(int i=0;i<4;++i)if((independent ? i==d : true) && s.place[i]==j)expected+=s.synapses[i];
+            Require(driven==expected,"packet_refined_count");
+        }
+        identifyReceiver();
+    }
+    template<class Geometry>
+    void buildGroups(const QJsonObject& proposal,const Geometry& b,int extra) {
+        const auto ticks=ReadTicks(Array(proposal["ticks"]));
+        auto spec=receiverSpec(PacketNumbers(ticks));
         spec.inputs.clear();
         spec.allocatedCableLengths={b.end()};
         const double nominal=b.nominal();
@@ -1434,12 +1676,7 @@ struct PacketController::Session {
         Require(spec.inputs.size()==4,"packet_transfer_slots");
         const auto built=ConstructNativeLearnerModel(*model,spec);
         Require(built.status==NativeModelBuildStatus::Constructed,built.reason.c_str());
-        neuron=model->GetComponentL<NPulseNeuron>("Neuron",true);
-        dataset=model->GetComponentL<NDatasetMatrix>("DatasetMatrix",true);
-        Require(neuron && dataset,"packet_transfer_children");
-        zone=neuron->GetComponentL<NPulseLTZoneCommon>("LTZone",true);
-        source=dataset->GetComponentL<NPulseGeneratorTransit>("Generator1",true);
-        Require(zone && source,"packet_transfer_source");
+        adoptReceiver();
         auto membrane=[&](int j) {
             auto m=neuron->GetComponentL<NPulseMembrane>("Dendrite1_"+std::to_string(j),true);
             Require(bool(m),"packet_transfer_section");
@@ -1477,11 +1714,7 @@ struct PacketController::Session {
             count+=driven;
         }
         Require(count==3*b.units,"packet_transfer_total");
-        const auto assessment=AssessNativeIntegration(neuron,source->Amplitude.GetData());
-        Require(assessment.valid,assessment.reason.c_str());
-        auto id=NmsdkTools::IdentifyModel(neuron,{{&source->Output,"burst"}});
-        transferRevision=id["sha256"].toString();
-        Require(id["valid"].toBool() && transferRevision.size()==64,"packet_transfer_identity");
+        identifyReceiver();
     }
     // Separate the two distal contacts from the driven intermediate section.
     // The added cable is passive. The number and depth of contacts, source,
@@ -1900,7 +2133,7 @@ void PacketController::reset(){session.reset();result=Result{};latched=false;}
 void PacketController::step(UNet& owner,bool axon,bool request,const std::string& target,
                            const std::string& calibration,const std::string& patterns,
                            const std::string& model,const std::string& traceDirectory,bool robust,int baseline,bool prefixWindow,
-                           const std::string& exportDirectory){
+                           const std::string& exportDirectory,const ShortPacket::Refined::Settings& refined){
     auto& r=result;
     r.output=r.stimulus=r.potential=0.;
     r.prefixMatch=false;
@@ -1926,11 +2159,22 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 {"calibration",QString::fromStdString(calibration)}};
             Require((baseline>=0 && baseline<=(axon ? 8 : 21)) || baseline==19,"packet_baseline");
             s.baseline=baseline;
+            refined.validate(axon);
+            Require(!refined.active() || (baseline==1 && spec.isObject() && !presented &&
+                    !spec.object().contains("continuation")),"packet_refined_mode");
+            s.refined=refined;
+            if(refined.gain!=0) {
+                s.options.customStem=true;
+                s.options.stemSettings.gain=refined.gain;
+            }
             Require(!prefixWindow || (!axon && baseline==0),"packet_prefix_window_mode");
             s.prefixWindow=prefixWindow;
             robust=robust || baseline!=0;
             if(baseline)binding["baseline"]=baseline;
             if(robust)binding["stability_version"]=1;
+            if(refined.active())binding["refined"]=QJsonObject{{"scheme",refined.scheme},
+                {"hard_panel",refined.hardPanel},{"transfers",refined.transfers},
+                {"trim",refined.trim},{"gain",refined.gain}};
             if(spec.isObject()) {
                 Require(baseline==1 || baseline==2,"packet_labelled_family");
                 auto panel=spec.object();
@@ -1948,7 +2192,8 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             if(start && s.labelled) {
                 Require(QJsonDocument::fromJson(QByteArray::fromStdString(patterns))==QJsonDocument(QJsonArray{}),
                         "packet_labelled_training_only");
-                s.fitted=(presented || s.continuing) ? s.fitPresentations(owner,axon,ticks) :
+                s.fitted=refined.active() ? s.fitRefined(owner,axon,ticks) :
+                    (presented || s.continuing) ? s.fitPresentations(owner,axon,ticks) :
                     PacketFit::trainLabelled(axon,ticks,baseline,s.rule,s.options);
                 s.fitted["binding"]=key;
                 if(s.queryLimit) {
@@ -1983,6 +2228,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                 Require(Signed(s.fitted)==s.fitted && s.fitted["binding"]==key,"packet_model_mismatch");
                 Require(s.labelled ? s.fitted["label_version"]==QJsonValue(presented?3:2) :
                         !s.fitted.contains("label_version"),"packet_label_version");
+                if(refined.active())s.restoreRefined(ticks,axon);
                 if(s.labelled) {
                     const auto b=Object(s.fitted["bounds"]);
                     const auto lo=Number(b["low"]),hi=Number(b["high"]);
@@ -2252,6 +2498,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
                         Array(proposal["branch_counts"])==QJsonArray{0,4,4,4},"packet_unchanged_banks");
                 s.buildGroups(proposal,ShortPacket::Transfer::Unsplit{site,length},0);
             }
+            else if(refined.active())s.dendriteGraph(proposal);
             else s.branchGraph(proposal);
             s.startTrace(traceDirectory,proposal);
             s.marker=s.model->OperationFailureSequence();
@@ -2261,6 +2508,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
         if(!request && !r.calibrated){reset();return;}
         Require(s.baseline==baseline,"packet_baseline_changed");
         Require(s.prefixWindow==prefixWindow,"packet_prefix_window_changed");
+        Require(s.refined==refined,"packet_refined_changed");
         Require(s.fitted.contains("stability")== (robust || baseline!=0),"packet_robustness_changed");
         Require(s.target==target && s.calibration==calibration && owner.GetTimeStep()==20000,
                 "packet_settings_changed");
@@ -2273,7 +2521,7 @@ void PacketController::step(UNet& owner,bool axon,bool request,const std::string
             r.exportAttempted=true;
             try {
                 PacketController copy;
-                copy.step(owner,axon,false,target,calibration,"[]",r.model,"",robust,baseline,false);
+                copy.step(owner,axon,false,target,calibration,"[]",r.model,"",robust,baseline,false,{},refined);
                 Require(copy.session && copy.result.calibrated && copy.result.phase=="Done","packet_export_rebuild");
                 copy.session->exportGraph(exportDirectory,r.threshold);
             } catch(const std::exception& e) {
