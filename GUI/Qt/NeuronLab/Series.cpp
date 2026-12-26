@@ -234,7 +234,33 @@ void NeuronLabWorkspace::setupSeries(){
     button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries");
     button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries");
     button(h,trLab("Повтор точки","Repeat point"),[this]{openPoint(series.rows->currentRow());launch();},"repeatPoint");
-    s.rows=grid({"X","Y","№",trLab("Итог","Value")});s.rows->setMinimumHeight(110);s.rows->horizontalHeader()->setDefaultSectionSize(64);l->addWidget(s.rows,2);
+    // Keep the recorded conditions readable even when a channel path has no spaces.
+    // Use a selectable, wrapping caption without a second scroll area.
+    auto* caption=s.resultSummary=new QTextEdit;
+    caption->setAccessibleName(trLab("Условия серии","Series conditions"));
+    caption->setReadOnly(true);caption->setTabChangesFocus(true);
+    caption->setStyleSheet("QTextEdit { background: transparent; border: 0; padding: 0; }");
+    caption->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    caption->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    caption->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    caption->document()->setDocumentMargin(0);
+    caption->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+    connect(caption->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,
+            caption,[caption](QSizeF size){
+        caption->setFixedHeight(qCeil(size.height())+2*caption->frameWidth());
+    });
+    caption->hide();l->addWidget(caption);
+    s.rows=grid({"X","Y","№",trLab("Итог","Value")});s.rows->setMinimumHeight(110);
+    s.rows->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    // Qt remembers the initial width of a stretched column as its minimum.
+    // Set it before enabling stretch so a narrow pane can still fit all four.
+    auto* columns=s.rows->horizontalHeader();
+    columns->setStretchLastSection(false);
+    columns->setDefaultSectionSize(64);
+    columns->resizeSection(2,qMax(columns->sectionSizeHint(2)+4,columns->fontMetrics().horizontalAdvance("1000")+16));
+    columns->resizeSection(3,qMax(64,columns->sectionSizeHint(3)+8));
+    columns->setStretchLastSection(true);
+    l->addWidget(s.rows,2);
     connect(s.rows,&QTableWidget::currentCellChanged,this,[this](int,int,int,int){buttons();});
     s.family=new QCheckBox(trLab("Семейство откликов · до 12 точек","Trace family · up to 12 points"));
     l->addWidget(s.family);
@@ -499,10 +525,14 @@ void NeuronLabWorkspace::seriesRows(){
     auto& s=series;s.family->setChecked(false);s.rows->setRowCount(0);s.chart->update();
     s.refreshPreview();
     const auto x=s.plan["x"].toString(),y=s.plan["y"].toString();
-    const auto details=QString("%1 · %2 [%3] · %4 … %5 ms · %6")
+    auto details=QString("%1 · %2 [%3] · %4 … %5 ms")
         .arg(s.plan["label"].toString(),s.plan["channel"].toString(),s.plan["unit"].toString("?"),
-             num(1000*s.plan["start"].toDouble()),num(1000*s.plan["end"].toDouble()),s.plan["reference"].toString());
-    s.rows->setHorizontalHeaderLabels({"X · "+x.section('.',-1),y.isEmpty()?"Y":"Y · "+y.section('.',-1),"№",trLab("Итог","Value")+" · "+details});
+             num(1000*s.plan["start"].toDouble()),num(1000*s.plan["end"].toDouble()));
+    const auto ref=s.plan["reference"].toString();
+    if(!ref.isEmpty())details+=trLab(" · Опора "," · Reference ")+ref;
+    if(s.resultSummary->toPlainText()!=details)s.resultSummary->setPlainText(details);
+    s.resultSummary->show();
+    s.rows->setHorizontalHeaderLabels({"X · "+x.section('.',-1),y.isEmpty()?"Y":"Y · "+y.section('.',-1),"№",trLab("Итог","Value")});
     auto* header=s.rows->horizontalHeader();
     header->setTextElideMode(Qt::ElideRight);
     // Size changed axes once. A manual resize must survive subsequent points.
