@@ -14,6 +14,9 @@ struct DatasetImport
 PatternDataset decodeDataset(const QByteArray& buffer, double secondsPerUnit=1., bool features=false,
                              DatasetImport* info=nullptr, double sourceTick=0);
 bool previewPatternImport(QWidget* parent,const QByteArray& bytes,double scale,PatternDataset& current);
+bool previewFeatureEncoding(QWidget* parent,const PatternDataset& current,PatternDataset& data,bool autoSplit);
+QString spikePrototypeHint();
+void requireSpikePrototypes(const PatternDataset& data);
 QByteArray tabular(const PatternDataset& data, double secondsPerUnit=1., QChar separator='\t');
 QByteArray readFile(const QString& path);
 void writeFile(const QString& path,const QByteArray& data);

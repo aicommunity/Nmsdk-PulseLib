@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QShortcut>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -870,13 +871,41 @@ void PatternDatasetWidget::editSplit()
     });
 }
 
+QString spikePrototypeHint()
+{
+    return trText("NSpikeClassifier обучается на одном основном паттерне каждого класса. "
+                  "Другие примеры оставь для калибровки и теста. Для нескольких прототипов выбери NClassifier.",
+                  "NSpikeClassifier trains on one target per class. "
+                  "Keep other examples for calibration or testing. For multiple prototypes choose NClassifier.");
+}
+
+void requireSpikePrototypes(const PatternDataset& data)
+{
+    QSet<QString> labels;
+    for(const auto& row:data.rows){
+        if(row.role!=Role::Target || row.split!=Split::Train)continue;
+        const QString label=qs(row.label);
+        require(!label.trimmed().isEmpty(),trText("Укажи класс обучающей строки ","Set the class for training row ")+qs(row.id));
+        if(labels.contains(label))
+            throw std::invalid_argument((trText("Повторяется класс %1 в обучении. ",
+                                                "Duplicate training class %1. ").arg(label)+spikePrototypeHint()).toStdString());
+        labels.insert(label);
+    }
+    require(!labels.isEmpty(),trText("Нет основных обучающих строк. ","No training targets. ")+spikePrototypeHint());
+}
+
 void PatternDatasetWidget::editFeatures(PatternDataset data,bool autoSplit)
+{
+    if(previewFeatureEncoding(this,dataset,data,autoSplit))replace(data);
+}
+
+bool previewFeatureEncoding(QWidget* parent,const PatternDataset& current,PatternDataset& data,bool autoSplit)
 {
     auto& p=data.profile;
     if(autoSplit)data.stratify(.2,.2,42);
     if(p.minimum.empty()) {p.calibration=.2; p.clamp=true;}
     p.fit(data.rows);
-    QDialog dialog(this);
+    QDialog dialog(parent);
     dialog.setObjectName("featureEncoding");dialog.setProperty("helpTopic","training-data.html#encoding");
     dialog.setWindowTitle(trText("Кодирование признаков","Feature encoding"));
     dialog.resize(640,485);
@@ -887,15 +916,15 @@ void PatternDatasetWidget::editFeatures(PatternDataset data,bool autoSplit)
     layout->addWidget(info);
     auto* previewSplit=new QLabel((autoSplit?
         trText("Автоматическое разбиение 60/20/20 • ","Automatic 60/20/20 split • "):
-        trText("Разбиение сохранено • ","Existing split retained • "))+splitChanges(dataset,data));
+        trText("Разбиение сохранено • ","Existing split retained • "))+splitChanges(current,data));
     previewSplit->setObjectName("featureSplitPreview");
     previewSplit->setWordWrap(true);
     layout->addWidget(previewSplit);
     auto* ids=new QPushButton(trText("Сверить ID выборок…","Review split IDs…"));
-    connect(ids,&QPushButton::clicked,&dialog,[&]{
-        QMessageBox detail(QMessageBox::Information,trText("Выборки","Splits"),splitChanges(dataset,data),
+    QObject::connect(ids,&QPushButton::clicked,&dialog,[&]{
+        QMessageBox detail(QMessageBox::Information,trText("Выборки","Splits"),splitChanges(current,data),
                            QMessageBox::Ok,&dialog);
-        detail.setDetailedText(splitChanges(dataset,data,true));
+        detail.setDetailedText(splitChanges(current,data,true));
         detail.exec();
     });
     layout->addWidget(ids);
@@ -929,13 +958,17 @@ void PatternDatasetWidget::editFeatures(PatternDataset data,bool autoSplit)
         preview->setText(qs(data.rows[0].id)+" → "+delays.join("  ·  ")+" ms");
     };
     auto updatePreview=[&]{try{apply();}catch(const std::exception& e){preview->setText(QString::fromUtf8(e.what()));}};
-    connect(ref,&QLineEdit::textChanged,&dialog,updatePreview);
-    connect(clamp,&QCheckBox::toggled,&dialog,updatePreview);
-    connect(ranges,&QTableWidget::cellChanged,&dialog,updatePreview);
+    QObject::connect(ref,&QLineEdit::textChanged,&dialog,updatePreview);
+    QObject::connect(clamp,&QCheckBox::toggled,&dialog,updatePreview);
+    QObject::connect(ranges,&QTableWidget::cellChanged,&dialog,updatePreview);
     updatePreview();
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
-    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{act([&]{ apply();data.validate();replace(data);dialog.accept(); });});
-    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    layout->addWidget(buttons);dialog.exec();
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
+        try {apply();data.validate();dialog.accept();}
+        catch(const std::exception& e){alert(&dialog,e);}
+    });
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    layout->addWidget(buttons);
+    return dialog.exec()==QDialog::Accepted;
 }
 }

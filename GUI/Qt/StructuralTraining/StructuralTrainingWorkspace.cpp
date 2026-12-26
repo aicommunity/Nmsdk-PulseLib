@@ -1153,6 +1153,7 @@ void StructuralTrainingWorkspace::training(int row,int group)
     const auto& data=patterns->data();
     const auto selected=patterns->selection();
     data.validate();
+    if(view.kind==ModelKind::Spike)requireSpikePrototypes(data);
     auto request=params->request();
     discardCandidate();
     auto response=[&](const SpikePattern& p,QString stage,bool finish) {
