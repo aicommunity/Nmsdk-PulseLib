@@ -567,6 +567,8 @@ void NeuronLabWorkspace::runPoint(){
     reference=s.originalReference;
     auto list=s.plan["points"].toArray();s.index=-1;
     auto data=snapshot();data["series"]=s.plan;data["seriesConditions"]=s.conditions;
+    // The series manifest describes the base, even immediately after a point.
+    data["runId"]=s.originalRun.count()?s.originalRun.id:s.originalReference.id;
     for(auto key:{"start","end","duration"})data[key]=s.plan[key];
     data["state"]=trLab("Серия","Series");
     data["column"]=s.plan["channel"];data["reference"]=s.plan["reference"];data["stimulus"]=s.plan["stimulus"];
@@ -585,14 +587,17 @@ void NeuronLabWorkspace::runPoint(){
         return;
     }
     model.open(s.folder+"/model/project.ini");rebuild(selection);clearRun();
-    record=s.originalRun;s.originalRun={};bindTrace();buttons();
+    record=s.originalRun;bindTrace();buttons();
     setStatus(trLab("Серия завершена","Series complete")+" · "+s.folder);
 }
 void NeuronLabWorkspace::pointFinished(bool ok){
     auto& s=series;int i=s.index;s.index=-1;
     if(!ok){
         if(!s.folder.isEmpty() && QFile::exists(s.folder+"/model/project.ini")){
-            model.open(s.folder+"/model/project.ini");rebuild(selection);buttons();
+            // The interrupted point has its own archive. Never leave its trace,
+            // directory or assembled graph attached to the restored base model.
+            model.open(s.folder+"/model/project.ini");rebuild(selection);clearRun();
+            record=s.originalRun;bindTrace();buttons();
         }
         setStatus(trLab("Серия приостановлена · исходная модель восстановлена (нажмите «Продолжить» для возобновления)","Series paused · base model restored (click Continue to resume)")+
                   (stderrText.isEmpty()?QString():" · "+stderrText.right(200)));
