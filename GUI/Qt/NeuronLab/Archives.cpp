@@ -1,4 +1,5 @@
 #include "NeuronLabWorkspace.h"
+#include "SeriesPoint.h"
 #include <QSvgGenerator>
 #include <QPdfWriter>
 #include <QDesktopServices>
@@ -82,9 +83,10 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
         for(auto row:series.plan["points"].toArray()){
             auto item=row.toObject();if(!item["done"].toBool())continue;
             auto leaf=item["folder"].toString(),source=childFile(series.folder,leaf),dest=childFile(dir,leaf);
-            Project point;point.open(source+"/model/project.ini");point.publish(dest+"/model");
+            checkedPoint(source,item).publish(dest+"/model");
             for(QString file:{"trace.json","trace.bin","experiment.json","assembled.xml","reference.bin","reference.json"}){
-                if(QFile::exists(source+"/"+file))require(QFile::copy(source+"/"+file,dest+"/"+file),file);
+                if(file=="trace.json"||file=="trace.bin"||QFile::exists(source+"/"+file))
+                    require(QFile::copy(source+"/"+file,dest+"/"+file),source+"/"+file);
             }
         }
     }
@@ -110,6 +112,18 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         if(kind!=experiments::ArchiveKind::Neuron){
             if(meta.contains("columns")){importData(file,false);return;}
             require(false,"Unknown archive");
+        }
+        // A missing child must not replace the user's current experiment.
+        if(meta.contains("series")){
+            const auto points=meta["series"].toObject()["points"].toArray();
+            require(!points.isEmpty(),file);
+            for(auto row:points){
+                const auto point=row.toObject();
+                if(point["done"].toBool())checkedPoint(childFile(dir,point["folder"].toString()),point);
+            }
+            require(QFileInfo(dir+"/model/project.ini").isFile(),dir+"/model/project.ini");
+            for(const auto& key:{"/trace","/reference","/comparison"})
+                if(QFile::exists(dir+key+".json"))require(QFileInfo(dir+key+".bin").isFile(),dir+key+".bin");
         }
         Project p,orig;Trace refTrace,recTrace,seriesRef,baseTrace;QDomDocument assembledDoc;
         const bool active=meta.contains("series")&&meta.value("activeRecording").toBool();
