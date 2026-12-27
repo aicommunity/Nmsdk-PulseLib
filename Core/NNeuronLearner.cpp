@@ -919,24 +919,28 @@ bool NNeuronLearner::ComputeInitialStructureByAutoPreset(void)
 /// и синапсов не меняются. Если расчёт невозможен, структура остаётся прежней.
 bool NNeuronLearner::ComputeDiscreteStart(void)
 {
+ discreteStartRejected_ = false;
  if(!UseDiscreteStart.GetData())
  {
   DiscreteStartInputs.SetDataDirect({});
   return true;
  }
- // Recognition and the second pattern of an experiment work with a learned structure.
- if(!IsNeedToTrain.GetData() || (ExperimentMode.GetData() && !primaryPending_))
-  return true;
-
  auto skip=[this](const std::string& reason) {
+  // A rejected or superseded seed must not affect learning or survive a later rebuild.
+  discreteStartRejected_ = true;
+  DiscreteStartInputs.SetDataDirect({});
   LogMessageEx(RDK_EX_WARNING,"NNeuronLearner::ComputeDiscreteStart",
    "UseDiscreteStart: "+reason+", the structure is left as is");
   return true;
  };
- const int n=NumInputDendrite.GetData();
  if(UseAutoPreset.GetData())
   return skip("UseAutoPreset is on and changes the membrane");
- if(!Neuron || Neuron->StructureBuildMode!=2 || Generators.empty()
+ // Recognition and the second pattern of an experiment keep the learned structure and its seed.
+ if(!IsNeedToTrain.GetData() || (ExperimentMode.GetData() && !primaryPending_))
+  return true;
+
+ const int n=NumInputDendrite.GetData();
+ if(n<=0 || !Neuron || Neuron->StructureBuildMode!=2 || Generators.empty()
     || InputPattern.GetRows()!=n || InputPattern.GetCols()!=1)
   return skip("need one delay per input and variable dendrite lengths");
 
@@ -1451,6 +1455,9 @@ void NNeuronLearner::UpdateComputationOrder(void)
 /// Сброс процесса счета
 bool NNeuronLearner::AReset(void)
 {
+ // Parameters_00.xml can be applied after BuildStructure has rejected this seed.
+ if(discreteStartRejected_ && !DiscreteStartInputs.empty())
+  DiscreteStartInputs.SetDataDirect({});
  if(ExperimentMode && (ExperimentNum==1 || ExperimentNum==2 || ExperimentNum==4 || ExperimentNum==5))
  {
   Fin.close(); Fout.close();
@@ -1797,7 +1804,8 @@ bool NNeuronLearner::MeasureMaxPotentialAndTime(void)
    // Для начального участка дендрита запоминаем выходную амплитуду
    // Прежнее правило принимает за эталон и реакцию с добавленными синапсами;
    // в новых режимах эталон - реакция одного сегмента с одним синапсом
-   const bool unit = RefinedSynapseLock.GetData() || UseDiscreteStart.GetData()
+   const bool discreteSeed = UseDiscreteStart.GetData() && !discreteStartRejected_ && !DiscreteStartInputs.empty();
+   const bool unit = RefinedSynapseLock.GetData() || discreteSeed
                      ? NumSynapse[i] == 1 : NumSynapse[i] != 0;
    if(DendriteLength[i] == 1 && unit && currentsomaamp > InitialSomaPotential[i])
     InitialSomaPotential[i] = currentsomaamp;
