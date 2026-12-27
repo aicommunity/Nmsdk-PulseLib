@@ -1,6 +1,8 @@
 #include "TrainingCatalog.h"
 #include "PatternDatasetWidget.h"
 #include <QCryptographicHash>
+#include <QScopeGuard>
+#include <QUuid>
 namespace NMSDK::structural::ui {
 QJsonObject TrainingCatalog::catalogue() const {
     const auto path=root+"/StructuralTraining/Catalog/catalog.json";
@@ -56,8 +58,31 @@ QString TrainingCatalog::prepare(const QJsonObject& data,const QJsonObject& card
     if(base.isEmpty())base=trainingUserPath(root);
     require(QDir().mkpath(base),base);
     QTemporaryDir copy(base+"/"+name+"-XXXXXX");
-    require(copy.isValid(),copy.errorString());
-    const auto dest=copy.path()+"/";
+    QString folder=copy.path();
+    bool ownShare=false;
+#ifdef Q_OS_WIN
+    // Qt 5.15.2 can reject an existing UNC parent in QTemporaryDir.
+    if(!copy.isValid()&&QDir::fromNativeSeparators(base).startsWith("//")){
+        const QDir parent(base);
+        const auto leaf=name+"-"+QUuid::createUuid().toString(QUuid::Id128);
+        require(!leaf.contains(':')&&QFileInfo(leaf).fileName()==leaf,"Invalid catalogue name");
+        folder=parent.absoluteFilePath(leaf);
+        require(parent.mkdir(leaf),trText("Не удалось создать каталог опыта. ","Cannot create experiment directory. ")+folder);
+        ownShare=true;
+    }
+#endif
+    require(copy.isValid()||ownShare,copy.errorString()+" "+base);
+    const auto dest=folder+"/";
+    QStringList written;
+    auto cleanup=qScopeGuard([&]{
+        if(!ownShare||QFileInfo(folder).isSymLink())return;
+        for(const auto& leaf:written)QFile::remove(dest+leaf);
+        QDir().rmdir(folder);
+    });
+    auto put=[&](const QString& leaf,const QByteArray& bytes){
+        writeFile(dest+leaf,bytes);
+        if(ownShare)written.append(leaf);
+    };
     auto files=card["files"].toObject();
     for(auto i=files.constBegin();i!=files.constEnd();++i){
         auto file=i.key();
@@ -76,11 +101,11 @@ QString TrainingCatalog::prepare(const QJsonObject& data,const QJsonObject& card
                     "Unexpected legacy link table");
             bytes.replace(link,"").replace("ULinksList\" Size=\"78\"","ULinksList\" Size=\"77\"");
         }
-        writeFile(dest+(file.toLower()=="project.ini"?QString("project.ini"):file),bytes);
+        put(file.toLower()=="project.ini"?QString("project.ini"):file,bytes);
     }
     require(QFileInfo::exists(dest+"project.ini"),path);
     if(!files.contains("patterns.json") && card.contains("target"))
-        writeFile(dest+"patterns.json",makeDataset(card,data["iris"].toArray()));
+        put("patterns.json",makeDataset(card,data["iris"].toArray()));
     if(topic.isEmpty())topic=card["topics"].toArray().first().toString();
     if(paper.isEmpty())for(auto p:data["publications"].toArray())
         if(p.toObject()["experiments"].toObject().contains(topic)){paper=p.toObject()["id"].toString();break;}
@@ -91,8 +116,9 @@ QString TrainingCatalog::prepare(const QJsonObject& data,const QJsonObject& card
     context["metrics"]=data["metrics"];
     if(QFileInfo::exists(dest+"patterns.json"))context["datasetHash"]=QString::fromLatin1(
         QCryptographicHash::hash(readFile(dest+"patterns.json"),QCryptographicHash::Sha256).toHex());
-    writeFile(dest+"catalog-link.json",QJsonDocument(context).toJson());
-    copy.setAutoRemove(false);
+    put("catalog-link.json",QJsonDocument(context).toJson());
+    if(copy.isValid())copy.setAutoRemove(false);
+    cleanup.dismiss();
     return dest+"project.ini";
 }
 }

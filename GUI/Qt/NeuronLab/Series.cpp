@@ -1,4 +1,5 @@
 #include "NeuronLabWorkspace.h"
+#include "SeriesPoint.h"
 namespace NMSDK::lab {
 namespace {
 QVector<double> range(QString data,int kind){
@@ -611,7 +612,7 @@ void NeuronLabWorkspace::pointFinished(bool ok){
     const bool pulses=record.input(idx)||record.spikes(idx);
     QVector<double> values={m.maximum,m.minimum,m.peak*1000,pulses?double(m.count):NAN,pulses?m.frequency:NAN,
                             m.interval*1000,m.latency*1000,m.rms,m.phase,m.attenuation};
-    point["runId"]=record.id;
+    point["runId"]=record.id;point["samples"]=record.count();
     const int metric=s.plan["metric"].toInt();
     const double value=values.value(metric,NAN);
     point["value"]=std::isfinite(value)?QJsonValue(value):QJsonValue(QJsonValue::Null);
@@ -631,9 +632,11 @@ void NeuronLabWorkspace::pointFinished(bool ok){
 void NeuronLabWorkspace::openPoint(int i){
     auto list=series.plan["points"].toArray();require(!process&&i>=0&&i<list.size()&&list[i].toObject()["done"].toBool(),trLab("Нет записи","Point not recorded"));
     auto folder=childFile(series.folder,list[i].toObject()["folder"].toString());
-    Project p;p.open(folder+"/model/project.ini");Trace t;t.open(folder+"/trace");
-    t.id=list[i].toObject()["runId"].toString(t.id);
-    const auto meta=QFile::exists(folder+"/experiment.json")?json(folder+"/experiment.json"):QJsonObject{};
+    const auto item=list[i].toObject();
+    QJsonObject meta;
+    Project p=checkedPoint(folder,item,&meta);
+    Trace t;t.open(folder+"/trace");
+    t.id=item["runId"].toString(t.id);
     const auto& saved=series.conditions;
     const auto settings=meta.value("channelSettings").isObject()?meta.value("channelSettings").toObject():
                         saved.value("channelSettings").toObject();
