@@ -64,6 +64,14 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
     if(portableSeries){
         Project base;base.open(series.folder+"/model/project.ini");base.publish(dir+"/model");meta["series"]=series.plan;
         meta["seriesConditions"]=series.conditions;
+        // Continue needs the base project and its own trace at the root. Keep
+        // the inspected point (including a repeat) together with its model.
+        if(record.count()&&record.id!=series.originalRun.id){
+            model.publish(dir+"/active/model");writeTrace(dir+"/active/trace",record);
+            if(!directory.isEmpty()&&QFile::exists(directory+"/assembled.xml"))
+                save(dir+"/active/assembled.xml",load(directory+"/assembled.xml"));
+            meta["activeRecording"]=true;
+        }
         // A portable copy preserves both the current comparison and the
         // reference that the series was started with, if they diverged.
         if(series.originalReference.id!=reference.id||series.originalReference.meta!=reference.meta||
@@ -83,7 +91,7 @@ void NeuronLabWorkspace::archive(QString dir,QString state){
     if(!portableSeries&&!model.file.isEmpty()&&(!QFile::exists(dir+"/model/project.ini")||dir==directory))model.publish(dir+"/model");
     // The projected channels may exist only in the working recording, never
     // in the reference borrowed from a different model.
-    if(!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",record);
+    if(!QFile::exists(dir+"/trace.bin"))writeTrace(dir+"/trace",portableSeries?series.originalRun:record);
     if(!portableSeries&&!directory.isEmpty()&&dir!=directory&&QFile::exists(directory+"/assembled.xml"))save(dir+"/assembled.xml",load(directory+"/assembled.xml"));
     if(!original.file.isEmpty())original.publish(dir+"/base");
     // Continue always writes the series manifest against this original file.
@@ -103,15 +111,31 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
             if(meta.contains("columns")){importData(file,false);return;}
             require(false,"Unknown archive");
         }
-        Project p,orig;Trace refTrace,recTrace,seriesRef;QDomDocument assembledDoc;
+        Project p,orig;Trace refTrace,recTrace,seriesRef,baseTrace;QDomDocument assembledDoc;
+        const bool active=meta.contains("series")&&meta.value("activeRecording").toBool();
+        QString recordingDir=active?dir+"/active":dir;
         const bool separate=meta.contains("series")&&meta.value("separateComparison").toBool();
         const auto activeRef=dir+(separate?"/comparison":"/reference");
         if(separate&&QFile::exists(dir+"/reference.bin"))seriesRef.open(dir+"/reference");
-        if(QFile::exists(dir+"/model/project.ini"))p.open(dir+"/model/project.ini");
+        if(active){
+            Project base;base.open(dir+"/model/project.ini");
+            if(QFile::exists(dir+"/trace.bin"))baseTrace.open(dir+"/trace");
+        }
         if(QFile::exists(dir+"/base/project.ini"))orig.open(dir+"/base/project.ini");
         if(QFile::exists(activeRef+".bin"))refTrace.open(activeRef);
-        if(QFile::exists(dir+"/trace.bin")){recTrace.open(dir+"/trace");recTrace.origin=recTrace.meta["origin"].toString(trLab("Запись пользователя","User recording"));}
-        if(recTrace.count()&&QFile::exists(dir+"/assembled.xml"))assembledDoc=Project::parse(load(dir+"/assembled.xml"));
+        if(active||QFile::exists(dir+"/trace.bin")){recTrace.open(recordingDir+"/trace");recTrace.origin=recTrace.meta["origin"].toString(trLab("Запись пользователя","User recording"));}
+        // Older portable copies stored the selected trace at the root. Only
+        // recover a point when its saved identity matches this recording.
+        if(!active&&meta.contains("series")&&recTrace.count()&&recTrace.meta.contains("traceId")){
+            for(auto row:meta["series"].toObject()["points"].toArray()){
+                const auto point=row.toObject();
+                if(point["done"].toBool()&&point["runId"].toString()==recTrace.id){
+                    recordingDir=childFile(dir,point["folder"].toString());break;
+                }
+            }
+        }
+        if(recordingDir!=dir||QFile::exists(dir+"/model/project.ini"))p.open(recordingDir+"/model/project.ini");
+        if(recTrace.count()&&QFile::exists(recordingDir+"/assembled.xml"))assembledDoc=Project::parse(load(recordingDir+"/assembled.xml"));
         replay.stop();
         attach(p,meta["card"].toObject(),meta["node"].toString());
         if(!orig.file.isEmpty())original=std::move(orig);
@@ -157,13 +181,13 @@ void NeuronLabWorkspace::openFile(QString file,QString selected){
         cursor->setValue(meta["cursor"].toInt());cmp.zoom->setChecked(meta["zoom"].toBool());
         if(!assembledDoc.isNull())diagram->setAssembled(assembledDoc);
         diagram->restore(meta["diagram"].toObject());
-        view->setCurrentIndex(meta["view"].toInt());layoutView();cmp.overlay->setChecked(meta["overlay"].toBool());directory=dir;
+        view->setCurrentIndex(meta["view"].toInt());layoutView();cmp.overlay->setChecked(meta["overlay"].toBool());directory=recordingDir;
         if(meta.contains("series")){
             auto& s=series;s.folder=dir;s.plan=meta["series"].toObject();
             const auto preset=meta.value("seriesPreset").toInt();
             s.preset->setCurrentIndex(preset>=0&&preset<s.preset->count()?preset:0);
             s.needsY=meta.value("seriesNeedsY").toBool();
-            s.originalRun=record;
+            s.originalRun=recordingDir==dir?record:baseTrace;
             s.conditions=meta.contains("seriesConditions")?meta.value("seriesConditions").toObject():seriesConditions();
             if(!meta.contains("seriesConditions")&&meta.contains("referenceId"))
                 s.conditions["referenceId"]=meta.value("referenceId");
