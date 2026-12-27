@@ -78,6 +78,20 @@ NeuronParametersWidget::NeuronParametersWidget(QWidget* parent):QWidget(parent)
     profileLayout->addWidget(new QLabel(trText("Порядок расчёта и точность","Computation order and precision")));
     profileLayout->addWidget(compatibility);
     profileLayout->addWidget(explanation);
+    refinedLock=new QCheckBox(trText("Уточнённая фиксация синапсов","Refined synapse locking"));
+    refinedLock->setObjectName("RefinedSynapseLock");
+    refinedLock->setToolTip(trText("Сравнивать измерения только при одинаковой длине дендрита.",
+        "Compare measurements only at the same dendrite length."));
+    discreteStart=new QCheckBox(trText("Дискретный расчёт начальной структуры","Discrete initial structure"));
+    discreteStart->setObjectName("UseDiscreteStart");
+    discreteHint=new QLabel;
+    discreteHint->setObjectName("discreteStartHint");
+    discreteHint->setWordWrap(true);
+    profileLayout->addWidget(refinedLock);
+    profileLayout->addWidget(discreteStart);
+    profileLayout->addWidget(discreteHint);
+    connect(discreteStart,&QCheckBox::toggled,this,[this]{updateDiscreteHint();});
+    updateDiscreteHint();
     form->addRow(compatibilityBox);
     field(form,"MaxDendriteLength",trText("Максимум сегментов","Segment limit"));
 
@@ -132,6 +146,23 @@ void NeuronParametersWidget::setReadOnly(bool ro)
     readOnly=ro;
     visibility();
 }
+void NeuronParametersWidget::setProtocol(const QString& name)
+{
+    if(protocol==name)return;
+    protocol=name;
+    updateDiscreteHint();
+}
+void NeuronParametersWidget::updateDiscreteHint()
+{
+    const bool mixed=protocol=="compare";
+    const bool analytical=mixed || protocol=="preset" || start->currentIndex()==int(Initial::Analytical);
+    discreteHint->setVisible(discreteStart->isChecked() && analytical);
+    discreteHint->setText(mixed?
+        trText("На этапах B и C действует начальное приближение. Дискретный расчёт выполняется только на этапе A.",
+               "Stages B and C use the analytical preset. Only stage A uses discrete initialization."):
+        trText("Начальное приближение имеет приоритет. Дискретный расчёт будет пропущен.",
+               "Analytical preset takes priority. Discrete initialization will be skipped."));
+}
 void NeuronParametersWidget::visibility()
 {
     const bool classifier=kind==ModelKind::Multiclass || kind==ModelKind::Spike || kind==ModelKind::PCA;
@@ -160,6 +191,10 @@ void NeuronParametersWidget::visibility()
         else it.value()->setEnabled(!readOnly);
     }
     start->setEnabled(!readOnly);
+    compatibility->setEnabled(!readOnly);
+    refinedLock->setEnabled(!readOnly);
+    discreteStart->setEnabled(!readOnly);
+    updateDiscreteHint();
     backend->setEnabled(!readOnly);
     lateral->setEnabled(!readOnly);
     normalization->setEnabled(!readOnly);
@@ -179,6 +214,8 @@ void NeuronParametersWidget::load(const SessionView& v)
     modelTraining=v.training;
     const auto& c=v.config;
     compatibility->setCurrentIndex(c.compatibility);
+    refinedLock->setChecked(c.refinedSynapseLock.value_or(false));
+    discreteStart->setChecked(c.discreteStart.value_or(false));
     auto set=[&](QString key,double value){ fields[key]->setText(num(value,15)); };
     set("TimeStep",c.step*1000); set("Delay",c.delay*1000); set("SpikesFrequency",c.frequency);
     set("TrainingLTZThreshold",c.trainingThreshold); set("FixedLTZThreshold",c.threshold);
@@ -225,6 +262,10 @@ TrainingRequest NeuronParametersWidget::request() const
     r.initial=Initial(start->currentIndex());
     c.preset=r.initial==Initial::Analytical;
     c.compatibility=kind==ModelKind::Learner ? compatibility->currentIndex() : 0;
+    if(kind==ModelKind::Learner){
+        c.refinedSynapseLock=refinedLock->isChecked();
+        c.discreteStart=discreteStart->isChecked();
+    }
     c.learner=kind==ModelKind::Learner || (kind!=ModelKind::Trainer && backend->currentIndex()==0);
     c.lateral=lateral->isChecked(); c.normalization=normalization->currentIndex();
     c.step=.001*read("TimeStep"); c.frequency=read("SpikesFrequency"); c.delay=.001*read("Delay");

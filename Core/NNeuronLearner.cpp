@@ -22,8 +22,11 @@ See file license.txt for more information
 #include <algorithm>
 #include <cmath>
 #include <sstream>
+#include <typeinfo>
 #include "NNeuronLearner.h"
 #include "AmplitudeNormalization.h"
+#include "DiscreteStart.h"
+#include "NConstGenerator.h"
 #include "../../Nmsdk-PulseLib/Deploy/Include/Lib.h"
 #include "../../Nmsdk-PulseLib/Core/NPulseLTZoneCommon.h"
 #include "../../Rdk/Deploy/Include/rdk_cpp_init.h"
@@ -129,13 +132,16 @@ NNeuronLearner::NNeuronLearner(void):
  ExperimentNum("ExperimentNum", this, &NNeuronLearner::SetExperimentNum),
  ExperimentMode("ExperimentMode", this, &NNeuronLearner::SetExperimentMode),
  UseAutoPreset("UseAutoPreset",this,&NNeuronLearner::SetUseAutoPreset),
+ RefinedSynapseLock("RefinedSynapseLock",this),
+ UseDiscreteStart("UseDiscreteStart",this,&NNeuronLearner::SetUseDiscreteStart),
  EnableDebug("EnableDebug", this, &NNeuronLearner::SetEnableDebug),
  AutoPresetResistance("AutoPresetResistance",this),
  AutoPresetCapacity("AutoPresetCapacity",this),
  AutoPresetContacts("AutoPresetContacts",this),
  AutoPresetBaseR("AutoPresetBaseR",this),
  AutoPresetBaseC("AutoPresetBaseC",this),
- AutoPresetInputs("AutoPresetInputs",this)
+ AutoPresetInputs("AutoPresetInputs",this),
+ DiscreteStartInputs("DiscreteStartInputs",this)
 {
  OldNumInputDendrite = 0;
  Generators.clear();
@@ -581,6 +587,13 @@ bool NNeuronLearner::SetUseAutoPreset(const bool & /*value*/)
  return true;
 }
 
+/// Установка признака дискретного расчёта начальной структуры
+bool NNeuronLearner::SetUseDiscreteStart(const bool & /*value*/)
+{
+ Ready = false;
+ return true;
+}
+
 bool NNeuronLearner::SetEnableDebug(const bool & /*value*/)
 {
  return true;
@@ -900,6 +913,113 @@ bool NNeuronLearner::ComputeInitialStructureByAutoPreset(void)
 }
 
 
+/// Дискретный расчёт начальной структуры. Вызывается из BuildStructure() перед
+/// установкой длин дендритов. Отклики рассчитываются по уравнениям модели с её
+/// текущими параметрами, шагом и порядком вычисления сегментов. Параметры мембраны
+/// и синапсов не меняются. Если расчёт невозможен, структура остаётся прежней.
+bool NNeuronLearner::ComputeDiscreteStart(void)
+{
+ if(!UseDiscreteStart.GetData())
+ {
+  DiscreteStartInputs.SetDataDirect({});
+  return true;
+ }
+ // Recognition and the second pattern of an experiment work with a learned structure.
+ if(!IsNeedToTrain.GetData() || (ExperimentMode.GetData() && !primaryPending_))
+  return true;
+
+ auto skip=[this](const std::string& reason) {
+  LogMessageEx(RDK_EX_WARNING,"NNeuronLearner::ComputeDiscreteStart",
+   "UseDiscreteStart: "+reason+", the structure is left as is");
+  return true;
+ };
+ const int n=NumInputDendrite.GetData();
+ if(UseAutoPreset.GetData())
+  return skip("UseAutoPreset is on and changes the membrane");
+ if(!Neuron || Neuron->StructureBuildMode!=2 || Generators.empty()
+    || InputPattern.GetRows()!=n || InputPattern.GetCols()!=1)
+  return skip("need one delay per input and variable dendrite lengths");
+
+ // The first segment and the first synapse exist at any length; the unit
+ // structure is what the learner itself would start from.
+ auto segment=Neuron->GetComponentL<NPulseMembrane>(MakeLearnerDendriteName(1,DendriteLength[0]),true);
+ if(!segment)
+ {
+  Neuron->NumDendriteMembranePartsVec=std::vector<int>(n,1);
+  Neuron->Reset();
+  segment=Neuron->GetComponentL<NPulseMembrane>(MakeLearnerDendriteName(1,1),true);
+ }
+ auto soma=Neuron->GetComponentL<NPulseMembrane>(MakeLearnerSomaName(1),true);
+ if(!segment || !soma)
+  return skip("no dendrite or soma segment");
+ auto channel=segment->GetComponentL<NPulseChannel>("ExcChannel",true);
+ auto somaChannel=soma->GetComponentL<NPulseChannel>("ExcChannel",true);
+ auto synapse=segment->GetComponentL<NPulseSynapse>("ExcSynapse1",true);
+ auto drive=Neuron->GetNegGenerator();
+ auto offset=Neuron->GetPosGenerator();
+ if(!channel || !somaChannel || !synapse || !drive || !offset
+    || typeid(*channel.Get())!=typeid(NPulseChannel) || typeid(*somaChannel.Get())!=typeid(NPulseChannel)
+    || channel->UseAverageSynapsis.GetData() || !synapse->UsePulseSignal.GetData())
+  return skip("the segment model is not supported");
+
+ discrete_start::Model m;
+ m.dendrite={channel->Resistance.GetData(),channel->RestingResistance.GetData(),channel->Capacity.GetData()};
+ m.soma={somaChannel->Resistance.GetData(),somaChannel->RestingResistance.GetData(),somaChannel->Capacity.GetData()};
+ m.drive=drive->Amplitude.GetData();
+ m.offset=offset->Amplitude.GetData();
+ m.firstResistance=synapse->Resistance.GetData();
+ m.stepResistance=SynapseResistanceStep.GetData();
+ m.weight=synapse->Weight.GetData();
+ m.rate=static_cast<double>(TimeStep.GetData());
+ m.secretion=synapse->SecretionTC.GetData()*m.rate;
+ m.dissociation=synapse->DissociationTC.GetData()*m.rate;
+ m.pulse=int(synapse->TypicalPulseDuration.GetData()*m.rate);
+ m.inhibited=synapse->UsePresynapticInhibition.GetData();
+ m.clipped=synapse->UseClippedInhibition.GetData();
+ m.inhibition=synapse->InhibitionCoeff.GetData();
+ m.window=SpikesFrequency.GetData()>0 ? int(m.rate/SpikesFrequency.GetData()) : 0;
+ m.somaFirst=HistoricalCompatibility.GetData()!=Current;
+ m.maxLength=MaxDendriteLength.GetData();
+
+ // Learning synchronises every branch with the last, calibration one.
+ std::vector<double> delays(n);
+ for(int i=0;i<n;++i)
+  delays[i]=EffectiveDelay(InputPattern[n-1])-EffectiveDelay(InputPattern[i]);
+
+ std::vector<double> inputs=delays;
+ inputs.insert(inputs.end(),{m.dendrite.resistance,m.dendrite.resting,m.dendrite.capacity,
+  m.soma.resistance,m.soma.resting,m.soma.capacity,m.drive,m.offset,m.firstResistance,m.stepResistance,
+  m.weight,m.secretion,m.dissociation,double(m.pulse),double(m.inhibited),double(m.clipped),m.inhibition,
+  m.rate,double(m.window),double(m.somaFirst),double(m.maxLength)});
+ if(inputs==DiscreteStartInputs.GetData())
+  return true;
+
+ discrete_start::Structure start;
+ if(!discrete_start::Find(m,delays,start))
+  return skip("invalid model parameters");
+ DendriteLength.SetDataDirect(start.lengths);
+ NumSynapse.SetDataDirect(start.synapses);
+ // A longer branch cannot measure the reference amplitude by itself.
+ InitialSomaPotential.SetDataDirect(std::vector<double>(n,start.reference));
+ DiscreteStartInputs.SetDataDirect(inputs);
+ CountIteration=0;
+
+ // Former input segments keep a single synapse.
+ Neuron->NumDendriteMembranePartsVec=std::vector<int>(n,1);
+ Neuron->Reset();
+ for(int i=0;i<n;++i)
+ {
+  auto first=Neuron->GetComponentL<NPulseMembrane>(MakeLearnerDendriteName(i+1,1),true);
+  if(first && first->NumExcitatorySynapses.GetData()!=1)
+  {
+   first->NumExcitatorySynapses=1;
+   first->Build();
+  }
+ }
+ return true;
+}
+
+
 /// Применение рассчитанных модулем Normalization параметров мембраны (R_m, C_m)
 /// ко всем сегментам дендрита num. Вызывается после сборки структуры и после
 /// изменения длины дендрита в процессе обучения
@@ -991,6 +1111,9 @@ for(int i = NumInputDendrite; i < OldNumInputDendrite; i++)
 // Предварительный расчёт начальных параметров структуры (UseAutoPreset):
 // DendriteLength, NumSynapse, InitialSomaPotential и целевые параметры мембраны
 ComputeInitialStructureByAutoPreset();
+
+// Дискретный расчёт начальной структуры (UseDiscreteStart)
+ComputeDiscreteStart();
 
 // Устанавливаем количество и длину дендритов
  if(Neuron->StructureBuildMode != 2)
@@ -1090,6 +1213,7 @@ ComputeInitialStructureByAutoPreset();
  DendStatus.assign(NumInputDendrite, 0);
  // как и синапсы
  SynapseStatus.assign(NumInputDendrite, 0);
+ MeasuredDendriteLength.assign(NumInputDendrite, 0);
 
 // Массив значений потенциалов на выходах дендритов при их единичной длине
 {
@@ -1188,6 +1312,9 @@ bool NNeuronLearner::ADefault(void)
  IsNeedToTrain = true;
  ExperimentMode = false;
  UseAutoPreset = false;
+ RefinedSynapseLock = false;
+ UseDiscreteStart = false;
+ DiscreteStartInputs.SetDataDirect({});
  Delay = 0.1;
  SpikesFrequency = 1.5;
  NumInputDendrite = 1;
@@ -1243,6 +1370,7 @@ bool NNeuronLearner::ADefault(void)
  DendStatus.assign(NumInputDendrite, 0);
  // как и синапсы
  SynapseStatus.assign(NumInputDendrite, 0);
+ MeasuredDendriteLength.assign(NumInputDendrite, 0);
 
  //  DEBUG-  ( )
  AutoPresetContacts.SetDataDirect({});
@@ -1260,6 +1388,7 @@ bool NNeuronLearner::ADefault(void)
 void NNeuronLearner::ClearTrainingStructure()
 {
  ClearAutoPreset();
+ DiscreteStartInputs.SetDataDirect({});
  Generators.clear();
  Neuron = 0;
  DelAllComponents();
@@ -1666,7 +1795,11 @@ bool NNeuronLearner::MeasureMaxPotentialAndTime(void)
    }
 
    // Для начального участка дендрита запоминаем выходную амплитуду
-   if(DendriteLength[i] == 1 && NumSynapse[i] && currentsomaamp > InitialSomaPotential[i])
+   // Прежнее правило принимает за эталон и реакцию с добавленными синапсами;
+   // в новых режимах эталон - реакция одного сегмента с одним синапсом
+   const bool unit = RefinedSynapseLock.GetData() || UseDiscreteStart.GetData()
+                     ? NumSynapse[i] == 1 : NumSynapse[i] != 0;
+   if(DendriteLength[i] == 1 && unit && currentsomaamp > InitialSomaPotential[i])
     InitialSomaPotential[i] = currentsomaamp;
   }
  }
@@ -1743,8 +1876,12 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
  // 1. уже стоит нулевой статус у синапса
  // 2. разница в амплитудах не больше 0.000005
  // 3. разница в амплитудах сменила знак и уменьшилась по модулю
+ // Условия 1 и 3 опираются на предыдущее измерение. При RefinedSynapseLock
+ // оно учитывается, только если выполнено при той же длине дендрита
+ const bool comparable = !RefinedSynapseLock.GetData()
+                         || MeasuredDendriteLength[num] == DendriteLength[num];
  if((fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001) && !DendStatus[num]
-    && !SynapseStatus[num])
+    && !SynapseStatus[num] && comparable)
  {
   SynapseStatus[num] = 0;
  }
@@ -1754,7 +1891,7 @@ bool NNeuronLearner::ChangeSynapseStatus(int num)
   SynapseStatus[num] = 0;
  }
  else if ((fabs(PrevInputPattern[num] - InputPattern[num]) < 0.0001) && !DendStatus[num]
-          && amplitude::Crossed(dt, AmpDifference[num])
+          && comparable && amplitude::Crossed(dt, AmpDifference[num])
           && (fabs(dt) <= fabs(AmpDifference[num])))
  {
   SynapseStatus[num] = 0;
@@ -2234,6 +2371,7 @@ bool NNeuronLearner::Training(void)
    ChangeSynapseStatus(i);
    // Запоминаем текущий паттерн перед началом следующей итерации
    PrevInputPattern[i] = InputPattern[i];
+   MeasuredDendriteLength[i] = DendriteLength[i];
   }
 
   // Поднимаем для следующей итерации флаг первого такта

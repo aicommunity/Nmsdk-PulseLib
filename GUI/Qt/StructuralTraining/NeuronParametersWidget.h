@@ -18,6 +18,7 @@ public:
     void outputThreshold(double v);
     double window() const;
     void setReadOnly(bool ro);
+    void setProtocol(const QString& name);
     std::function<void(double)> stepChanged;
     QComboBox* start;
     QComboBox* backend;
@@ -25,7 +26,10 @@ public:
 private:
     ModelKind kind=ModelKind::Learner;
     bool readOnly=false,modelTraining=true;
-    QCheckBox *lateral,*equal;
+    QCheckBox *lateral,*equal,*refinedLock,*discreteStart;
+    QLabel* discreteHint;
+    QString protocol;
+    void updateDiscreteHint();
     QComboBox *normalization;
     QMap<QString,QLineEdit*> fields;
     QTableWidget* manual;

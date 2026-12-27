@@ -1,6 +1,7 @@
 #include "StructuralTrainingMainWindow.h"
 #include "TrainingComparison.h"
 #include <QProcess>
+#include <QScopedValueRollback>
 #include <QFileInfo>
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -11,8 +12,8 @@ template<class T> QJsonArray ints(const T& v){QJsonArray r;for(auto i:v)r.append
 QString digestFile(const QString& path){
     return QString::fromLatin1(QCryptographicHash::hash(readFile(path).replace("\r\n","\n"),QCryptographicHash::Sha256).toHex());
 }
-QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,int& partial){
-    QJsonArray stages;invalid=false;partial=0;
+QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,QJsonArray& partial){
+    QJsonArray stages;invalid=false;partial={};
     for(int stage=1;stage<=count;++stage){
         auto path=folder+QString("/output_data%1.txt").arg(stage);
         QFile file(path);
@@ -32,9 +33,8 @@ QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,int& partia
             if(bit!="0"&&bit!="1"){invalid=true;return stages;}
             bits.append(bit.toInt());
         }
-        partial=bits.size();
-        if(bits.size()!=150){if(partial>150)invalid=true;break;}
-        stages.append(epochResult(stage,bits,d,s));partial=0;
+        if(bits.size()!=150){partial=bits;if(bits.size()>150)invalid=true;break;}
+        stages.append(epochResult(stage,bits,d,s));
     }
     return stages;
 }
@@ -158,6 +158,10 @@ void StructuralTrainingWorkspace::setupComparison(){
             };
             add(trText("Виджет ","Interactive "),run.stages);
             add(trText("Консоль ","Console "),run.console);
+            if(i==run.console.size() && run.study["consoleStopped"].toBool()){
+                const auto bit=run.study["consolePartial"].toArray().at(j);
+                if(bit.isDouble())values<<trText("Консоль ","Console ")+QString::number(bit.toInt());
+            }
             if(i==run.stages.size()){
                 const auto bits=nativeRunning?epochBits:run.study["partial"].toArray();
                 if(bits.at(j).isDouble())values<<trText("Виджет ","Interactive ")+QString::number(bits[j].toInt());
@@ -260,7 +264,7 @@ void StructuralTrainingWorkspace::historicalControls(){
     trialTools->findChild<QPushButton*>("referencePanel")->setEnabled(
         available && !view.training && liveRun>=0 && liveRun==currentRun);
     if(consoleProcess){
-        for(auto b:commands)b->setEnabled(b==stopButton);
+        for(auto b:commands)b->setEnabled(b==stopButton && !consoleStopping);
         protocol->setEnabled(false);params->setEnabled(false);patterns->setEnabled(false);
     }
     if(protocol->currentData()=="frozen"){train->setEnabled(false);step->setEnabled(false);}
@@ -411,8 +415,7 @@ void StructuralTrainingWorkspace::tickHistorical(){
 }
 void StructuralTrainingWorkspace::finishHistorical(bool complete){
     const bool limit=session->phase()==Phase::Limit;
-    timer->stop();nativeRunning=false;paused=false;started=false;
-    releaseChannel();
+    timer->stop();paused=false;started=false;
     session->stop();
     auto& run=runs.at(currentRun);
     run.result.complete=complete;run.result.seconds=nativeTrainingTime;
@@ -431,6 +434,7 @@ void StructuralTrainingWorkspace::finishHistorical(bool complete){
     stageProgress=trText("Завершено %1/%2 · ответов %3/%4","Completed %1/%2 · responses %3/%4")
         .arg(run.stages.size()).arg(count).arg(run.checks.size()).arg(150*count);
     if(!complete && !epochBits.isEmpty())stageProgress+=trText(" · этап %1 · %2/150"," · stage %1 · %2/150").arg(run.stages.size()+1).arg(epochBits.size());
+    releaseChannel();nativeRunning=false;controls();
     setStatus(complete?"complete":limit?"limit":"stopped",(complete?trText("Готово","Complete"):limit?
         trText("Достигнут лимит","Limit reached"):trText("Остановлено. Можно запустить заново или вернуть предыдущую структуру.","Stopped. You can start again or restore the previous graph."))+" · "+num(session->elapsed())+trText(" с"," s"));
 }
@@ -456,7 +460,9 @@ void StructuralTrainingWorkspace::startConsole(){
     process->setStandardOutputFile(folder+"/console.log");
     process->setProcessChannelMode(QProcess::MergedChannels);
     auto collect=[this,folder,pca,card](bool final){
+        QJsonArray partial;
         if(pca){
+            if(consoleStopping)return;
             if(!final){setStatus("running",trText("Контроль PCA в консоли","PCA console replay"));return;}
             auto expected=QJsonDocument::fromJson(readFile(folder+"/autoPreset.json")).object();
             auto bits=readFile(folder+"/output_data.txt").simplified().split(' ');
@@ -472,49 +478,80 @@ void StructuralTrainingWorkspace::startConsole(){
                     samples.size()-1==expected["samples"].toInt(),"PCA replay differs from saved control");
             study["pcaSpikes"]=edges.size();
         }else{
-            int partial;bool invalid;
+            bool invalid;
             auto count=card["stages"].toInt();
             auto result=parseEpochs(folder,count,invalid,partial);
             require(!invalid,"Invalid native output");
             if(result.size()!=consoleStages.size()){
                 consoleStages=result;
-                if(currentRun>=0)runs.at(currentRun).console=result;
-                updateComparison();
+                // Preview without overwriting an earlier completed control.
+                if(!final && currentRun>=0){
+                    QScopedValueRollback<QJsonArray> preview(runs.at(currentRun).console,result);
+                    updateComparison();
+                }else if(!final)updateComparison();
             }
-            progress->setValue(1000*(result.size()*150+partial)/(count*150));
+            const int received=result.size()*150+partial.size();
+            progress->setValue(1000*received/(count*150));
             stageProgress=trText("Завершено %1/%2 · ответов %3/%4","Completed %1/%2 · responses %3/%4")
-                .arg(result.size()).arg(count).arg(result.size()*150+partial).arg(count*150);
-            if(partial)stageProgress+=QString(" · %1/150").arg(partial);
-            setStatus("running",trText("Консоль","Console"));
-            if(final)require(result.size()==count,trText("Не все этапы завершены.","Incomplete stages."));
+                .arg(result.size()).arg(count).arg(received).arg(count*150);
+            if(!partial.isEmpty())stageProgress+=QString(" · %1/150").arg(partial.size());
+            if(!final)setStatus("running",trText("Консоль","Console"));
+            if(final && !consoleStopping)require(result.size()==count,trText("Не все этапы завершены.","Incomplete stages."));
+            if(consoleStopping && !received)return;
         }
         if(!final)return;
-        if(currentRun<0 || runs.at(currentRun).study["name"]!=study["name"]){
+        if(consoleStopping || currentRun<0 || runs.at(currentRun).study["name"]!=study["name"] ||
+           runs.at(currentRun).study.value("consoleStopped").toBool()){
+            const int previous=liveRun;
             addRun();auto& r=runs.at(currentRun);
-            r.after=r.before;r.finalModel=r.initialModel;r.result.pattern=study["name"].toString().toStdString();
-            r.result.complete=true;r.conditions=study["baseline"].toObject();r.console=consoleStages;
-            liveRun=-1;
+            r.after=r.before;r.finalModel=r.initialModel;
+            r.result.pattern=study["name"].toString().toStdString();
+            r.result.complete=!consoleStopping;r.conditions=study["baseline"].toObject();
+            if(consoleStopping){
+                r.study["consoleStopped"]=true;
+                r.study["consolePartial"]=partial;
+                r.result.pattern+=trText(" · консоль остановлена"," · console stopped").toStdString();
+            }
+            liveRun=previous;
         }
         auto& run=runs.at(currentRun);
         run.console=consoleStages;run.path.clear();
         if(pca)run.study["pcaSpikes"]=study["pcaSpikes"];
         refreshRuns();updateComparison();monitor->tabs->setCurrentIndex(5);archiveSubTabs->setCurrentWidget(comparisonPage);
-        progress->setValue(1000);
-        setStatus("complete",trText("Контроль завершён. ","Console completed. ")+folder);
-        emit experimentFinished(study["name"].toString());
+        if(!consoleStopping)progress->setValue(1000);
     };
-    connect(poll,&QTimer::timeout,this,[this,collect]{guard([&]{collect(false);});});
+    connect(poll,&QTimer::timeout,this,[this,process,collect]{
+        if(process!=consoleProcess || consoleStopping)return;
+        try{collect(false);}
+        catch(const std::exception& e){process->setProperty("readError",QString::fromUtf8(e.what()));cancel();}
+    });
     connect(process,&QProcess::errorOccurred,this,[this,process](QProcess::ProcessError e){
         if(process!=consoleProcess || e!=QProcess::FailedToStart)return;
-        consoleProcess=nullptr;process->deleteLater();controls();setStatus("error",process->errorString());
+        consoleProcess=nullptr;consoleStopping=false;process->deleteLater();controls();setStatus("error",process->errorString());
     });
     connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
-        [this,process,poll,collect](int code,QProcess::ExitStatus status){
+        [this,process,poll,collect,folder](int code,QProcess::ExitStatus status){
         poll->stop();process->deleteLater();
         if(process!=consoleProcess)return;
-        consoleProcess=nullptr;
-        guard([&]{require(status==QProcess::NormalExit && !code,"Console calculation failed");collect(true);});
+        const bool stopped=consoleStopping;
+        QString error=process->property("readError").toString();
+        try{
+            require(loaded && session,trText("Модель закрыта. Выходные файлы консоли сохранены в ",
+                                             "Model closed. Console output remains in ")+folder);
+            if(!stopped)require(status==QProcess::NormalExit && !code,"Console calculation failed");
+            if(error.isEmpty())collect(true);
+        }catch(const std::exception& e){error=QString::fromUtf8(e.what());}
+        // Keep the workspace busy until the final files have been read.
+        if(stopped || !error.isEmpty())consoleStages={};
+        consoleProcess=nullptr;consoleStopping=false;
         controls();
+        if(!error.isEmpty())setStatus("error",error);
+        else if(stopped)setStatus("stopped",trText("Консоль остановлена. Контроль не завершён.",
+                                                   "Console stopped. Control incomplete."));
+        else{
+            setStatus("complete",trText("Контроль завершён. ","Console completed. ")+folder);
+            emit experimentFinished(study["name"].toString());
+        }
     });
     QStringList args{"--config",file,"--start-calc","--calc-time",QString::number(pca?60:card["limit"].toInt()),"--exit-after-calc"};
     if(pca)args<<"--save-project";
