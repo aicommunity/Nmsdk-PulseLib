@@ -6,7 +6,17 @@
 namespace NMSDK::structural::ui
 {
 QJsonObject encodeDataset(const PatternDataset& data);
-PatternDataset decodeDataset(const QByteArray& buffer, double secondsPerUnit=1., bool features=false);
+struct DatasetImport
+{
+    bool explicitSplit=false;
+    double secondsPerUnit=1.;
+};
+PatternDataset decodeDataset(const QByteArray& buffer, double secondsPerUnit=1., bool features=false,
+                             DatasetImport* info=nullptr, double sourceTick=0);
+bool previewPatternImport(QWidget* parent,const QByteArray& bytes,double scale,PatternDataset& current);
+bool previewFeatureEncoding(QWidget* parent,const PatternDataset& current,PatternDataset& data,bool autoSplit);
+QString spikePrototypeHint();
+void requireSpikePrototypes(const PatternDataset& data);
 QByteArray tabular(const PatternDataset& data, double secondsPerUnit=1., QChar separator='\t');
 QByteArray readFile(const QString& path);
 void writeFile(const QString& path,const QByteArray& data);
@@ -50,7 +60,7 @@ private:
     void display(int row);
     void preview();
     void act(const std::function<void()>& fn);
-    void editFeatures(PatternDataset data);
+    void editFeatures(PatternDataset data,bool autoSplit=false);
     void editSplit();
     void clipboardPaste();
     void copy();

@@ -1,3 +1,4 @@
+#include "TrainingEvaluation.h"
 #include "TrainingMonitorWidget.h"
 #include <QSplitter>
 #include "UiDensity.h"
@@ -234,9 +235,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     auto* respPage=new QWidget;
     auto* rl=new QVBoxLayout(respPage);
     rl->setContentsMargins(3,4,3,2);
-    decision=choice("decisionRule",{trText("Все сработавшие классы","All active classes"),
-        trText("Первый импульс","First spike"),trText("Больше импульсов","Most spikes"),
-        trText("Максимум потенциала","Peak potential")});
+    decision=choice("decisionRule",decisionRules());
     rl->addWidget(decision);
     auto* replyPane=new QSplitter(Qt::Vertical);
     responses=grid("recognitionRows",{"ID",trText("Класс","Class"),trText("Ответ","Response"),trText("Этап","Stage"),
@@ -248,6 +247,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     NMSDK::Gui::UiDensityController::rememberSplitter(replyPane,"TrainingRecognition");
     rl->addWidget(replyPane,1);
     responseSummary=new QLabel;
+    responseSummary->setObjectName("testSummary");
     responseSummary->setWordWrap(true); rl->addWidget(responseSummary);
     recognitionSubTabs->addTab(respPage,trText("Ответы","Responses"));
     connect(responses,&QTableWidget::cellDoubleClicked,this,[this](int r,int) {
@@ -578,9 +578,9 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
 {
     if(!data.responses.empty()) networkMap->showResponse(data.responses.back());
     auto classes=ids(data.labels);
-    const bool single=data.prototypeIds.size()<=1 && classes.size()<=1;
+    const auto test=evaluateTest(data,Rule(decision->currentIndex()));
+    const bool single=test.single;
     if(single) classes=QStringList{trText("Цель","Target"),trText("Фон","Distractor")};
-    const int n=classes.size();
     QStringList header=classes;
     if(!single) header<<trText("Тишина","Silent")<<trText("Несколько","Multiple");
     QStringList actual=classes;
@@ -588,22 +588,12 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
     confusion->setRowCount(actual.size());confusion->setColumnCount(header.size());
     confusion->setHorizontalHeaderLabels(header);confusion->setVerticalHeaderLabels(actual);
     std::vector<std::vector<int>> counts(actual.size(),std::vector<int>(header.size()));
-    int correct=0,total=0,silent=0,ambiguous=0;
-    std::map<std::string,int> latest;
-    for(int k=0;k<int(data.responses.size());++k)
-    {
-        const auto& row=data.responses[k];
-        if(row.pattern.split==Split::Test) latest[row.pattern.id]=k;
-    }
     responses->setRowCount(int(data.responses.size()));
     for(int i=0;i<int(data.responses.size());++i)
     {
         const auto& row=data.responses[i];
-        auto winners=row.decision(single?Rule::Native:Rule(decision->currentIndex()));
-        auto target=single?int(row.pattern.role==Role::Distractor ||
-            (!data.labels.empty() && row.pattern.label!=data.labels[0])):classes.indexOf(qs(row.pattern.label));
-        if(!single && (row.pattern.role==Role::Distractor || target<0)) target=n;
-        int predicted=single ? int(winners.empty()) : winners.empty()?n:winners.size()>1?n+1:winners.front();
+        const auto& score=test.rows.at(i);
+        const int predicted=score.predicted;
         if(predicted>=header.size()) continue;
         cell(responses,i,0,qs(row.pattern.id));cell(responses,i,1,qs(row.pattern.label));
         cell(responses,i,2,header[predicted]);
@@ -617,10 +607,9 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
         }
         cell(responses,i,4,countsText.join(" / "));cell(responses,i,5,times.join(" / "));
         cell(responses,i,6,peaks.join(" / "));
-        if(row.pattern.split!=Split::Test || latest[row.pattern.id]!=i || target<0) continue;
-        ++counts[target][predicted];
-        ++total; correct+=predicted==target; silent+=winners.empty();ambiguous+=winners.size()>1;
-        responses->item(i,2)->setForeground(TrainingPlot::color(target==predicted?0:1));
+        if(!score.counted) continue;
+        ++counts[score.expected][predicted];
+        responses->item(i,2)->setForeground(TrainingPlot::color(score.expected==predicted?0:1));
     }
     for(int i=0;i<actual.size();++i) for(int j=0;j<header.size();++j)
     {
@@ -630,10 +619,10 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
     confusion->resizeColumnsToContents();
     responses->resizeColumnsToContents();
     decision->setVisible(!single);
-    confusion->setVisible(total>0);
+    confusion->setVisible(test.total>0);
     // Showing the confusion matrix changes the viewport height on the next layout pass.
     QTimer::singleShot(0,responses,&QTableWidget::scrollToBottom);
-    if(!total)
+    if(!test.total)
     {
         if(data.responses.size()>=3 && data.responses.front().stage=="before" &&
            data.responses[1].stage=="prior" && !data.responses[0].outputs.empty() && !data.responses[1].outputs.empty())
@@ -649,7 +638,7 @@ void TrainingMonitorWidget::showResponses(const ExperimentResult& data)
                 "Double-click for signals. Evaluate test examples to populate the confusion matrix."));
         return;
     }
-    responseSummary->setText(trText("Только тест • верно %1 из %2   /   тишина %3   /   несколько %4",
-        "Test only • correct %1 of %2   /   silent %3   /   multiple %4").arg(correct).arg(total).arg(silent).arg(ambiguous));
+    responseSummary->setText(test.summary()+trText("   /   тишина %1   /   несколько %2",
+        "   /   silent %1   /   multiple %2").arg(test.silent).arg(test.ambiguous));
 }
 }
