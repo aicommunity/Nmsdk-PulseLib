@@ -35,6 +35,8 @@ class RDK_LIB_TYPE NNeuronLearner: public UNet
     // counters which are reset on the transition to recognition.
     unsigned long long completedPresentations_ = 0;
     bool primaryPending_ = false;
+    // Loading saved parameters may restore stale inputs after the model build.
+    bool discreteStartRejected_ = false;
     bool SetHistoricalCompatibility(const int& value);
 public:
     // Per learner. The shared pulse models and other learners keep their own order.

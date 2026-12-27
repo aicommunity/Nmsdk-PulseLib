@@ -376,7 +376,7 @@ void NeuronLabWorkspace::attach(Project p,QJsonObject entry,QString selected,int
     series.rows->setHorizontalHeaderLabels({"X","Y","№",trLab("Итог","Value")});series.chart->update();
     for(int col:{0,1,3})series.rows->horizontalHeaderItem(col)->setToolTip({});
     series.resultSummary->clear();series.resultSummary->hide();
-    series.originalRun={};series.originalReference={};series.conditions={};series.preset->setCurrentIndex(0);series.needsY=false;
+    series.index=-1;series.originalRun={};series.originalReference={};series.conditions={};series.preset->setCurrentIndex(0);series.needsY=false;
     for(auto box:{series.x,series.y})box->setCurrentText("");
     channelSettings={};cmp.difference->setChecked(false);cmp.overlay->setChecked(true);
     expandArticleProperties(p);
@@ -641,8 +641,15 @@ void NeuronLabWorkspace::finish(bool ok){
             // A forced stop can leave an incomplete tail in the worker's file.
             // Archive only acknowledged samples and leave the raw file intact.
             if(!ok)directory=home()+"/Interrupted-"+stamp();
-            if(series.index>=0)restoreSeriesChannels();
-            metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
+            try{
+                if(series.index>=0)restoreSeriesChannels();
+                metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
+            }catch(...){
+                // The worker is gone but its point was never committed. Leave the
+                // raw files intact and allow Continue to retry in a new folder.
+                if(series.index>=0)pointFinished(false);
+                throw;
+            }
             const auto outcome=requestedStop?
                 trLab("Остановлено · #%1 · %2 мс","Stopped · #%1 · %2 ms")
                     .arg(record.count()).arg(num(record.val(record.count()-1,1)*1000)):
