@@ -171,25 +171,19 @@ int NeuronMonitorWidget::laneHeight()const{
 int NeuronMonitorWidget::laneCapacity()const{
     return qMax(1,(height()-fontMetrics().height()-6)/laneHeight());
 }
-void NeuronMonitorWidget::drawGraph(QPainter& p){
-    auto& t=w.current();int primary=w.channel();
-    if(!t.count()||primary<2){
-        p.drawText(rect(),Qt::AlignCenter,trLab("Нет записи для выбранной группы","No recordings in this group"));return;
-    }
-    auto& ref=w.reference;
-    double from=at(margin),to=at(width());
-    if(!(to>from))return;
-    int x0=margin,dx=width()-margin-12,fh=fontMetrics().height();
+QVector<int> NeuronMonitorWidget::channels()const{
+    const auto& t=w.current();
+    int primary=w.channel();
+    if(primary<2)return {};
+    // The active measurement is always first, even with six other lanes pinned.
     QVector<int> lanes{primary};
     int input=t.col(w.cmp.input->currentText()),capacity=laneCapacity();
     auto add=[&](int c){if(c>=2&&!lanes.contains(c)&&lanes.size()<capacity)lanes.append(c);};
     if(!pinnedLanes.isEmpty()){
-        lanes.clear();
         for(const auto& key:pinnedLanes){
             const int c=t.col(key);
-            if(c>=2 && !lanes.contains(c) && lanes.size()<6)lanes.append(c);
+            if(c>=2 && !lanes.contains(c))lanes.append(c);
         }
-        if(lanes.isEmpty())lanes.append(primary);
     }else{
         if(w.cmp.group->currentIndex()==0){
             if(t.names[primary].endsWith("Output[0]")){
@@ -203,6 +197,18 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
             if(w.cmp.group->currentIndex()||key.endsWith("Output[0]")||key.endsWith("SumPotential"))add(t.col(key));
         }
     }
+    return lanes;
+}
+void NeuronMonitorWidget::drawGraph(QPainter& p){
+    auto& t=w.current();int primary=w.channel();
+    if(!t.count()||primary<2){
+        p.drawText(rect(),Qt::AlignCenter,trLab("Нет записи для выбранной группы","No recordings in this group"));return;
+    }
+    auto& ref=w.reference;
+    double from=at(margin),to=at(width());
+    if(!(to>from))return;
+    int x0=margin,dx=width()-margin-12,fh=fontMetrics().height();
+    const auto lanes=channels();
     const auto ink=palette().text().color();auto grid=ink;grid.setAlpha(45);
     double scale=dx/(to-from);
     auto xpos=[&](double v){return x0+(v-from)*scale;};
@@ -229,7 +235,7 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
     p.save();p.setClipRect(x0,0,dx,yend);
     p.fillRect(QRectF(xpos(w.left()),0,(w.right()-w.left())*scale,yend),QColor(20,155,145,18));p.restore();
     for(int i=0;i<lanes.size();++i){
-        int c=lanes[i],r=i?ref.col(t.names[c]):ref.col(w.cmp.other->currentText());
+        int c=lanes[i],r=w.referenceChannel(c);
         int top=i*dy+fh+6,bottom=(i+1)*dy-6;
         bool overlay=w.record.count()&&w.cmp.overlay->isChecked()&&r>=2&&t.unit(c)==ref.unit(r);
         bool diff=overlay&&w.cmp.difference->isChecked()&&!t.input(c)&&!t.spikes(c);
@@ -286,7 +292,7 @@ void NeuronMonitorWidget::drawGraph(QPainter& p){
         trace(data,main,false);trace(other,QColor("#e88438"),true);
         p.setPen(ink);
         p.drawText(QRect(0,top-fh/2,margin-6,fh),Qt::AlignRight,num(hi,4));p.drawText(QRect(0,bottom-fh/2,margin-6,fh),Qt::AlignRight,num(lo,4));
-        QString label=(diff?"Δ ":"")+t.names[c]+"  ["+t.unit(c)+"]"+(overlay?"    ·    "+ref.names[r]:"");
+        QString label=QString(i==0&&lanes.size()>1?"▶ ":"")+(diff?"Δ ":"")+t.names[c]+"  ["+t.unit(c)+"]"+(overlay?"    ·    "+ref.names[r]:"");
         int legendWidth=0;
         if(i==0 && overlay && !diff && dx>320){
             const auto a=trLab("Расчёт","Run"),b=trLab("Опора","Ref");

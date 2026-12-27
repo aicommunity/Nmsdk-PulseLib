@@ -34,8 +34,10 @@ public:
     bool ready() const {return loaded;}
     bool busy() const {return !queue.empty() || nativeRunning || consoleProcess;}
     bool consoleRunning() const {return consoleProcess!=nullptr;}
-    void stopExperiment() {cancel();}
+    void stopExperiment();
     void savePendingRuns();
+    QJsonObject projectSettings() const;
+    void restoreProjectSettings(const QJsonObject& settings);
     UComponentGuiContext subject() const {return context;}
 signals:
     void relatedExperiment(QString name);
@@ -64,7 +66,7 @@ private:
         QString stage;
         double threshold=0;
         bool finish=false;
-        double output=0;
+        double output=0,window=0;
     };
     RDK::UApplication* app;
     UComponentGuiContext context;
@@ -77,12 +79,22 @@ private:
     std::optional<double> candidate;
     QComboBox* sweepAxis;
     QLineEdit* sweepFactors;
-    double candidateOutput=0;
+    double candidateOutput=0,candidateBase=0;
+    int candidateRun=-1;
     bool networkCalibration=false, tuneOutput=false;
     void scoreNetwork();
     void showScores(const std::vector<ThresholdScore>& values,double best);
     void activateLiveRun();
-    std::vector<Job> repeatJobs;
+    struct TrainingSnapshot {
+        std::vector<Job> jobs;
+        PatternDataset dataset;
+        QByteArray before;
+        double step=0;
+        QJsonObject conditions;
+    } lastTraining;
+    bool repeating=false;
+    void discardCandidate();
+    QString thresholdChange() const;
     QTimer* timer;
     QElapsedTimer uiTime;
     bool started=false,paused=false,stepping=false,loaded=false;
@@ -99,6 +111,7 @@ private:
     experiments::ExperimentComparisonWidget *comparisonPage=nullptr,*runsComparison=nullptr;
     QCheckBox* allColumns=nullptr;
     QProcess* consoleProcess=nullptr;
+    bool consoleStopping=false;
     QWidget *trialTools=nullptr,*sampleTools=nullptr;
     QPushButton *nextStage=nullptr,*nextAnswer=nullptr,*consoleButton=nullptr,*reopen=nullptr,*unlockButton=nullptr;
     QSpinBox *sampleStage,*sampleNumber;
@@ -141,6 +154,7 @@ private:
     void cancel();
     void snapshot();
     void reload();
+    bool confirmInputChange(const PatternDataset& previous,size_t width);
     void displayRun(int i);
     void refreshRuns();
     void addRun();

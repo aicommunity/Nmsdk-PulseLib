@@ -1,4 +1,5 @@
 #include "TrainingComparison.h"
+#include "TrainingEvaluation.h"
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
@@ -163,6 +164,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         {"weight",cfg.weight},{"Rm",cfg.membraneResistance},{"C",cfg.capacitance},{"maxLength",cfg.maxLength},
         {"compatibility",cfg.compatibility},{"preset",cfg.preset},{"learner",cfg.learner},{"lateral",cfg.lateral},{"normalization",cfg.normalization},
         {"tolerance",cfg.tolerance},{"maxSynapses",cfg.maxSynapses}};
+    writeLearnerModes(params,cfg);
     QJsonObject experiment{{"schema","pulse.experiment/1"},{"id",qs(r.id)},{"subject",run.subject},
         {"pattern",qs(r.pattern)},{"backend",qs(r.backend)},{"settings",params},{"labels",array(r.labels)},
         {"counts",array(r.counts)},{"prototypeIds",array(r.prototypeIds)},{"effective",r.effective},
@@ -173,9 +175,9 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
     experiment.insert("layout",encodeDataset(run.trained.dataset));
     experiment.insert("excitatoryLinks",run.trained.excitatoryLinks);
     experiment.insert("inhibitoryLinks",run.trained.inhibitoryLinks);
+    if(!run.conditions.isEmpty())experiment["conditions"]=run.conditions;
     if(!run.study.isEmpty()){
         experiment["study"]=run.study;
-        experiment["conditions"]=run.conditions;
         experiment["stages"]=run.stages;
         experiment["console"]=run.console;
         if(!run.stages.isEmpty() || !run.checks.isEmpty())traces=true;
@@ -215,8 +217,15 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         for(auto& train:spikes) a.append(QJsonObject{{"rises",array(train.rises)},{"peak",train.peak}});
         return a;
     };
+    const auto test=evaluateTest(r,run.testRule);
+    const auto rule=QStringList{"native","first","most_spikes","potential"}.at(int(test.rule));
+    const QJsonObject testMetrics{{"rule",rule},{"split","test"},{"unit","latest_per_id"},
+        {"correct",test.correct},{"total",test.total},{"silent",test.silent},{"multiple",test.ambiguous}};
+    experiment.insert("test",testMetrics);
+    save("test.csv",QString("split,unit,rule,correct,total,silent,multiple\ntest,latest_per_id,%1,%2,%3,%4,%5\n")
+        .arg(rule).arg(test.correct).arg(test.total).arg(test.silent).arg(test.ambiguous).toUtf8());
     QString responses="id,class,stage,threshold_U,or_threshold_U,window_s,output,spike_times_s,peak_U\n";
-    QString classification="id,stage,expected,native,first,most_spikes,potential\n";
+    QString classification="id,stage,expected,native,first,most_spikes,potential,rule,counted_in_test\n";
     QString htmlRows;
     for(const auto& response:r.responses)
     {
@@ -228,7 +237,8 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             for(int k:response.decision(rule)) out<<(k<int(r.labels.size())?qs(r.labels[k]):QString::number(k+1));
             return out.join(" + ");
         };
-        auto answer=predicted(Rule::Native);
+        const auto& score=test.rows.at(results.size());
+        auto answer=predicted(test.rule);
         results.append(QJsonObject{{"pattern",encodeDataset({{response.pattern}})},{"stage",stage},
             {"seconds",response.seconds},{"threshold",response.threshold},{"outputThreshold",response.outputThreshold},{"outputs",outputs(response.outputs)},
             {"prototypes",outputs(response.prototypes)}});
@@ -241,8 +251,8 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
             responses+=QStringList{csv(id),csv(label),csv(stage),num(response.threshold,17),num(response.outputThreshold,17),num(response.seconds,17),
                 QString::number(i+1),csv(list(out.rises)),num(out.peak,17)}.join(',')+"\n";
         }
-        classification+=QStringList{csv(id),csv(stage),csv(label),csv(answer),csv(predicted(Rule::First)),
-            csv(predicted(Rule::MostSpikes)),csv(predicted(Rule::Potential))}.join(',')+"\n";
+        classification+=QStringList{csv(id),csv(stage),csv(label),csv(predicted(Rule::Native)),csv(predicted(Rule::First)),
+            csv(predicted(Rule::MostSpikes)),csv(predicted(Rule::Potential)),rule,QString::number(int(score.counted))}.join(',')+"\n";
         htmlRows+=QString("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td></tr>")
             .arg(id.toHtmlEscaped(),label.toHtmlEscaped(),stageName(response.stage).toHtmlEscaped(),answer.isEmpty()?"—":answer.toHtmlEscaped(),peaks.join(" / "));
     }
@@ -251,7 +261,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
     experiment.insert("history",records);experiment.insert("responses",results);
     experiment.insert("fullTraces",traces);
     save("metrics.json",QJsonDocument(QJsonObject{{"complete",r.complete},{"iterations",int(r.history.size())},
-        {"effective",r.effective},{"training_s",r.seconds},{"presentations",int(r.responses.size())}}).toJson());
+        {"effective",r.effective},{"training_s",r.seconds},{"presentations",int(r.responses.size())},{"test",testMetrics}}).toJson());
     QString html=QString("<!doctype html><meta charset='utf-8'><title>%1</title>"
         "<style>body{margin:4% auto;max-width:980px;font:15px Segoe UI,sans-serif;color:#17364a}h1{font-size:30px}"
         "h2{font-size:19px;color:#007a75}section{display:flex;flex-wrap:wrap}figure{width:46%;margin:1% 3% 1% 0}"
@@ -263,6 +273,7 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         "<tbody>%21</tbody></table><p><small>%22</small></p>")
         .arg(qs(r.id).toHtmlEscaped(),trText("Структурное обучение","Structural training"),qs(r.backend).toHtmlEscaped(),
              qs(r.pattern).toHtmlEscaped(),num(cfg.frequency),num(cfg.step*1000),num(cfg.threshold),
+             run.study.value("consoleStopped").toBool()?trText("Контроль в консоли остановлен","Console control stopped"):
              r.complete?trText("Итог обучения","Training outcome"):trText("Обучение не завершилось","Training incomplete"))
         .arg(num(r.seconds),trText("Итераций ","Iterations ")+QString::number(r.history.size()),
             trText("Эффективных ","Effective ")+QString::number(r.effective),numbers(r.initial.lengths),numbers(r.finalStructure.lengths),
@@ -270,10 +281,11 @@ void saveExperiment(SavedExperiment& run,const QString& directory,bool traces)
         .arg(svg(dt,trText("Рассогласование по итерациям, мс","Timing error by iteration, ms"),"#007e82")+
             svg(du,trText("Ошибка амплитуды ΔU","Amplitude error ΔU"),"#ce701a")+
             svg(potential,trText("Первая проверка • сумма U по тактам","First trial • sum of soma U by tick"),"#4564a3"),
-            trText("Ответы сети","Network responses"),trText("Класс","Class"),trText("Этап","Stage"),
-            trText("Активные классы","Active classes"),htmlRows,
+            trText("Ответы сети","Network responses")+" · "+test.summary().toHtmlEscaped(),trText("Класс","Class"),trText("Этап","Stage"),
+            test.name().toHtmlEscaped(),htmlRows,
             trText("Для сети графики обучения и D, S относятся к первому прототипу. Время измерено на общем канале.",
                    "For networks, training plots and D, S refer to the first prototype. Time is measured on the shared channel."));
+    if(run.subject=="NNeuronLearner")html+="<p>"+learnerModeText(cfg).toHtmlEscaped()+"</p>";
     if(cfg.compatibility)
         html+="<p>"+trText("Режим Learner","Learner mode")+" · "+
             (cfg.compatibility==2?trText("Реконструкция 2022 · задержки до 0,1 мс, целое число тактов",
@@ -325,6 +337,10 @@ SavedExperiment loadExperiment(const QString& path)
         }
     }
     record.subject=root["subject"].toString();
+    const QString testRule=root["test"].toObject()["rule"].toString("native");
+    const int ruleIndex=QStringList{"native","first","most_spikes","potential"}.indexOf(testRule);
+    require(ruleIndex>=0,trText("Неизвестное правило решения","Unknown decision rule"));
+    record.testRule=Rule(ruleIndex);
     record.dataset=decodeDataset(read("dataset.json"));
     record.before=read("before.xml");record.after=read("after.xml");
     record.initialModel=read("initial/Model_00.xml");record.finalModel=read("final/Model_00.xml");
@@ -351,6 +367,8 @@ SavedExperiment loadExperiment(const QString& path)
     c.normalization=settings["normalization"].toInt();c.tolerance=settings["tolerance"].toDouble();
     c.maxSynapses=settings["maxSynapses"].toInt();
     c.compatibility=settings["compatibility"].toInt();
+    if(settings["RefinedSynapseLock"].isBool())c.refinedSynapseLock=settings["RefinedSynapseLock"].toBool();
+    if(settings["UseDiscreteStart"].isBool())c.discreteStart=settings["UseDiscreteStart"].toBool();
     require(c.compatibility>=0 && c.compatibility<=2,"Invalid HistoricalCompatibility");
     const bool traces=root["fullTraces"].toBool();
     const bool expanded=root["traceVersion"].toInt()==2;
