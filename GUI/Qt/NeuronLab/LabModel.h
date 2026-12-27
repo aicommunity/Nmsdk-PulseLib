@@ -21,10 +21,18 @@ inline void require(bool ok,QString reason){
     if(!ok)throw std::runtime_error(reason.toUtf8().constData());
 }
 inline QByteArray load(QString path){
-    QFile f(path);require(f.open(QIODevice::ReadOnly),path+" · "+f.errorString());return f.readAll();
+    QFile f(path);
+    const bool opened=f.open(QIODevice::ReadOnly);
+    require(opened,path+" · "+f.errorString());
+    auto data=f.readAll();
+    require(f.error()==QFileDevice::NoError,path+" · "+f.errorString());
+    return data;
 }
 inline void save(QString path,QByteArray bytes){
-    QSaveFile f(path);require(f.open(QIODevice::WriteOnly)&& f.write(bytes)==bytes.size() && f.commit(),path+" · "+f.errorString());
+    QSaveFile f(path);
+    // Evaluate the operation before asking Qt for its diagnostic.
+    const bool saved=f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size()&&f.commit();
+    require(saved,path+" · "+f.errorString());
 }
 inline QJsonObject json(QString file){
     auto doc=QJsonDocument::fromJson(load(file));require(doc.isObject(),file);return doc.object();
