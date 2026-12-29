@@ -26,6 +26,9 @@ public:
     void ConnectInputs(const Drivers& sources);
     const std::vector<Path>& Paths() const { return paths_; }
 
+protected:
+    bool ADefault() override;
+
 private:
     std::vector<Path> paths_;
     std::vector<int> addresses_;

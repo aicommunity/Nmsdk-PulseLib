@@ -13,6 +13,17 @@ NSegmentedPatternLearner::NSegmentedPatternLearner() : Design("Design",this) {}
 NSegmentedPatternLearner* NSegmentedPatternLearner::New() { return new NSegmentedPatternLearner; }
 UComponent* NSegmentedPatternLearner::NewStatic() { return new NSegmentedPatternLearner; }
 
+bool NSegmentedPatternLearner::ADefault()
+{
+    // Storage calls Default() on a pooled instance. A simulation reset,
+    // in contrast, must keep the graph and its input connections intact.
+    if (GetComponent("Neuron",true)) DelComponent(std::string("Neuron"));
+    paths_.clear();
+    addresses_.clear();
+    Design=std::string();
+    return true;
+}
+
 std::vector<NSegmentedPatternLearner::Path>
 NSegmentedPatternLearner::CalculatePaths(const MultiInput::Pattern& p)
 {
