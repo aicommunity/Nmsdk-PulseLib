@@ -49,7 +49,7 @@ UEPtr<NPulseNeuron> NFixedTopologyLearner::Begin(const MultiInput::Pattern& p,ch
 void NFixedTopologyLearner::save() {
     std::ostringstream s;
     s.imbue(std::locale::classic());
-    s<<"U05V1 "<<mode_<<' '<<ids_.size();
+    s<<(mode_=='W'?"U05W1 ":"U05V1 ")<<mode_<<' '<<ids_.size();
     for (int id:ids_) s<<' '<<id;
     s<<' '<<paths_.size();
     for (const auto& p:paths_)
@@ -64,7 +64,7 @@ UEPtr<NPulseNeuron> NFixedTopologyLearner::RestoreDesign(const std::string& reco
     std::string tag;
     char mode=0;
     size_t n=0;
-    require(bool(std::operator>>(s,tag)>>mode>>n) && tag=="U05V1" && known(mode) &&
+    require(bool(std::operator>>(s,tag)>>mode>>n) && ((tag=="U05V1" && known(mode)) || (tag=="U05W1" && mode=='W')) &&
             n && n<=record.size(),"invalid design header");
     std::vector<int> ids;
     for (size_t i=0;i<n;++i) {
@@ -81,12 +81,13 @@ UEPtr<NPulseNeuron> NFixedTopologyLearner::RestoreDesign(const std::string& reco
         require(bool(s>>p.address>>p.lag>>p.length>>p.contacts>>p.relays) &&
                 std::binary_search(ids.begin(),ids.end(),p.address) && p.lag>=0 && p.lag<=572 &&
                 p.length>=1 && p.length<=144 && p.contacts>=1 && p.contacts<=8 &&
-                (delays(mode)?p.relays>=1 && p.relays<=641:p.relays==0) &&
+                ((delays(mode) || mode=='W')?p.relays>=1 && p.relays<=641:p.relays==0) &&
                 (!i || paths.back().address<p.address ||
                     (paths.back().address==p.address && paths.back().lag-p.lag>20)),
                 "invalid path");
+        if (mode=='W') require(p.length<=26 && p.contacts<=3,"invalid width profile");
         if (!p.lag) {
-            require(p.length==1 && p.contacts==1 && p.relays==int(delays(mode)),"invalid reference");
+            if (mode!='W') require(p.length==1 && p.contacts==1 && p.relays==int(delays(mode)),"invalid reference");
             reference=true;
         }
         paths.push_back(p);
@@ -258,7 +259,7 @@ void NFixedTopologyLearner::ObserveProbe() {
 }
 
 bool NFixedTopologyLearner::Adjust(const Drivers& sources) {
-    require(recording_ && step_==1600 && bound_,"incomplete probe");
+    require(mode_!='W' && recording_ && step_==1600 && bound_,"incomplete probe");
     for (const auto& p:peaks_) require(p.tick>=20 && p.value>0.,"missing response");
     recording_=false;
     ++probes_;

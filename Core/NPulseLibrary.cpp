@@ -1882,6 +1882,12 @@ UploadClass("NPredictor",cont);
  cont->Build();
  UploadClass("NFixedTopologyLearner",cont);
 
+ cont=new NResponseWidthLearner;
+ cont->SetName("ResponseWidthLearner");
+ cont->Default();
+ cont->Build();
+ UploadClass("NResponseWidthLearner",cont);
+
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();

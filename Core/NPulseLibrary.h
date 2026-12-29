@@ -78,6 +78,7 @@ See file license.txt for more information
 #include "NMultiInputPatternLearner.h"
 #include "NSegmentedPatternLearner.h"
 #include "NFixedTopologyLearner.h"
+#include "NResponseWidthLearner.h"
 #include "NClassifierDynamicsRecorder.h"
 #include "NNeuronsLayer.h"
 #include "NPulsePerseptron.h"

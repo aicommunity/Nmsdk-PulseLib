@@ -36,6 +36,7 @@ public:
 protected:
     bool ADefault() override;
 private:
+    friend class NResponseWidthLearner;
     struct Track {
         Path best{};
         double cost=std::numeric_limits<double>::infinity();
