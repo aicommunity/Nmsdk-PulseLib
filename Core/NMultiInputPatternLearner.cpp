@@ -54,6 +54,8 @@ UComponent* NMultiInputPatternLearner::NewStatic() { return new NMultiInputPatte
 void NMultiInputPatternLearner::ResetObservation()
 {
     stream_.reset();
+    recording_=false;
+    captured_={};
     Detection.Assign(1,1,0.);
     InputError=std::string();
 }
@@ -73,7 +75,7 @@ bool NMultiInputPatternLearner::ADefault()
 
 void NMultiInputPatternLearner::Restore(const std::string& record)
 {
-    require(GetNumComponents()==0,"alignment instance cannot switch mode");
+    require(!recording_ && GetNumComponents()==0,"finish recording or use a fresh instance");
     std::istringstream s(record);
     s.imbue(std::locale::classic());
     MultiInput::Structure graph;
@@ -163,6 +165,47 @@ bool NMultiInputPatternLearner::AReset()
     return reload();
 }
 
+void NMultiInputPatternLearner::BeginRecording()
+{
+    require(!recording_ && GetNumComponents()==0,"recording unavailable");
+    MultiInput::Pattern pending{int(GetTimeStep()),1,{}};
+    for (int id : InputAddresses.GetData())
+        pending.lines.push_back({id,MultiInput::Availability::Observed,{}});
+    MultiInput::addresses(pending);
+    pending.window=0;
+    ResetObservation();
+    captured_=std::move(pending);
+    recording_=true;
+}
+
+void NMultiInputPatternLearner::capture(const std::vector<int>& levels)
+{
+    const auto now=captured_.window;
+    const auto& ids=InputAddresses.GetData();
+    require(now<std::numeric_limits<MultiInput::Tick>::max() && ids.size()==captured_.lines.size()
+            && levels.size()==ids.size(),"recording dimensions");
+    for (size_t j=0;j<ids.size();++j) {
+        auto& line=captured_.lines[j];
+        require(line.address==ids[j],"rewiring during recording");
+        if (!levels[j]) continue;
+        auto& events=line.events;
+        if (!events.empty() && events.back().tick+events.back().width==now)
+            ++events.back().width;
+        else
+            events.push_back({now,1,double(now)/captured_.hz});
+    }
+    ++captured_.window;
+}
+
+MultiInput::Pattern NMultiInputPatternLearner::EndRecording()
+{
+    require(recording_ && InputError.GetData().empty(),"no valid recording");
+    MultiInput::addresses(captured_);
+    auto result=std::move(captured_);
+    ResetObservation();
+    return result;
+}
+
 void NMultiInputPatternLearner::LearnPatterns(const std::vector<MultiInput::Pattern>& training)
 {
     auto graph=MultiInput::Structure::learn(training);
@@ -171,7 +214,7 @@ void NMultiInputPatternLearner::LearnPatterns(const std::vector<MultiInput::Patt
 
 bool NMultiInputPatternLearner::Observe(const std::vector<int>& levels)
 {
-    require(loaded_==LearnedStructure.GetData() && !structure_.branches.empty(),"model not loaded");
+    require(!recording_ && loaded_==LearnedStructure.GetData() && !structure_.branches.empty(),"model not loaded");
     const bool match=stream_.advance(structure_,InputAddresses.GetData(),levels);
     Detection(0,0)=match ? 1. : 0.;
     return match;
@@ -180,13 +223,14 @@ bool NMultiInputPatternLearner::Observe(const std::vector<int>& levels)
 bool NMultiInputPatternLearner::ACalculate()
 {
     Detection(0,0)=0.;
-    if (!Listen.GetData()) {
+    if (!Listen.GetData() && !recording_) {
         stream_.reset();
         return true;
     }
     if (!InputError.GetData().empty()) return false;
     try {
-        require(structure_.hz>0 && int(GetTimeStep())==structure_.hz,"wrong input frequency");
+        const int hz=recording_ ? captured_.hz : structure_.hz;
+        require(hz>0 && int(GetTimeStep())==hz,"wrong input frequency");
         require(Signals.GetDataSources().size()==InputAddresses.GetData().size(),"disconnected input");
         std::vector<int> levels;
         for (const auto& m : Signals.GetData()) {
@@ -194,7 +238,8 @@ bool NMultiInputPatternLearner::ACalculate()
                     (m(0,0)==0. || m(0,0)==1.),"expected a binary input per line");
             levels.push_back(int(m(0,0)));
         }
-        Observe(levels);
+        if (recording_) capture(levels);
+        else Observe(levels);
         return true;
     } catch (const std::invalid_argument& e) {
         InputError=std::string(e.what());
@@ -206,7 +251,7 @@ UnifiedPacket::Model NMultiInputPatternLearner::LearnPackets(
     const std::vector<MultiInput::Labelled>& training,
     const std::vector<MultiInput::Labelled>& calibration,bool axon,bool pair,bool groups)
 {
-    require(GetNumComponents()==0,"alignment instance cannot switch mode");
+    require(!recording_ && GetNumComponents()==0,"finish recording or use a fresh instance");
     require(!training.empty() && training.front().pattern.lines.size()==1,"missing packet line");
     const int address=training.front().pattern.lines.front().address;
     auto convert=[address](const auto& data) {
@@ -241,7 +286,7 @@ int NMultiInputPatternLearner::FirstResponse(const MultiInput::Pattern& observat
 UEPtr<NNeuronLearner> NMultiInputPatternLearner::ConfigureAlignment(
     const MultiInput::Pattern& observation,int compatibility)
 {
-    require(GetNumComponents()==0 && LearnedStructure.GetData().empty() && loaded_.empty(),
+    require(!recording_ && GetNumComponents()==0 && LearnedStructure.GetData().empty() && loaded_.empty(),
             "alignment needs a fresh instance");
     const auto ids=MultiInput::addresses(observation);
     require(compatibility>=0 && compatibility<=2 && observation.hz==2000 &&

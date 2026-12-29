@@ -23,6 +23,10 @@ public:
     UProperty<MDMatrix<double>,NMultiInputPatternLearner,ptOutput | ptPubState> Detection;
     UProperty<std::string,NMultiInputPatternLearner,ptPubState> InputError;
 
+    // The teacher marks a training interval. Capture records only measured
+    // input levels. No class, target time or end signal enters recognition.
+    void BeginRecording();
+    MultiInput::Pattern EndRecording();
     void LearnPatterns(const std::vector<MultiInput::Pattern>& training);
     bool Observe(const std::vector<int>& levels);
     void ResetObservation();
@@ -42,6 +46,9 @@ protected:
     bool ACalculate() override;
 
 private:
+    bool recording_=false;
+    MultiInput::Pattern captured_{};
+    void capture(const std::vector<int>& levels);
     MultiInput::Structure structure_;
     MultiInput::Stream stream_;
     UnifiedPacket::Model packet_;
