@@ -1870,6 +1870,12 @@ UploadClass("NPredictor",cont);
  cont->Build();
  UploadClass("NMultiInputPatternLearner",cont);
 
+ cont=new NSegmentedPatternLearner;
+ cont->SetName("SegmentedPatternLearner");
+ cont->Default();
+ cont->Build();
+ UploadClass("NSegmentedPatternLearner",cont);
+
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();
