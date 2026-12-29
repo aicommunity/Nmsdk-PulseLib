@@ -1876,6 +1876,12 @@ UploadClass("NPredictor",cont);
  cont->Build();
  UploadClass("NSegmentedPatternLearner",cont);
 
+ cont=new NFixedTopologyLearner;
+ cont->SetName("FixedTopologyLearner");
+ cont->Default();
+ cont->Build();
+ UploadClass("NFixedTopologyLearner",cont);
+
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();
