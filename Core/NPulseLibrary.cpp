@@ -1864,6 +1864,12 @@ UploadClass("NPredictor",cont);
  cont->Build();
  UploadClass("NNeuronAxoneTimeLearner",cont);
 
+ cont=new NMultiInputPatternLearner;
+ cont->SetName("MultiInputPatternLearner");
+ cont->Default();
+ cont->Build();
+ UploadClass("NMultiInputPatternLearner",cont);
+
  cont=new NPatternResponseAnalyzer;
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();

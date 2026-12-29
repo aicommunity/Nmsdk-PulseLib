@@ -75,6 +75,7 @@ See file license.txt for more information
 #include "NNeuronTimeLearnerBranch.h"
 #include "NNeuronAxoneTimeLearner.h"
 #include "NPatternResponseAnalyzer.h"
+#include "NMultiInputPatternLearner.h"
 #include "NClassifierDynamicsRecorder.h"
 #include "NNeuronsLayer.h"
 #include "NPulsePerseptron.h"
