@@ -119,9 +119,28 @@ class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogP
     // trace may be an imported record or a reference from another project.
     QString portalProject,portalLabel;
     struct PortalRun {
-        QString id,phase;
+        QString id,phase,control,command;
         int ticks=0,hz=0,point=0,points=0;
+        void advance(){
+            if(!id.isEmpty())control=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        }
+        void accept(const QString& token){
+            command=token;
+            advance();
+        }
+        void transition(const QString& next){
+            if(phase==next)return;
+            phase=next;
+            advance();
+        }
     } portalRun;
+    friend class NeuronLabMainWindow;
+    void invalidateControl(){portalRun.advance();}
+    QJsonObject portalCommand(const QJsonObject& request);
+    bool atEnd() const;
+    void resumeWorker(bool one,const QString& stopAt,const QString& command);
+    void pauseWorker(const QString& command);
+    void stopWorker(const QString& command);
 public:
     QJsonObject portalState() const;
     // A test workspace must not inherit another scenario's last diagram or

@@ -95,7 +95,11 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
 QJsonObject NeuronLabMainWindow::portalState() const{
     return workspace->portalState();
 }
+QJsonObject NeuronLabMainWindow::portalCommand(const QJsonObject& request){
+    return workspace->portalCommand(request);
+}
 bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
+    workspace->invalidateControl();
     context=ctx;
     if(first){first=false;if(!restoreGeometry(workspace->prefs.value("geometry").toByteArray()))showMaximized();}
     show();raise();activateWindow();
@@ -111,6 +115,7 @@ bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
     return true;
 }
 void NeuronLabMainWindow::suspend(){
+    workspace->invalidateControl();
     workspace->diagram->popout(false);
     workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());hide();
 }
