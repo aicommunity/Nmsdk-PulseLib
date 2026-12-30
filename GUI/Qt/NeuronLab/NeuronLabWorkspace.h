@@ -115,7 +115,15 @@ protected:
 };
 
 class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogProvider, public experiments::IExperimentLauncher {
+    // A worker can stop before it produces a trace. Conversely a visible
+    // trace may be an imported record or a reference from another project.
+    QString portalProject,portalLabel;
+    struct PortalRun {
+        QString id,phase;
+        int ticks=0,hz=0,point=0,points=0;
+    } portalRun;
 public:
+    QJsonObject portalState() const;
     // A test workspace must not inherit another scenario's last diagram or
     // splitter state. Normal sessions keep their per-application preferences.
     QSettings prefs{qApp->property("uiTestIni").toString().isEmpty()
