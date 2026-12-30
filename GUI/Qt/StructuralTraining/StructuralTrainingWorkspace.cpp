@@ -216,7 +216,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     panes->addWidget(monitor);
     panes->setChildrenCollapsible(false);
     panes->setStretchFactor(0,0); panes->setStretchFactor(1,1);
-    panes->setSizes({335,715});
+    panes->setSizes({380,670});
     NMSDK::Gui::UiDensityController::rememberSplitter(panes,"TrainingWorkspace");
     splitSizes=panes->sizes();
     auto* body=scroller(panes);
@@ -303,7 +303,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto* archivePage=new QWidget;
     auto* al=new QVBoxLayout(archivePage);
     al->setContentsMargins(2,3,2,2);
-    archiveSubTabs=new QTabWidget;
+    archiveSubTabs=createTrainingTabs();
     archiveSubTabs->setObjectName("archiveViews");
     archiveSubTabs->setDocumentMode(true);
     archiveSubTabs->addTab(scroller(results),trText("Запуски","Runs"));
@@ -606,7 +606,7 @@ void StructuralTrainingWorkspace::arrange()
         monitor->tabs->removeTab(monitor->tabs->indexOf(leftPanel));
         panes->insertWidget(0,leftPanel);
         leftPanel->show();
-        panes->setSizes(splitSizes.isEmpty()?QList<int>{335,width()-355}:splitSizes);
+        panes->setSizes(splitSizes.isEmpty()?QList<int>{380,width()-400}:splitSizes);
     }
     datasetButton->setVisible(compact);
     monitor->updateNavigation();

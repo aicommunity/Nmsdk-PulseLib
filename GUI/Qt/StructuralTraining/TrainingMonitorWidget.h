@@ -5,6 +5,8 @@
 
 namespace NMSDK::structural::ui
 {
+QTabWidget* createTrainingTabs();
+
 class TrainingMonitorWidget : public QWidget
 {
 public:

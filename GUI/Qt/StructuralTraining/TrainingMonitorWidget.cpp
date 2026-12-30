@@ -44,6 +44,10 @@ QStringList ids(const std::vector<std::string>& labels)
     return names;
 }
 }
+QTabWidget* createTrainingTabs()
+{
+    return new TrainingTabs;
+}
 void TrainingMonitorWidget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
@@ -80,7 +84,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     };
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
-    tabs=new TrainingTabs;
+    tabs=createTrainingTabs();
     tabs->setObjectName("trainingTabs");
     tabs->setUsesScrollButtons(true);
     navigation=choice("trainingSection",{});
