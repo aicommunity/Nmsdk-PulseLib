@@ -692,12 +692,19 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
     context=value;
     project=projectPath(app);configs=configPath(app);
     patterns->setDirectory(configs);
+    patterns->setProjectDirectory(project);
     lastTraining={};
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
     guard([&]{
         reload();
         const auto file=filePath(project,"patterns.json");
-        if(QFileInfo::exists(file)) patterns->openFile(file);
+        if(QFileInfo::exists(file)){
+            // reload() already marked the model ready. A failed import must
+            // not leave the default data enabled for saving over a bad file.
+            loaded=false;
+            patterns->openFile(file);
+            loaded=true;
+        }
         if(view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike)
         {
             ExperimentResult mapping;
