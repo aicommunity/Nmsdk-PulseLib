@@ -57,6 +57,58 @@ QJsonObject NeuronLabWorkspace::snapshot()const{
     data["diagram"]=diagram->state();
     data["metrics"]=metrics;data["changes"]=changes;return data;
 }
+void NeuronLabWorkspace::RunArchive::publish(bool retry) const{
+    require(QDir().mkpath(dir),dir);
+    // Keep a clean console recording intact. A forced stop uses a separate
+    // directory so the worker's unacknowledged tail is never published.
+    const QFileInfo raw(dir+"/trace.bin");
+    if(!raw.exists())writeTrace(dir+"/trace",samples);
+    else{
+        const auto error=trLab("Запись эксперимента неполна или изменилась. ","Recording incomplete or changed. ")+dir;
+        require(raw.isFile()&&raw.size()==8LL*samples.data.size()&&QFileInfo(dir+"/trace.json").isFile(),error);
+        if(retry){
+            // A user may have recovered files manually. Never certify a different
+            // trace just because its file is the same size as the original.
+            Trace header;header.init(json(dir+"/trace.json"));
+            QFile input(raw.filePath());
+            require(header.hz==samples.hz&&header.names==samples.names&&input.open(QIODevice::ReadOnly),error);
+            const auto* expected=reinterpret_cast<const char*>(samples.data.constData());
+            while(input.pos()<raw.size()){
+                const auto offset=input.pos();
+                const auto chunk=input.read(65536);
+                require(!chunk.isEmpty()&&offset+chunk.size()<=raw.size()&&
+                        chunk==QByteArray::fromRawData(expected+offset,int(chunk.size())),error);
+            }
+        }
+    }
+    active.publish(dir+"/model");
+    if(!base.file.isEmpty())base.publish(dir+"/base");
+    writeTrace(dir+"/reference",comparison);
+    save(dir+"/experiment.json",QJsonDocument(meta).toJson());
+}
+void NeuronLabWorkspace::archiveRun(){
+    auto meta=snapshot();
+    meta["state"]=requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete");
+    RunArchive item{portalRun.id,requestedStop?"cancelled":"completed",directory,meta,model,original,record,reference};
+    try{
+        item.publish();
+    }catch(...){
+        // QDomDocument shares edits. Trace buffers and metadata detach on write.
+        item.active=model.clone();
+        item.base=original.clone();
+        unpublished.append(item);
+        throw;
+    }
+    changed=false;setStatus(directory);
+}
+void NeuronLabWorkspace::retryArchives(){
+    while(!unpublished.isEmpty()){
+        const auto& item=unpublished.first();
+        item.publish(true);
+        if(!process&&portalRun.id==item.id)portalRun.transition(item.phase);
+        unpublished.removeFirst();
+    }
+}
 void NeuronLabWorkspace::archive(QString dir,QString state){
     bool copy=dir.isEmpty();
     if(copy)dir=home()+"/"+stamp();

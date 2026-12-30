@@ -655,6 +655,22 @@ void NeuronLabWorkspace::stopWorker(const QString& command){
         worker->kill();
     });
 }
+void NeuronLabWorkspace::finishForExit(){
+    // waitForFinished drains the pipes and runs the normal finished handler
+    // synchronously, without dispatching user input or arbitrary queued work.
+    QPointer<QProcess> worker(process);
+    if(!worker)return;
+    QScopedValueRollback<bool> draining(drainingForExit,true);
+    if(portalRun.phase!="stopping")cancel();
+    if(worker&&worker->state()!=QProcess::NotRunning&&!worker->waitForFinished(3000)
+       &&worker&&worker->state()!=QProcess::NotRunning){
+        if(process==worker)requestedStop=true;
+        worker->kill();
+        worker->waitForFinished(1500);
+    }
+    require((!worker||worker->state()==QProcess::NotRunning)&&!process,
+            trLab("Консоль лаборатории ещё не завершила работу.","The laboratory console has not finished yet."));
+}
 bool NeuronLabWorkspace::atEnd() const{
     return record.count()&&record.val(record.count()-1,1)>=duration->value()/1000.-1e-12;
 }
@@ -762,7 +778,7 @@ void NeuronLabWorkspace::finish(bool ok){
             if(!ok)directory=home()+"/Interrupted-"+stamp();
             try{
                 if(series.index>=0)restoreSeriesChannels();
-                metrics();archive(directory,requestedStop?trLab("Прервано","Stopped"):trLab("Готово","Complete"));
+                metrics();archiveRun();
             }catch(...){
                 // The worker is gone but its point was never committed. Leave the
                 // raw files intact and allow Continue to retry in a new folder.

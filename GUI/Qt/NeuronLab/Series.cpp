@@ -574,7 +574,11 @@ void NeuronLabWorkspace::runPoint(){
     data["state"]=trLab("Серия","Series");
     data["column"]=s.plan["channel"];data["reference"]=s.plan["reference"];data["stimulus"]=s.plan["stimulus"];
     save(s.folder+"/experiment.json",QJsonDocument(data).toJson());
+    bool remaining=false;
     for(int i=0;i<list.size();++i)if(!list[i].toObject()["done"].toBool()){
+        // An already completed point must reach the manifest even if the
+        // user confirms exit between its last sample and QProcess::finished.
+        if(drainingForExit){remaining=true;break;}
         auto point=list[i].toObject();Project base;base.open(s.folder+"/model/project.ini");
         for(auto axis:{"x","y"}){
             auto key=s.plan[axis].toString();if(key.isEmpty())continue;
@@ -589,7 +593,8 @@ void NeuronLabWorkspace::runPoint(){
     }
     model.open(s.folder+"/model/project.ini");rebuild(selection);clearRun();
     record=s.originalRun;bindTrace();buttons();
-    setStatus(trLab("Серия завершена","Series complete")+" · "+s.folder);
+    setStatus((remaining?trLab("Серия приостановлена","Series paused"):
+                         trLab("Серия завершена","Series complete"))+" · "+s.folder);
 }
 void NeuronLabWorkspace::pointFinished(bool ok){
     auto& s=series;int i=s.index;s.index=-1;
