@@ -229,6 +229,9 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     units=choice("delayUnit",{trText("мс","ms"),trText("с","s"),trText("Такты","Ticks")});
     auto* menu=new QMenu(actions);
     actions->setMenu(menu);
+    // Keep room for the drop-down indicator when the parent style changes
+    // the font or reapplies its own minimum width after reparenting.
+    actions->setStyleSheet("min-width: 4em; padding: 3px 20px 3px 6px;");
     add->setStyleSheet("min-width: 20px; padding: 4px;");
     add->setFixedWidth(qMax(34,add->fontMetrics().horizontalAdvance("+")+16));
     units->setSizeAdjustPolicy(QComboBox::AdjustToContents);
