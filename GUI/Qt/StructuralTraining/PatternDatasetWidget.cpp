@@ -275,6 +275,9 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
         item->setProperty("helpTopic","training-data.html#spikes");
     applyDelay=button("applyDelay",trText("Задать","Apply"),trText("Применить задержку (Enter). Esc отменяет ввод.","Apply delay (Enter). Esc cancels input."));
     applyDelay->setProperty("helpTopic","training-data.html#spikes");
+    // The global sheet resets explicit minimum widths on reparenting. Keep
+    // enough space in the style itself, including the heavier Linux font.
+    applyDelay->setStyleSheet("min-width: 4em; padding: 3px 4px;");
     entry->addWidget(applyDelay);
     layout->addLayout(entry);
     connect(delay,&QLineEdit::returnPressed,applyDelay,&QPushButton::click);
