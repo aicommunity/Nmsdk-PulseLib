@@ -59,6 +59,47 @@ QJsonObject NeuronLabWorkspace::portalState() const{
                              {"point",portalRun.point},{"points",portalRun.points}};
     return state;
 }
+QJsonObject NeuronLabWorkspace::portalCommand(const QJsonObject& request){
+    const auto fail=[](const QString& code){return QJsonObject{{"ok",false},{"error",code}};};
+    // The presence endpoint owns the instance ID and command receipts. Only
+    // this GUI thread can validate the current project, child and controls.
+    const auto action=request.value("action").toString();
+    const auto id=request.value("id").toString();
+    const auto instance=id.toULongLong();
+    const bool readingStatus=action=="labStatus";
+    if(QThread::currentThread()!=thread()||!instance||QString::number(instance)!=id||
+       request.value("pid")!=QString::number(QCoreApplication::applicationPid())||
+       request.size()!=(readingStatus?5:7))return fail("unavailable");
+    if(stack->currentWidget()!=work||model.file.isEmpty())return fail("lab_unavailable");
+    if(request.value("project")!=portalProject)return fail("project_changed");
+    if(portalRun.id.isEmpty()||request.value("runId")!=portalRun.id)return fail("run_changed");
+    if(portalRun.hz<=0||portalRun.point||series.index>=0)return fail("unsupported_model");
+    auto run=portalState().value("run").toObject();
+    if(!readingStatus){
+        const auto token=request.value("command").toString();
+        const QUuid uuid(token);
+        if(uuid.isNull()||uuid.toString(QUuid::WithoutBraces)!=token)return fail("unavailable");
+        if(request.value("control")!=portalRun.control)return fail("revision_conflict");
+        const auto phase=run.value("phase").toString();
+        if(!process||process->state()==QProcess::NotRunning||requestedStop||phase=="stopping")
+            return fail("invalid_transition");
+        if(action=="labStep"||action=="labResume"){
+            if(phase!="paused"||busy||atEnd())return fail("invalid_transition");
+            resumeWorker(action=="labStep",{},token);
+        }else if(action=="labPause"){
+            if(phase!="running")return fail("invalid_transition");
+            pauseWorker(token);
+        }else if(action=="labCancel"){
+            if(phase!="starting"&&phase!="running"&&phase!="pausing"&&phase!="paused")
+                return fail("invalid_transition");
+            stopWorker(token);
+        }else return fail("unavailable");
+        run=portalState().value("run").toObject();
+    }
+    return {{"ok",true},{"project",portalProject},{"runId",portalRun.id},{"control",portalRun.control},
+            {"command",portalRun.command},{"actor",portalRun.command.isEmpty()?"desktop":"portal"},
+            {"phase",run.value("phase")},{"ticks",portalRun.ticks},{"hz",portalRun.hz},{"childPid",run.value("pid")}};
+}
 void NeuronLabWorkspace::setupWork(){
     auto l=new QVBoxLayout(work);l->setContentsMargins(4,2,4,0);l->setSpacing(2);
     tool=new QWidget;auto bar=new QHBoxLayout(tool);bar->setContentsMargins(0,0,0,0);bar->setSpacing(4);
@@ -73,10 +114,7 @@ void NeuronLabWorkspace::setupWork(){
     play->setText(trLab("Продолжить","Resume"));
     play->setMinimumWidth(qMax(80,play->sizeHint().width()));
     play->setText(trLab("Пуск","Run"));
-    pause=button(bar,trLab("Пауза","Pause"),[this]{
-        paused=true;buttons();
-        setStatus(busy?trLab("Пауза · ожидаем текущий блок…","Pausing · waiting for the current block…"):trLab("Пауза","Paused"));
-    },"pause");
+    pause=button(bar,trLab("Пауза","Pause"),[this]{pauseWorker({});},"pause");
     pause->setToolTip(trLab("Приостановить после текущего блока отсчётов. Для остановки на событии используйте «До…».",
                            "Pause after the current sample block. Use Until… to stop on an event."));
     step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
@@ -264,6 +302,7 @@ void NeuronLabWorkspace::setupWork(){
     });
     connect(cmp.overlay,&QCheckBox::toggled,this,[this]{metrics();});
     connect(duration,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double stop){
+        if(process)invalidateControl();
         if(!process&&stop>0 && series.index<0){cmp.right->setValue(stop);if(cmp.left->value()>=stop)cmp.left->setValue(0);}
     });
     connect(rate,qOverload<int>(&QSpinBox::valueChanged),this,[this](int hz){if(!model.file.isEmpty()&&model.hz!=hz)guard([&]{change([&](Project& m){m.hz=hz;});});});
@@ -519,16 +558,30 @@ void NeuronLabWorkspace::clearRun(){
     replay.stop();diagram->setAssembled({});record={};directory.clear();time->clear();cpu=0;packet=256;stage.clear();
     if(plot)plot->resetRanges();
 }
+void NeuronLabWorkspace::pauseWorker(const QString& command){
+    if(!process||paused||requestedStop)return;
+    portalRun.accept(command);
+    paused=true;buttons();
+    setStatus(busy?trLab("Пауза · ожидаем текущий блок…","Pausing · waiting for the current block…"):trLab("Пауза","Paused"));
+}
+void NeuronLabWorkspace::resumeWorker(bool one,const QString& stopAt,const QString& command){
+    // Never fall back to launch() if this consumer no longer owns a child.
+    if(!process||!paused||requestedStop)return;
+    portalRun.accept(command);
+    single=one;edge=stopAt;paused=false;replay.stop();
+    buttons();if(!busy)nextBlock();
+}
 void NeuronLabWorkspace::launch(QString mode,QString folder){
     require(!model.file.isEmpty()&&(!process||(paused&&!requestedStop)),trLab("Нет доступной модели","No ready project"));
-    single=mode=="step";edge.clear();requestedStop=false;
-    if(mode=="input")edge=cmp.input->currentText();
+    QString stopAt;
+    if(mode=="input")stopAt=cmp.input->currentText();
     if(mode=="edge"){
-        require(current().spikes(channel()),trLab("Выберите сигнал разряда","Select a spike channel"));edge=cmp.signal->currentText();
+        require(current().spikes(channel()),trLab("Выберите сигнал разряда","Select a spike channel"));stopAt=cmp.signal->currentText();
     }
-    if(mode=="input"||mode=="edge")require(!edge.isEmpty(),"Select a channel");
+    if(mode=="input"||mode=="edge")require(!stopAt.isEmpty(),"Select a channel");
+    if(process)return resumeWorker(mode=="step",stopAt,{});
+    single=mode=="step";edge=stopAt;requestedStop=false;
     paused=false;replay.stop();
-    if(process){buttons();if(!busy)nextBlock();return;}
     if(series.index<0&&changed){
         auto draft=home()+"/Draft-"+stamp();
         model.publish(draft+"/model");
@@ -540,7 +593,7 @@ void NeuronLabWorkspace::launch(QString mode,QString folder){
     stage=cmp.signal->currentText();setStatus(trLab("Сборка модели…","Building model…"));
     process=new QProcess(this);auto env=QProcessEnvironment::systemEnvironment();
     portalRun.id=QUuid::createUuid().toString(QUuid::WithoutBraces);
-    portalRun.phase="starting";
+    portalRun.transition("starting");
     portalRun.hz=model.hz;
     if(series.index>=0){
         portalRun.point=series.index+1;
@@ -577,8 +630,12 @@ static bool collectExitedWorker(QProcess* worker){
 }
 #endif
 void NeuronLabWorkspace::cancel(){
+    stopWorker({});
+}
+void NeuronLabWorkspace::stopWorker(const QString& command){
     if(!process||requestedStop)return;
     portalRun.phase="stopping";
+    portalRun.accept(command);
     requestedStop=true;paused=true;
     buttons();setStatus({});
     process->write("stop\n");process->closeWriteChannel();
@@ -598,24 +655,27 @@ void NeuronLabWorkspace::cancel(){
         worker->kill();
     });
 }
+bool NeuronLabWorkspace::atEnd() const{
+    return record.count()&&record.val(record.count()-1,1)>=duration->value()/1000.-1e-12;
+}
 void NeuronLabWorkspace::nextBlock(){
     if(!process||requestedStop||busy||paused)return;
-    if(record.count()&&record.val(record.count()-1,1)>=duration->value()/1000.-1e-12){
-        portalRun.phase="stopping";
+    if(atEnd()){
+        portalRun.transition("stopping");
         process->write("stop\n");process->closeWriteChannel();return;
     }
     int count=single||!record.count()?1:packet;
     if(speed->currentIndex()&&series.index<0)count=qMax(1,qMin(count,int(.032*model.hz/std::pow(10.,speed->currentIndex()-1))));
     auto idx=record.col(edge);
     if(idx>=2&&record.customEdge(idx))count=1;
-    if(record.count()&&!edge.isEmpty()&&idx<2){paused=true;setStatus(trLab("Канал не записан","Missing channel"));buttons();return;}
+    if(record.count()&&!edge.isEmpty()&&idx<2){paused=true;invalidateControl();setStatus(trLab("Канал не записан","Missing channel"));buttons();return;}
     busy=true;process->write(QString("%1 %2 %3\n").arg(count).arg(duration->value()*.001,0,'g',15).arg(idx).toUtf8());
 }
 void NeuronLabWorkspace::lines(){
     while(process&&process->canReadLine()){
         auto line=process->readLine().trimmed();
         if(line.startsWith("LAB READY")){
-            if(portalRun.phase=="starting")portalRun.phase="running";
+            if(portalRun.phase=="starting")portalRun.transition("running");
             busy=false;nextBlock();continue;
         }
         if(!line.startsWith("LAB DATA ")){stderrText=(stderrText+"\n"+QString::fromLocal8Bit(line)).right(2500);continue;}
@@ -664,8 +724,8 @@ void NeuronLabWorkspace::lines(){
            .arg(num(now*1e3)).arg(total).arg(num((now-record.val(total-1,0))*1e6)).arg(model.hz).arg(num(clock.elapsed()*.001,4))
            .arg(qMin(100,int(100000*now/duration->value()))));
         if(requestedStop){setStatus({});continue;}
-        if(now>=duration->value()/1000.-1e-12){
-            portalRun.phase="stopping";
+        if(atEnd()){
+            portalRun.transition("stopping");
             process->write("stop\n");process->closeWriteChannel();continue;
         }
         const int edgeColumn=record.col(edge);
@@ -673,6 +733,8 @@ void NeuronLabWorkspace::lines(){
         if(edgeColumn>=2&&record.customEdge(edgeColumn))
             hit=record.crossing(total-1,edgeColumn);
         if(single||hit)paused=true;
+        // Only a confirmed boundary changes the revision, not every packet.
+        if(paused)invalidateControl();
         QString phase=paused?trLab("Пауза","Paused"):trLab("Расчёт","Running");
         if(series.index>=0)phase+=QString(" %1 / %2").arg(series.index+1).arg(series.plan["points"].toArray().size());
         if(cpu>0)phase+=QString(" · %1 µs / %2 · %3 Hz").arg(num(double(cpu)/total/1e3,4)).arg(trLab("такт","tick")).arg(num(1e9*total/cpu,5));
@@ -683,12 +745,13 @@ void NeuronLabWorkspace::lines(){
     }
 }
 void NeuronLabWorkspace::finish(bool ok){
-    portalRun.phase="stopping";
+    portalRun.transition("stopping");
     process->deleteLater();process=nullptr;paused=busy=false;buttons();
     guard([&]{
         // undo() and series restoration both clear the plotted trace. Keep
         // the acknowledged count of this worker, unless a new one took over.
         auto last=portalRun;
+        last.advance();
         last.phase="failed";
         auto publish=qScopeGuard([&]{
             if(portalRun.id.isEmpty()||portalRun.id==last.id)portalRun=last;

@@ -12,6 +12,7 @@ class NeuronLabMainWindow final:public QMainWindow,public scenarios::IScenario {
 public:
     NeuronLabMainWindow();
     QJsonObject portalState() const;
+    QJsonObject portalCommand(const QJsonObject& request);
     QMainWindow* mainWindow() override{return this;}
     bool activate(const scenarios::ScenarioContext&) override;
     void suspend() override;
