@@ -657,6 +657,7 @@ void NeuronLabWorkspace::openPoint(int i){
     channelSettings=settings;editor.watch->setText(meta.value("keys").toString(saved.value("keys").toString()));
     duration->setValue(series.plan["duration"].toDouble(duration->value()));
     t.origin=trLab("Точка серии","Series point")+" "+QString::number(i+1);
+    portalRun={};
     diagram->reset();model=p;record=t;directory=folder;rebuild(selection);
     if(QFile::exists(folder+"/assembled.xml"))diagram->setAssembled(Project::parse(load(folder+"/assembled.xml")));
     bindTrace();series.rows->selectRow(i);buttons();

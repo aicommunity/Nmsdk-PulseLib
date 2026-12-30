@@ -92,6 +92,9 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
     help->addAction(trLab("Нейронные эксперименты (F1)","Neuron experiments (F1)"),this,[manual]{manual->open();});
     help->addAction(trLab("Все разделы NeuroModeler","All NeuroModeler guides"),this,[manual]{manual->open("index.html");});
 }
+QJsonObject NeuronLabMainWindow::portalState() const{
+    return workspace->portalState();
+}
 bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
     context=ctx;
     if(first){first=false;if(!restoreGeometry(workspace->prefs.value("geometry").toByteArray()))showMaximized();}
