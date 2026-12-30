@@ -30,6 +30,7 @@ public:
     const PatternDataset& data() const { return dataset; }
     void setStep(double seconds);
     void setDirectory(const QString& path) { directory=path; }
+    void setProjectDirectory(const QString& path) { projectDirectory=path; }
     std::vector<int> selection() const;
     void selectRows(const std::vector<int>& rows);
     void openFile(const QString& path, bool raw=false);
@@ -53,7 +54,7 @@ private:
     void changeSpike(int input,double value);
     bool detach(const SpikePattern&);
     bool eventFilter(QObject*,QEvent*) override;
-    QString directory;
+    QString directory,projectDirectory;
     double step=.0005;
     double scale() const;
     std::string uniqueId(QString prefix) const;

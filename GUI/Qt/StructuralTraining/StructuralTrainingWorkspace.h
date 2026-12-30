@@ -20,6 +20,8 @@ class StructuralTrainingWorkspace : public UVisualControllerWidget, public IComp
     Q_OBJECT
 public:
     explicit StructuralTrainingWorkspace(QWidget* parent, RDK::UApplication* app);
+    // The accessible name is localized. Persistence requires a stable XML tag.
+    std::string GetName() override {return "StructuralTraining";}
     void setComponentContext(const UComponentGuiContext& context) override;
     void refreshFromModel(bool force) override;
     QString componentGuiId() const override;

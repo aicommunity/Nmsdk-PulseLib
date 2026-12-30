@@ -5,6 +5,7 @@
 #include <QMimeData>
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -413,7 +414,17 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     auto* actSave=action(trText("Сохранить набор…","Save dataset…"),[this] {
         require(!dataset.rows.empty(),trText("Таблица паттернов пуста","Pattern table is empty"));
         auto path=QFileDialog::getSaveFileName(this,trText("Набор","Dataset"),"patterns.json","JSON (*.json);;CSV (*.csv);;TSV (*.tsv)");
-        if(!path.isEmpty()) writeFile(path,path.endsWith(".json",Qt::CaseInsensitive)?
+        if(path.isEmpty())return;
+        if(!projectDirectory.isEmpty()){
+            const QFileInfo target(path);
+            for(const auto* name:{"patterns.json","training-settings.json"}){
+                const QFileInfo owned(QDir(projectDirectory).filePath(name));
+                require(target!=owned && !(target.dir()==owned.dir() && target.fileName()==owned.fileName()),
+                        trText("Для этого файла используйте сохранение проекта. Для экспорта выберите другое имя.",
+                               "Use Save project for this file. Choose a different name for export."));
+            }
+        }
+        writeFile(path,path.endsWith(".json",Qt::CaseInsensitive)?
             QJsonDocument(encodeDataset(dataset)).toJson():tabular(dataset,1.,path.endsWith(".csv")?',':'\t'));
     });
     menu->addSeparator();
