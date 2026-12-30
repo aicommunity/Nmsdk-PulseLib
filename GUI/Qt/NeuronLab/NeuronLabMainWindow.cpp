@@ -119,19 +119,84 @@ void NeuronLabMainWindow::suspend(){
     workspace->diagram->popout(false);
     workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());hide();
 }
+namespace {
+QWidget* visibleHost(QWidget* lab){
+    if(auto* active=QApplication::activeWindow();active&&active->isVisible())return active;
+    if(lab->isVisible())return lab;
+    for(auto* w:QApplication::topLevelWidgets())
+        if(w->isVisible()&&qobject_cast<QMainWindow*>(w))return w;
+    return nullptr;
+}
+bool exitDialog(QWidget* lab,const QString& message,bool question){
+    QDialog panel(visibleHost(lab));
+    panel.setObjectName(question?"labExitQuestion":"labExitWarning");
+    panel.setWindowTitle(labScenario().title);
+    panel.setWindowFlag(Qt::WindowContextHelpButtonHint,false);
+    auto* layout=new QVBoxLayout(&panel);
+    layout->setContentsMargins(18,16,18,16);
+    layout->setSpacing(18);
+    auto* label=new QLabel(&panel);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    label->setMinimumWidth(390);
+    label->setText(message);
+    layout->addWidget(label);
+    auto* controls=new QDialogButtonBox(&panel);
+    layout->addWidget(controls);
+    if(question){
+        auto* yes=controls->addButton(QDialogButtonBox::Yes);
+        yes->setAutoDefault(false);
+    }
+    auto* back=controls->addButton(question?QDialogButtonBox::No:QDialogButtonBox::Ok);
+    back->setDefault(true);
+    back->setFocus();
+    QObject::connect(controls,&QDialogButtonBox::accepted,&panel,&QDialog::accept);
+    QObject::connect(controls,&QDialogButtonBox::rejected,&panel,&QDialog::reject);
+    return panel.exec()==QDialog::Accepted;
+}
+}
 bool NeuronLabMainWindow::canExit(){
-    if(workspace->process && QMessageBox::question(this,windowTitle(),trLab("Остановить расчёт перед выходом?","Stop calculation before exiting?"))!=QMessageBox::Yes)return false;
-    bool saved=false;
-    workspace->guard([&]{workspace->saveDraft();saved=true;});
-    if(!saved)return false;
-    workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());
-    return true;
+    auto& w=*workspace;
+    if(w.checkingExit)return false;
+    QScopedValueRollback<bool> checking(w.checkingExit,true);
+    w.exitError.clear();
+    try{
+        if(w.process){
+            const auto project=w.portalProject,run=w.portalRun.id;
+            const auto seriesFolder=w.series.index>=0?w.series.folder:QString();
+            const auto prompt=seriesFolder.isEmpty()
+                ?trLab("Остановить расчёт перед выходом?","Stop calculation before exiting?")
+                :trLab("Остановить серию экспериментов перед выходом?","Stop the experiment series before exiting?");
+            if(!exitDialog(this,prompt+"\n\n"+trLab("Лаборатория сохранит подтверждённые отсчёты.",
+                                                   "The laboratory will save the acknowledged samples."),true))return false;
+            // The modal event loop may have finished the worker, or moved
+            // on to another point of the same series. Consent is not global.
+            require(project==w.portalProject&&(run==w.portalRun.id||
+                    (!seriesFolder.isEmpty()&&seriesFolder==w.series.folder&&(!w.process||w.series.index>=0))),
+                    trLab("В лаборатории сменился эксперимент.","The laboratory experiment has changed."));
+        }
+        require(w.exitError.isEmpty(),w.exitError);
+        w.retryArchives();
+        w.saveDraft();
+        w.finishForExit();
+        require(w.exitError.isEmpty(),w.exitError);
+        w.saveLayout();w.prefs.setValue("geometry",saveGeometry());
+        return true;
+    }catch(const std::exception& e){
+        const auto message=trLab("Выход отменён. Устраните причину и повторите выход для сохранения эксперимента.",
+                                 "Exit cancelled. Fix the problem and try exiting again to save the experiment.")
+                          +"\n\n"+QString::fromUtf8(e.what());
+        w.setStatus(message);
+        exitDialog(this,message,false);
+        return false;
+    }
 }
 void NeuronLabMainWindow::closeEvent(QCloseEvent* e){e->ignore();if(context.exit)context.exit();}
 void NeuronLabWorkspace::guard(std::function<void()> f){
     try{f();}catch(const std::exception& e){
         setStatus(QString::fromUtf8(e.what()));
-        if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST"))QMessageBox::warning(this,labScenario().title,QString::fromUtf8(e.what()));
+        if(checkingExit)exitError=QString::fromUtf8(e.what());
+        else if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST"))QMessageBox::warning(visibleHost(window()),labScenario().title,QString::fromUtf8(e.what()));
         else qWarning()<<e.what();
     }
 }

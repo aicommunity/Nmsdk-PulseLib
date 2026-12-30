@@ -141,6 +141,21 @@ class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogP
     void resumeWorker(bool one,const QString& stopAt,const QString& command);
     void pauseWorker(const QString& command);
     void stopWorker(const QString& command);
+    // A series may restore its base model immediately after a failed write.
+    // Retry from the finished point itself, independently of the visible edit.
+    struct RunArchive {
+        QString id,phase,dir;
+        QJsonObject meta;
+        Project active,base;
+        Trace samples,comparison;
+        void publish(bool retry=false) const;
+    };
+    QList<RunArchive> unpublished;
+    bool checkingExit=false,drainingForExit=false;
+    QString exitError;
+    void archiveRun();
+    void retryArchives();
+    void finishForExit();
 public:
     QJsonObject portalState() const;
     // A test workspace must not inherit another scenario's last diagram or
