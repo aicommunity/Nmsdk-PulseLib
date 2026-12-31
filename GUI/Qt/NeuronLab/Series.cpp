@@ -234,9 +234,16 @@ void NeuronLabWorkspace::setupSeries(){
     connect(s.repeats,qOverload<int>(&QSpinBox::valueChanged),this,[updatePreview]{updatePreview();});
     s.refreshPreview=updatePreview;updatePreview();
     auto h=line(l);
-    button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries")->setProperty("helpTopic","neuron-lab.html#series");
-    button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries")->setProperty("helpTopic","neuron-lab.html#series");
-    button(h,trLab("Повтор точки","Repeat point"),[this]{openPoint(series.rows->currentRow());launch();},"repeatPoint")
+    button(h,trLab("Начать","Start"),[this]{startSeries(isVisible());},"startSeries")->setProperty("helpTopic","neuron-lab.html#series");
+    button(h,trLab("Продолжить","Continue"),[this]{
+        if(isVisible())practice.series.resume(series.plan);
+        runPoint();
+    },"continueSeries")->setProperty("helpTopic","neuron-lab.html#series");
+    button(h,trLab("Повтор точки","Repeat point"),[this]{
+        const int row=series.rows->currentRow();
+        openPoint(row);launch();
+        if(isVisible()&&process)observe([&]{practice.series.repeating(series.plan,row,portalRun.id,model);});
+    },"repeatPoint")
         ->setProperty("helpTopic","neuron-lab.html#points");
     // Keep the recorded conditions readable even when a channel path has no spaces.
     // Use a selectable, wrapping caption without a second scroll area.
@@ -298,7 +305,10 @@ void NeuronLabWorkspace::setupSeries(){
     });
     s.chart=new SeriesChart(*this);l->addWidget(s.chart,2);
     connect(s.rows,&QTableWidget::currentCellChanged,this,[this]{series.chart->update();});
-    connect(s.rows,&QTableWidget::cellDoubleClicked,this,[this](int i,int){guard([&]{openPoint(i);});});
+    connect(s.rows,&QTableWidget::cellDoubleClicked,this,[this](int i,int){guard([&]{
+        openPoint(i);
+        if(isVisible())observe([&]{practice.series.opened(series.plan,i,record);});
+    });});
     connect(s.preset,qOverload<int>(&QComboBox::activated),this,[this]{guard([this]{seriesPreset();});});
 }
 void NeuronLabWorkspace::seriesPreset(){
@@ -495,7 +505,7 @@ void NeuronLabWorkspace::restoreSeriesChannels(){
     cmp.left->setValue(plan["start"].toDouble()*1000);
     cmp.right->setValue(plan["end"].toDouble()*1000);
 }
-void NeuronLabWorkspace::startSeries(){
+void NeuronLabWorkspace::startSeries(bool fromToolbar){
     auto& s=series;
     require(!process,trLab("Дождитесь окончания расчёта.","Wait until the run finishes."));
     const auto issue=seriesPlanIssue();require(issue.isEmpty(),issue);
@@ -523,6 +533,8 @@ void NeuronLabWorkspace::startSeries(){
         {"unit",responseIndex>=2?current().unit(responseIndex):QString("pulse")},{"id",planId},
         {"start",left()},{"end",qMin(right(),duration->value()/1000.)},{"duration",duration->value()},{"points",rows},
         {"kind",s.kind->currentIndex()},{"xs",s.xs->text()},{"ys",s.ys->text()},{"repeats",s.repeats->value()}};
+    observe([&]{practice.series.begin(fromToolbar&&s.preset->currentIndex()==0&&
+        practice.initialSeries(original,model),s.plan);});
     seriesRows();runPoint();
 }
 void NeuronLabWorkspace::seriesRows(){
@@ -577,6 +589,7 @@ void NeuronLabWorkspace::runPoint(){
     data["state"]=trLab("Серия","Series");
     data["column"]=s.plan["channel"];data["reference"]=s.plan["reference"];data["stimulus"]=s.plan["stimulus"];
     save(s.folder+"/experiment.json",QJsonDocument(data).toJson());
+    practice.series.committed(s.plan);
     bool remaining=false;
     for(int i=0;i<list.size();++i)if(!list[i].toObject()["done"].toBool()){
         // An already completed point must reach the manifest even if the
@@ -592,6 +605,7 @@ void NeuronLabWorkspace::runPoint(){
         model=base;duration->setValue(s.plan["duration"].toDouble());rebuild(selection);
         s.index=i;s.rows->selectRow(i);
         try{launch({},s.folder+"/"+QString::number(i)+"-"+stamp());}catch(...){s.index=-1;throw;}
+        if(process)observe([&]{practice.series.launched(s.plan,i,portalRun.id,model);});
         return;
     }
     model.open(s.folder+"/model/project.ini");rebuild(selection);clearRun();
@@ -602,6 +616,7 @@ void NeuronLabWorkspace::runPoint(){
 void NeuronLabWorkspace::pointFinished(bool ok){
     auto& s=series;int i=s.index;s.index=-1;
     if(!ok){
+        practice.series.interrupted(s.plan,i,portalRun.id,requestedStop);
         if(!s.folder.isEmpty() && QFile::exists(s.folder+"/model/project.ini")){
             // The interrupted point has its own archive. Never leave its trace,
             // directory or assembled graph attached to the restored base model.
@@ -631,7 +646,9 @@ void NeuronLabWorkspace::pointFinished(bool ok){
             trLab("Нет отсчётов в окне.","No samples in the window.");
     }
     point["folder"]=QFileInfo(directory).fileName();point["done"]=true;
-    list[i]=point;s.plan["points"]=list;seriesRows();
+    list[i]=point;s.plan["points"]=list;
+    observe([&]{practice.series.done(s.plan,i,portalRun.id,model,record);});
+    seriesRows();
     // Commit this result before returning to the event loop: a queued open or
     // save can otherwise see an incomplete manifest or replace the active plan.
     // The next point starts a new asynchronous process, so this does not recurse.

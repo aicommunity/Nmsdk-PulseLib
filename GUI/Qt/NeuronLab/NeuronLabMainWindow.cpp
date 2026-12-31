@@ -79,7 +79,11 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
         workspace->guard([this]{
             if(workspace->process)return;
             auto dest=QFileDialog::getExistingDirectory(this,labScenario().title,home());
-            if(!dest.isEmpty())workspace->archive(dest+"/NeuronLab-"+stamp(),trLab("Экспорт","Export"));
+            if(!dest.isEmpty()){
+                const auto folder=dest+"/NeuronLab-"+stamp();
+                workspace->archive(folder,trLab("Экспорт","Export"));
+                if(isVisible())workspace->observe([&]{workspace->practice.copied(folder,workspace->record);});
+            }
         });
     });
     UContextHelp::assign("neuron-lab.html#archive",{saveCopy,exportArch});
@@ -102,6 +106,9 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
         ->setProperty("helpTopic","neuron-lab.html#help");
     help->addAction(trLab("Все разделы NeuroModeler","All NeuroModeler guides"),this,[manual]{manual->open("index.html");})
         ->setProperty("helpTopic","neuron-lab.html#help");
+}
+QJsonArray NeuronLabMainWindow::courseEvidence() const{
+    return workspace->practice.evidence();
 }
 QJsonObject NeuronLabMainWindow::portalState() const{
     return workspace->portalState();
@@ -235,7 +242,7 @@ void NeuronLabWorkspace::setupCatalog(){
         ->setProperty("helpTopic","neuron-lab.html#open");
     button(actions,trLab("Открыть…","Open…"),[this]{
         auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"NeuroModeler (*.ini *.xml *.json *.csv *.tsv *.txt *.log);;* (*)");
-        if(!f.isEmpty())openFile(f);
+        if(!f.isEmpty())openStudy(f);
     },"open")->setProperty("helpTopic","neuron-lab.html#open");
     c.recentButton=button(actions,trLab("Мои исследования","My research"),[this]{
         recent();
@@ -262,10 +269,13 @@ void NeuronLabWorkspace::recent(){
     if(catalog.kind && catalog.kind->currentIndex()==4)catalog.refreshCatalog();
 }
 void NeuronLabWorkspace::openCatalogExperiment(const QJsonObject& entry,QString topicId){
-    Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());
+    QByteArray sourceDigest;
+    Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString(),
+                     entry["name"]=="Fig5"?&sourceDigest:nullptr);
     // Start from the article so its measurement window is applied and
     // switching the diagram off returns to the same explanation.
     attach(p,entry,{},4);
+    practice.opened(sourceDigest,portalLabel=="Fig5");
     int lesson=article.lesson->findData(topicId);
     if(lesson>=0 && lesson!=article.lesson->currentIndex()){
         article.lesson->setCurrentIndex(lesson);

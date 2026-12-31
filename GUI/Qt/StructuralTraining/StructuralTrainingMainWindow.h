@@ -21,6 +21,10 @@ public:
     void suspend() override;
     bool canExit() override;
     void openExperiment(const QString& directory);
+    QJsonArray courseEvidence() const {
+        if(!work || stack->currentWidget()!=work || !work->isVisible() || !sameOpening())return {};
+        return work->courseEvidence();
+    }
 protected:
     void closeEvent(QCloseEvent*) override;
 private:

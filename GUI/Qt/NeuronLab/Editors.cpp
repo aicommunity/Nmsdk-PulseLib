@@ -240,6 +240,7 @@ void NeuronLabWorkspace::setupEditor(){
         if(j!=1)return;
         auto id=ed.props->item(i,0)->data(Qt::UserRole).toString(),val=ed.props->item(i,1)->text().trimmed().replace(',','.');
         QTimer::singleShot(0,this,[=]{guard([&]{
+            const auto previous=model;
             change([&](Project& p){
                 auto path=id.section('.',0,-2),key=id.section('.',-1);
                 auto x=node(p.model,path).firstChildElement("Parameters").firstChildElement(key);
@@ -247,6 +248,7 @@ void NeuronLabWorkspace::setupEditor(){
                 for(auto v:val.simplified().split(' '))validNumber(key,v,x.attribute("Type"));
                 p.set(id,val);if(ed.pair->isChecked())synchronize(p,path,key,val);
             });
+            if(isVisible())observe([&]{practice.changed(id,previous,model);});
         });properties();});
     });
 }

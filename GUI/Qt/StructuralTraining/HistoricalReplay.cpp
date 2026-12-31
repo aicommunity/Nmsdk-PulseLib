@@ -40,6 +40,23 @@ QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,QJsonArray&
     return stages;
 }
 }
+const SavedExperiment* StructuralTrainingWorkspace::practiceExperiment() const {
+    // At the sixth native Stage boundary only. Archive browsing and the
+    // separate console series can never establish this live pause.
+    if(!nativeRunning || !paused || nativeUntil!=2 || !session || consoleProcess ||
+       protocol->currentData()!="native" || currentRun<0 || currentRun!=liveRun ||
+       currentRun>=int(runs.size()) || !epochBits.isEmpty())return nullptr;
+    const auto& run=runs.at(currentRun);
+    if(run.study.value("name")!="Iris2022" || run.result.config.compatibility!=2 ||
+       run.stages.size()!=6 || run.checks.size()!=900 || run.result.complete)return nullptr;
+    return &run;
+}
+
+QJsonArray StructuralTrainingWorkspace::courseEvidence() const {
+    const auto* run=practiceExperiment();
+    return run?irisPractice.evidence(QString::fromStdString(run->result.id),run->stages):QJsonArray{};
+}
+
 void StructuralTrainingWorkspace::setupComparison(){
     if(comparisonPage)return;
     comparisonPage=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
@@ -179,6 +196,13 @@ void StructuralTrainingWorkspace::setupComparison(){
     connect(comparisonPage->table,&QTableWidget::cellClicked,this,[this,describe](int row,int){
         sampleStage->setValue(row+1);describe();
     });
+    const auto observe=[this](int row,int column){
+        const auto* run=practiceExperiment();
+        if(!run || !allColumns->isChecked() || !allColumns->isVisible())return;
+        irisPractice.inspect(*comparisonPage->table,row,column,QString::fromStdString(run->result.id),run->stages);
+    };
+    connect(comparisonPage->table,&QTableWidget::cellClicked,this,observe);
+    connect(comparisonPage->table,&QTableWidget::cellActivated,this,observe);
     connect(show,&QPushButton::clicked,this,[this]{guard([this]{
         require(currentRun>=0,trText("Выбери запуск","Select a run"));
         const auto& saved=runs.at(currentRun);
@@ -316,6 +340,7 @@ void StructuralTrainingWorkspace::startHistorical(int until){
         monitor->resetRanges();progress->setValue(0);
         stageProgress=trText("Этапов 0/%1","Stages 0/%1").arg(entry["stages"].toInt());
         addRun();auto& run=runs.at(currentRun);
+        irisPractice.begin(entry,QString::fromStdString(run.result.id));
         run.result.pattern=key.toStdString();run.result.complete=false;
         run.conditions=actual;
         epochBits={};iteration={};nativeTrainingTime=0;
@@ -387,6 +412,13 @@ void StructuralTrainingWorkspace::tickHistorical(){
                     updateAnswer();
                 }
                 paused=true;timer->stop();controls();
+                if(stageDone && nativeUntil==2 && event.epoch==6 && !run.result.history.empty()){
+                    const auto& frames=run.result.history;
+                    const auto& structure=frames.back().structure;
+                    irisPractice.boundary(QString::fromStdString(run.result.id),run.stages,int(run.checks.size()),
+                                          run.study.value("primaryIterations").toInt(),int(frames.size()),
+                                          ints(structure.lengths),ints(structure.synapses));
+                }
                 if(event.primary)
                     setStatus("paused",trText("Пауза · первичное обучение · итерация %1 · %2 с",
                         "Paused · primary training · iteration %1 · %2 s").arg(r.history.size()).arg(num(session->elapsed())));
