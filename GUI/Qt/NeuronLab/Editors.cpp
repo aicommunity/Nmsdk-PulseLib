@@ -1,4 +1,5 @@
 #include "NeuronLabWorkspace.h"
+#include "UContextHelp.h"
 #include "../../../Core/NNeuronOde.h"
 #include "../../../../../Rdk/Deploy/Include/rdk_cpp_init.h"
 
@@ -162,6 +163,7 @@ QString cloneInhibitor(Project& p){return clonePart(p,"PGenerator",{},"Inhibitor
 void expandArticleProperties(Project& p){expandArticle(p);}
 void NeuronLabWorkspace::setupEditor(){
     auto l=panel(tabs,trLab("Модель","Model"));auto& ed=editor;
+    l->parentWidget()->setProperty("helpTopic","neuron-lab.html#model");
     auto searchable=[](QComboBox* box,const QString& placeholder){
         box->setEditable(true);
         box->setInsertPolicy(QComboBox::NoInsert);
@@ -192,6 +194,7 @@ void NeuronLabWorkspace::setupEditor(){
         int i=ed.props->currentRow();if(i<0)return;auto key=ed.props->item(i,0)->data(Qt::UserRole).toString();
         auto v=original.get(key);if(!v.isEmpty())change([&](Project& p){p.set(key,v);});
     });
+    UContextHelp::assign("neuron-lab.html#model",{undoBtn,redoBtn,resetAll,resetVal});
     resetVal->setToolTip(trLab("Вернуть выбранный параметр к исходному значению","Restore the selected parameter to its original value"));
     ed.action=combo({trLab("Копировать клетку или генератор","Duplicate cell or source"),trLab("Удлинить / добавить ветвь","Extend / branch"),
         trLab("Добавить участок сомы","Add soma section"),trLab("Добавить возбуждающий синапс","Add excitatory synapse"),
@@ -208,6 +211,7 @@ void NeuronLabWorkspace::setupEditor(){
     searchable(ed.dest,trLab("Цель…","Target…"));
     link->addWidget(ed.source);link->addWidget(new QLabel("→"));link->addWidget(ed.dest);
     l->addWidget(ed.linkRow);
+    UContextHelp::assign("neuron-lab.html#structure",{ed.action,ed.linkRow});
     auto syncActionMode=[this]{
         const bool binary=editor.action->currentIndex()>=6;
         editor.linkRow->setVisible(binary);
@@ -218,7 +222,8 @@ void NeuronLabWorkspace::setupEditor(){
         editor.targetNote->setToolTip(txt);
     };
     connect(ed.action,qOverload<int>(&QComboBox::currentIndexChanged),this,[syncActionMode]{syncActionMode();});
-    button(l,trLab("Применить к копии","Apply on copy"),[this]{transform();},"applyStructure");
+    button(l,trLab("Применить к копии","Apply on copy"),[this]{transform();},"applyStructure")
+        ->setProperty("helpTopic","neuron-lab.html#structure");
     ed.watch=new QLineEdit;ed.watch->setPlaceholderText(trLab("Доп. выходы через |","Additional outputs, separated by |"));l->addWidget(ed.watch);
     connect(ed.nodes,&QComboBox::currentTextChanged,this,[this,syncActionMode](QString key){
         if(editor.nodes->findText(key)<0)return;
@@ -410,6 +415,7 @@ public:
 }
 void NeuronLabWorkspace::setupStimulus(){
     auto l=panel(tabs,trLab("Стимул","Stimulus"));auto& s=stim;
+    l->parentWidget()->setProperty("helpTopic","neuron-lab.html#stimulus");
     s.source=combo();l->addWidget(s.source);
     auto form=new QFormLayout;l->addLayout(form);
     s.start=number(5);s.width=number(1,.0001);s.amplitude=number(1,-1000000);s.period=number(10);
@@ -422,9 +428,9 @@ void NeuronLabWorkspace::setupStimulus(){
     s.line=new Timeline(*this);
     button(buttons,trLab("Добавить","Append"),[&]{
         for(int i=0;i<s.count->value();++i)row(s.pulses,{num(s.start->value()+i*s.period->value(),15),num(s.width->value(),15),num(s.amplitude->value(),15)});
-    });
-    button(buttons,"−",[&]{s.pulses->removeRow(s.pulses->currentRow());s.line->update();});
-    button(buttons,trLab("Очистить","Clear"),[&]{s.pulses->setRowCount(0);s.line->update();});
+    })->setProperty("helpTopic","neuron-lab.html#stimulus");
+    button(buttons,"−",[&]{s.pulses->removeRow(s.pulses->currentRow());s.line->update();})->setProperty("helpTopic","neuron-lab.html#stimulus");
+    button(buttons,trLab("Очистить","Clear"),[&]{s.pulses->setRowCount(0);s.line->update();})->setProperty("helpTopic","neuron-lab.html#stimulus");
     l->addWidget(s.line);l->addWidget(wrap(trLab("Задано сверху, фронты записи снизу. Щелчок добавляет импульс.","Plan above, recorded edges below. Click to insert.")));
     l->addWidget(s.pulses,2);
     auto files=line(l);button(files,"CSV ↓",[&]{
@@ -434,16 +440,17 @@ void NeuronLabWorkspace::setupStimulus(){
             auto cols=raw.trimmed().split(QRegularExpression("[,;\\t]"));if(cols.size()!=3||cols.first().startsWith("t"))continue;
             row(s.pulses,cols);
         }
-    });
+    })->setProperty("helpTopic","neuron-lab.html#stimulus");
     button(files,"CSV ↑",[&]{
         auto f=QFileDialog::getSaveFileName(this,"CSV",home()+"/pulses.csv","*.csv");if(f.isEmpty())return;
         QByteArray data="t_ms,width_ms,amplitude\n";
         for(int i=0;i<s.pulses->rowCount();++i)for(int j=0;j<3;++j)data+=s.pulses->item(i,j)->text().toUtf8()+(j==2?"\n":",");
         save(f,data);
-    });
+    })->setProperty("helpTopic","neuron-lab.html#stimulus");
     auto* stimUndo=button(files,"↶",[this]{undo(false);},"undoStim");
+    stimUndo->setProperty("helpTopic","neuron-lab.html#stimulus");
     stimUndo->setFixedWidth(44);stimUndo->setToolTip(trLab("Отменить изменение стимула","Undo stimulus change"));
-    button(files,trLab("Применить","Apply"),[this]{applyStimulus();},"applyStim");
+    button(files,trLab("Применить","Apply"),[this]{applyStimulus();},"applyStim")->setProperty("helpTopic","neuron-lab.html#stimulus");
     connect(s.source,&QComboBox::currentTextChanged,this,[this]{readStimulus();});
     connect(s.pulses,&QTableWidget::cellChanged,this,[&]{s.line->update();});
     connect(duration,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[&]{s.line->update();});

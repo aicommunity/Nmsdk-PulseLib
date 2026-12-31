@@ -1,4 +1,5 @@
 #include "NeuronLabWorkspace.h"
+#include "UContextHelp.h"
 #include <QScopeGuard>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -104,9 +105,11 @@ void NeuronLabWorkspace::setupWork(){
     auto l=new QVBoxLayout(work);l->setContentsMargins(4,2,4,0);l->setSpacing(2);
     tool=new QWidget;auto bar=new QHBoxLayout(tool);bar->setContentsMargins(0,0,0,0);bar->setSpacing(4);
     back=button(bar,trLab("Каталог","Catalog"),[this]{showHome();},"home");
+    back->setProperty("helpTopic","neuron-lab.html#catalog");
     back->setShortcut(QKeySequence("Alt+Home"));
     back->setToolTip(trLab("Вернуться в каталог (Alt+Home)","Return to the catalog (Alt+Home)"));
     saveButton=button(bar,trLab("Сохранить","Save"),[this]{archive();},"archive");
+    saveButton->setProperty("helpTopic","neuron-lab.html#archive");
     reset=button(bar,trLab("Сброс","Reset"),[this]{clearRun();bindTrace();buttons();},"reset");
     play=button(bar,trLab("Пуск","Run"),[this]{launch();},"run");
     play->setStyleSheet("QPushButton:enabled{background:#087d79;color:white;border:1px solid #086966;border-radius:4px;padding:4px 14px;font-weight:bold;}");
@@ -119,21 +122,27 @@ void NeuronLabWorkspace::setupWork(){
                            "Pause after the current sample block. Use Until… to stop on an event."));
     step=button(bar,trLab("Шаг","Step"),[this]{launch("step");},"step");
     stop=button(bar,trLab("Стоп","Stop"),[this]{cancel();},"stop");
+    UContextHelp::assign("neuron-lab.html#run",{tool,reset,play,pause,step,stop});
     stop->setToolTip(trLab("Принять последний блок, остановить расчёт и сохранить полученную запись.",
                           "Receive the last block, stop the run and save the recorded samples."));
     auto until=new LabMenuButton(trLab("До…","Until…"));
+    until->setProperty("helpTopic","neuron-lab.html#until");
     until->setObjectName("untilMenu");
     auto commands=new QMenu(until);until->setMenu(commands);bar->addWidget(until);
-    commands->addAction(trLab("Фронт входа","Input edge"),this,[this]{guard([&]{launch("input");});});
-    commands->addAction(trLab("Разряд выбранного канала","Spike on selected channel"),this,[this]{guard([&]{launch("edge");});});
+    commands->addAction(trLab("Фронт входа","Input edge"),this,[this]{guard([&]{launch("input");});})
+        ->setProperty("helpTopic","neuron-lab.html#until");
+    commands->addAction(trLab("Разряд выбранного канала","Spike on selected channel"),this,[this]{guard([&]{launch("edge");});})
+        ->setProperty("helpTopic","neuron-lab.html#until");
     duration=number(400,.001,3600000,3);duration->setSuffix(" ms");duration->setToolTip(trLab("Остановить по модельному времени","Stop at model time"));
     rate=new QSpinBox;rate->setRange(1,10000000);rate->setSuffix(" Hz");
     bar->addWidget(duration);bar->addWidget(rate);
     speed=combo({trLab("Быстро","Fast"),"1×","0.1×","0.01×"});speed->setMinimumWidth(96);bar->addWidget(speed);
     auto report=new LabMenuButton(trLab("Отчёт","Export"));
+    report->setProperty("helpTopic","neuron-lab.html#export");
     report->setObjectName("exportMenu");
     auto formats=new QMenu(report);report->setMenu(formats);
-    for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});});
+    for(QString ext:{"HTML","PDF","CSV","Excel XML","SVG","PNG","project.ini"})formats->addAction(ext,this,[this,ext]{guard([&]{exportData(ext);});})
+        ->setProperty("helpTopic","neuron-lab.html#export");
     connect(formats,&QMenu::aboutToShow,this,[this,formats]{
         const bool hasModel=!model.file.isEmpty();
         const bool hasData=current().count()>0;
@@ -155,6 +164,7 @@ void NeuronLabWorkspace::setupWork(){
         if(diagram->parentWidget()==diagram->floating)diagram->popout(false);
         else view->setCurrentIndex(view->currentIndex()==5?previousView:5);
     },"showDiagram");
+    UContextHelp::assign("neuron-lab.html#views",{work,panelButton,diagramButton});
     diagramButton->setCheckable(true);
     diagramButton->setToolTip(trLab("Развернуть схему или вернуться к предыдущему виду","Open diagram or return to the previous view"));
     for(auto button:{diagramButton,panelButton})
@@ -165,6 +175,7 @@ void NeuronLabWorkspace::setupWork(){
     tabs->tabBar()->setStyleSheet("QTabBar::tab, QTabBar::tab:selected { padding-left: 6px; padding-right: 6px; }");
     setupEditor();setupStimulus();
     auto lesson=panel(tabs,trLab("Статья","Article"));
+    lesson->parentWidget()->setProperty("helpTopic","neuron-lab.html#article");
     article.lesson=combo();lesson->addWidget(article.lesson);
     article.text=new QTextBrowser;article.text->setOpenExternalLinks(true);article.text->setMinimumHeight(190);lesson->addWidget(article.text,1);
     connect(article.lesson,qOverload<int>(&QComboBox::activated),this,[this]{explain();});
@@ -181,15 +192,17 @@ void NeuronLabWorkspace::setupWork(){
         const auto key=card["name"].toString();
         require(card.value("kind")!="user"&&!findCard(key).isEmpty(),"No reference");
         setReference(assets()+"/References/"+key+".json");
-    },"articleReference");
+    },"articleReference")->setProperty("helpTopic","neuron-lab.html#article");
     button(evidence,"Simulink",[this]{
         require(!card["companion"].toObject().isEmpty(),trLab("Нет подтверждённого ряда Simulink","No matched Simulink series"));
         setReference(assets()+"/References/"+card["name"].toString()+"-sim.json");
-    },"matlab");
+    },"matlab")->setProperty("helpTopic","neuron-lab.html#article");
     auto* repeatBtn=button(lesson,trLab("Повторить расчёт","Repeat calculation"),[this]{if(!process)launch();},"repeatArticle");
+    repeatBtn->setProperty("helpTopic","neuron-lab.html#article");
     repeatBtn->setToolTip(trLab("Запустить расчёт текущей рабочей копии и сравнить с опорой","Run the working copy and compare with reference"));
     setupSeries();
     auto results=panel(tabs,trLab("Итоги","Results"));
+    results->parentWidget()->setProperty("helpTopic","neuron-lab.html#compare");
     cmp.results=grid({trLab("Показатель","Metric"),trLab("Значение","Value")});
     cmp.results->horizontalHeader()->resizeSection(0,200);cmp.results->setMinimumHeight(220);results->addWidget(cmp.results,3);
     cmp.coverage=wrap();cmp.coverage->setTextFormat(Qt::PlainText);cmp.coverage->setObjectName("comparisonCoverage");
@@ -204,12 +217,14 @@ void NeuronLabWorkspace::setupWork(){
     cmp.overlay=new QCheckBox(trLab("Опора","Reference"));cmp.overlay->setChecked(true);choose->addWidget(cmp.overlay);
     cmp.difference=new QCheckBox("Δ");choose->addWidget(cmp.difference);
     auto* lanesBtn=new LabMenuButton(trLab("Дорожки","Lanes"));
+    lanesBtn->setProperty("helpTopic","neuron-lab.html#lanes");
     lanesBtn->setObjectName("plotLanes");
     lanesBtn->setToolTip(trLab("Закрепить до 6 дорожек на графике или включить устойчивую ось Y","Pin up to 6 plot lanes or enable stable Y scaling"));
     auto* lanesMenu=new QMenu(lanesBtn);lanesBtn->setMenu(lanesMenu);
     connect(lanesMenu,&QMenu::aboutToShow,this,[this,lanesMenu]{
         lanesMenu->clear();
         auto* edit=lanesMenu->addAction(trLab("Настроить канал…","Configure channel…"),this,[this]{guard([this]{configureChannel();});});
+        edit->setProperty("helpTopic","neuron-lab.html#channel");
         edit->setObjectName("configureLane");
         edit->setEnabled(!process&&current().count());
         lanesMenu->addSeparator();
@@ -222,20 +237,23 @@ void NeuronLabWorkspace::setupWork(){
                 else if(plot->pinnedLanes.size()<6)plot->pinnedLanes.append(cur);
                 changed=true;plot->update();
             });
+            toggle->setProperty("helpTopic","neuron-lab.html#lanes");
             toggle->setEnabled(pinned || plot->pinnedLanes.size()<6);
         }
         if(!plot->pinnedLanes.isEmpty()){
             lanesMenu->addSeparator();
             for(const auto& ch:plot->pinnedLanes){
                 auto* a=lanesMenu->addAction("✓ "+ch,this,[this,ch]{plot->pinnedLanes.removeAll(ch);plot->update();changed=true;});
+                a->setProperty("helpTopic","neuron-lab.html#lanes");
                 a->setToolTip(trLab("Нажмите, чтобы открепить дорожку","Click to unpin lane"));
             }
             lanesMenu->addAction(trLab("Автоподбор дорожек","Automatic lanes"),this,[this]{
                 plot->pinnedLanes.clear();plot->update();changed=true;
-            });
+            })->setProperty("helpTopic","neuron-lab.html#lanes");
         }
         lanesMenu->addSeparator();
         auto* stable=lanesMenu->addAction(trLab("Устойчивая ось Y","Stable Y axis"));
+        stable->setProperty("helpTopic","neuron-lab.html#lanes");
         stable->setCheckable(true);stable->setChecked(plot->stableY);
         connect(stable,&QAction::toggled,this,[this](bool on){
             plot->stableY=on;plot->resetRanges();plot->update();changed=true;
@@ -254,11 +272,12 @@ void NeuronLabWorkspace::setupWork(){
         bindTrace();cmp.overlay->setChecked(true);
         setStatus(trLab("Текущий расчёт назначен опорой для сравнения","Current run pinned as reference"));
     },"pinReference");
+    cmp.pinRef->setProperty("helpTopic","neuron-lab.html#compare");
     cmp.pinRef->setToolTip(trLab("Назначить текущий расчёт опорой для сравнения следующих прогонов","Pin the current run as reference for comparing subsequent runs"));
     button(choices,trLab("Выбрать…","Choose…"),[this]{
         auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"*.json *.csv *.tsv *.log *.txt");
         if(!f.isEmpty())setReference(f);
-    },"chooseReference");
+    },"chooseReference")->setProperty("helpTopic","neuron-lab.html#compare");
     charts=new QSplitter(Qt::Vertical);body->addWidget(charts,1);scheme=new NeuronMonitorWidget(*this,true);
     plot=new NeuronMonitorWidget(*this,false);charts->addWidget(scheme);
     diagram=new NeuronLabDiagram(*this);charts->addWidget(diagram);diagram->hide();charts->addWidget(plot);
@@ -268,17 +287,26 @@ void NeuronLabWorkspace::setupWork(){
     // must not change the origin of the diagram or its toolbar.
     for(auto box:{cmp.group,cmp.signal,cmp.input,cmp.other})box->setMinimumWidth(48);
     body->addWidget(signalsBar);
+    cmp.other->setProperty("helpTopic","neuron-lab.html#compare");
+    cmp.input->setProperty("helpTopic","neuron-lab.html#until");
     info=new QLabel;info->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(info);
     connect(editor.watch,&QLineEdit::textChanged,this,[this]{if(!series.plan.isEmpty())series.refreshPreview();});
     for(auto* box:{series.metric,series.response})connect(box,&QComboBox::currentTextChanged,this,[this]{updateSeriesMetrics();});
     auto scrub=line(body);cursor=new QSlider(Qt::Horizontal);
-    button(scrub,"◀",[this]{moveEvent(-1);});scrub->addWidget(cursor,1);button(scrub,"▶",[this]{moveEvent(1);});
-    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process && cursor->maximum()>0){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}},"replayToggle");
+    button(scrub,"◀",[this]{moveEvent(-1);})
+        ->setProperty("helpTopic","neuron-lab.html#signals");
+    scrub->addWidget(cursor,1);
+    button(scrub,"▶",[this]{moveEvent(1);})
+        ->setProperty("helpTopic","neuron-lab.html#signals");
+    button(scrub,"▷ / Ⅱ",[this]{if(replay.isActive())replay.stop();else if(!process && cursor->maximum()>0){if(cursor->value()==cursor->maximum())cursor->setValue(0);replay.start(25);}},"replayToggle")
+        ->setProperty("helpTopic","neuron-lab.html#signals");
     limitsBar=new QWidget;body->addWidget(limitsBar);
+    UContextHelp::assign("neuron-lab.html#signals",{signalsBar,plot,cursor,limitsBar});
     auto limits=new QHBoxLayout(limitsBar);limits->setContentsMargins(0,0,0,0);limits->addWidget(new QLabel(trLab("Окно, мс","Window, ms")));
     cmp.left=number(0,0,3600000);cmp.right=number(400,0,3600000);
     limits->addWidget(cmp.left);limits->addWidget(cmp.right);cmp.zoom=new QCheckBox(trLab("Увеличить","Zoom"));limits->addWidget(cmp.zoom);
-    button(limits,"↔",[this]{cmp.left->setValue(0);cmp.right->setValue(current().val(current().count()-1,1)*1000.);cmp.zoom->setChecked(false);});
+    button(limits,"↔",[this]{cmp.left->setValue(0);cmp.right->setValue(current().val(current().count()-1,1)*1000.);cmp.zoom->setChecked(false);})
+        ->setProperty("helpTopic","neuron-lab.html#signals");
     cmp.summary=new QLabel;cmp.summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);body->addWidget(cmp.summary);
     connect(cursor,&QSlider::valueChanged,this,[this]{
         auto& t=current();int c=channel(),i=cursor->value();
@@ -887,6 +915,7 @@ void NeuronLabWorkspace::bindTrace(bool filterOnly){
 void NeuronLabWorkspace::configureChannel(){
     require(!process&&current().count(),trLab("Выполните первый расчёт или откройте запись.","Run once or open a recording."));
     QDialog d(this);d.setObjectName("channelSettings");
+    d.setProperty("helpTopic","neuron-lab.html#channel");
     d.setWindowTitle(trLab("Настроить канал","Configure channel"));
     auto form=new QFormLayout(&d);
     auto field=[&](QString id,QString label,QStringList items={}){

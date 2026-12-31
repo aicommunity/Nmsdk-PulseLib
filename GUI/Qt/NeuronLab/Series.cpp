@@ -144,6 +144,7 @@ public:
         if(rows.isEmpty())return;
         if(rows.size()==1){w.guard([&]{w.openPoint(rows.first());});return;}
         auto* menu=new QMenu(this);menu->setObjectName("seriesRepeats");
+        menu->setProperty("helpTopic","neuron-lab.html#points");
         menu->setAttribute(Qt::WA_DeleteOnClose);
         const auto points=w.series.plan["points"].toArray();
         for(int i:rows){
@@ -154,7 +155,7 @@ public:
             menu->addAction(caption,this,[this,i,point,folder]{
                 if(w.series.folder==folder&&w.series.plan["points"].toArray().at(i).toObject()==point)
                     w.guard([&]{w.openPoint(i);});
-            });
+            })->setProperty("helpTopic","neuron-lab.html#points");
         }
         menu->popup(e->globalPos());
     }
@@ -162,11 +163,12 @@ public:
 }
 void NeuronLabWorkspace::setupSeries(){
     auto l=panel(tabs,trLab("Серия","Series"));auto& s=series;
+    l->parentWidget()->setProperty("helpTopic","neuron-lab.html#series-plan");
     s.preset=combo({trLab("Свой план","Custom"),trLab("Задержка возбуждения","Latency"),trLab("Пространственная суммация","Spatial summation"),
         trLab("Временная суммация","Temporal summation"),trLab("Размер нейрона","Size"),trLab("Частотный ответ","Frequency response"),
         trLab("Торможение","Inhibition"),trLab("Пейсмекер","Pacemaker"),trLab("Кабель","Cable"),trLab("Сходимость","Convergence"),trLab("Связанные клетки","Coupled cells")});
     auto header=line(l);header->addWidget(s.preset,1);
-    button(header,trLab("Канал…","Channel…"),[this]{configureChannel();},"configureSeries");
+    button(header,trLab("Канал…","Channel…"),[this]{configureChannel();},"configureSeries")->setProperty("helpTopic","neuron-lab.html#channel");
     s.kind=combo({trLab("Списки X × Y","Lists X × Y"),trLab("Линейно · от до N","Linear · min max N"),trLab("Логарифм · от до N","Log · min max N"),trLab("Согласованные пары","Paired rows")});
     l->addWidget(s.kind);
     s.x=combo();s.y=combo();s.xs=new QLineEdit;s.ys=new QLineEdit;
@@ -232,9 +234,10 @@ void NeuronLabWorkspace::setupSeries(){
     connect(s.repeats,qOverload<int>(&QSpinBox::valueChanged),this,[updatePreview]{updatePreview();});
     s.refreshPreview=updatePreview;updatePreview();
     auto h=line(l);
-    button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries");
-    button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries");
-    button(h,trLab("Повтор точки","Repeat point"),[this]{openPoint(series.rows->currentRow());launch();},"repeatPoint");
+    button(h,trLab("Начать","Start"),[this]{startSeries();},"startSeries")->setProperty("helpTopic","neuron-lab.html#series");
+    button(h,trLab("Продолжить","Continue"),[this]{runPoint();},"continueSeries")->setProperty("helpTopic","neuron-lab.html#series");
+    button(h,trLab("Повтор точки","Repeat point"),[this]{openPoint(series.rows->currentRow());launch();},"repeatPoint")
+        ->setProperty("helpTopic","neuron-lab.html#points");
     // Keep the recorded conditions readable even when a channel path has no spaces.
     // Use a selectable, wrapping caption without a second scroll area.
     auto* caption=s.resultSummary=new QTextEdit;
