@@ -1,3 +1,4 @@
+#include "UContextHelp.h"
 #include "TrainingEvaluation.h"
 #include "TrainingMonitorWidget.h"
 #include <QSplitter>
@@ -135,8 +136,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     amplitude=new TrainingPlot("convergenceAmplitude");
     for(QWidget* plot:QList<QWidget*>{progress,amplitude,convergence})
         plot->setProperty("helpTopic","training-plots.html#errors");
-    for(QWidget* item:QList<QWidget*>{detail,scale,legend})
-        item->setProperty("helpTopic","training-plots.html#scale");
+    UContextHelp::assign("training-plots.html#scale",{detail,scale,legend});
     wave->setProperty("helpTopic","training-plots.html#signal0");
     convergence->addItems({trText("Только Δt","Δt only"),trText("Только ΔU","ΔU only")});
     b->setSpacing(1);
@@ -176,6 +176,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     stack->setContentsMargins(0,0,0,0);
     stack->addLayout(controls);
     tree=new QTreeWidget;
+    UContextHelp::assign("training-results.html#structure",{tree,trainOne,expanded});
     tree->setObjectName("prototypeTree");
     tree->setHeaderLabels({trText("Класс и прототип","Class and prototype"),trText("Сегменты","Segments"),trText("Синапсы","Synapses")});
     tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);

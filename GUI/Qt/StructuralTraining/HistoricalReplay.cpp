@@ -1,3 +1,4 @@
+#include "UContextHelp.h"
 #include "StructuralTrainingMainWindow.h"
 #include "TrainingComparison.h"
 #include <QProcess>
@@ -42,7 +43,7 @@ QJsonArray parseEpochs(const QString& folder,int count,bool& invalid,QJsonArray&
 void StructuralTrainingWorkspace::setupComparison(){
     if(comparisonPage)return;
     comparisonPage=new experiments::ExperimentComparisonWidget(trText("ru","en")=="ru");
-    comparisonPage->setObjectName("studyComparison");comparisonPage->setProperty("helpTopic","training-history.html");
+    comparisonPage->setObjectName("studyComparison");comparisonPage->setProperty("helpTopic","training-history.html#steps");
     archiveSubTabs->addTab(comparisonPage,trText("Сравнение с опорой","Reference comparison"));
     archiveSubTabs->tabBar()->setVisible(true);
     monitor->tabs->setTabText(5,trText("Сравнение","Comparison"));
@@ -136,6 +137,9 @@ void StructuralTrainingWorkspace::setupComparison(){
     show->setObjectName("epochTrace");
     allColumns=new QCheckBox(trText("Все столбцы","All columns"));
     allColumns->setObjectName("allComparisonColumns");
+    UContextHelp::assign("training-history.html#steps",{nextStage,nextAnswer,reopen,unlockButton,
+        profilesList,openProfile,sampleTools,show,allColumns});
+    UContextHelp::assign("training-history.html#control",{consoleButton,panel});
     allColumns->setToolTip(trText("Показать столбцы D, S и побитовых отличий","Show D, S and per-bit difference columns"));
     browse->addWidget(allColumns);
     connect(allColumns,&QCheckBox::toggled,this,[this]{

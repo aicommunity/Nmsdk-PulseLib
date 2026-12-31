@@ -1,3 +1,4 @@
+#include "UContextHelp.h"
 #include "PatternDatasetWidget.h"
 #include <QToolTip>
 #include <QKeyEvent>
@@ -218,7 +219,7 @@ QByteArray tabular(const PatternDataset& data,double secondsPerUnit,QChar separa
 
 PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
 {
-    setObjectName("patternDataset");setProperty("helpTopic","training-data.html");
+    setObjectName("patternDataset");setProperty("helpTopic","training-data.html#rows");
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
     layout->setSpacing(3);
@@ -238,6 +239,8 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     top->addWidget(add); top->addWidget(edit); top->addWidget(actions); top->addWidget(units,1);
     layout->addLayout(top);
     table=grid("patterns");
+    UContextHelp::assign("training-data.html#rows",{table,add,actions});
+    UContextHelp::assign("training-data.html#spikes",{edit,units});
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table->setItemDelegateForColumn(2,new CategoryEditor(table));
@@ -405,9 +408,12 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             if(previewPatternImport(this,readFile(path),scale(),next))replace(next);
         }
     };
-    action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"));
-    action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");});
-    action(trText("Импорт признаков…","Import features…"),[open]{open(true);});
+    action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"))
+        ->setProperty("helpTopic","training-data.html#encoding");
+    action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");})
+        ->setProperty("helpTopic","training-data.html#rows");
+    action(trText("Импорт признаков…","Import features…"),[open]{open(true);})
+        ->setProperty("helpTopic","training-data.html#encoding");
     auto* actEncode=action(trText("Кодирование признаков…","Feature encoding…"),[this]{
         require(!dataset.rows.empty() && !dataset.rows.front().features.empty(),
             trText("В текущем наборе нет исходных признаков. Используй «Импорт признаков…».","No source features in this dataset. Use Import features…"));
@@ -435,7 +441,8 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     });
     menu->addSeparator();
     auto* actCopy=action(trText("Копировать","Copy"),[this]{copy();},QKeySequence::Copy);
-    action(trText("Вставить строки","Paste rows"),[this]{clipboardPaste();},QKeySequence::Paste);
+    action(trText("Вставить строки","Paste rows"),[this]{clipboardPaste();},QKeySequence::Paste)
+        ->setProperty("helpTopic","training-data.html#rows");
     auto* actUndo=action(trText("Отменить правку","Undo edit"),[this] {
         if(undo.empty()) return;
         dataset=std::move(undo.back()); undo.pop_back(); display(table->currentRow()); emit changed();
@@ -492,6 +499,9 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             mutate([&](auto& d){ for(int r:rows) if(i<2) d.rows[r].role=Role(i); else d.rows[r].split=Split(i-2); });
             selectRows(rows);
         }));
+    UContextHelp::assign("training-data.html#encoding",{actEncode,actSplit,actSave});
+    UContextHelp::assign("training-data.html#rows",{actUndo,actInputs});
+    for(auto* item:rowActions)item->setProperty("helpTopic","training-data.html#rows");
     connect(menu,&QMenu::aboutToShow,this,[this,actEncode,actSplit,actSave,actUndo,actInputs,rowActions]{
         const bool hasRows=!dataset.rows.empty();
         const bool hasSel=!selection().empty() && hasRows;
@@ -938,6 +948,7 @@ bool previewFeatureEncoding(QWidget* parent,const PatternDataset& current,Patter
     previewSplit->setWordWrap(true);
     layout->addWidget(previewSplit);
     auto* ids=new QPushButton(trText("Сверить ID выборок…","Review split IDs…"));
+    UContextHelp::assign("training-data.html#ticks",{ids,previewSplit});
     QObject::connect(ids,&QPushButton::clicked,&dialog,[&]{
         QMessageBox detail(QMessageBox::Information,trText("Выборки","Splits"),splitChanges(current,data),
                            QMessageBox::Ok,&dialog);
