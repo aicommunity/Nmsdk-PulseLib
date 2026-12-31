@@ -502,8 +502,11 @@ void TrainingPlot::mousePressEvent(QMouseEvent* e)
     int row=hits.first();
     if(hits.size()>1){
         QMenu menu(this);
-        for(int index:hits)
-            menu.addAction(qs(rows[index].id)+" · "+num(rows[index].seconds[input]*1000,12)+" "+xLabel)->setData(index);
+        for(int index:hits){
+            auto* action=menu.addAction(qs(rows[index].id)+" · "+num(rows[index].seconds[input]*1000,12)+" "+xLabel);
+            action->setProperty("helpTopic","training-data.html#spikes");
+            action->setData(index);
+        }
         auto action=menu.exec(mapToGlobal(e->pos()));
         if(!action)return;
         row=action->data().toInt();

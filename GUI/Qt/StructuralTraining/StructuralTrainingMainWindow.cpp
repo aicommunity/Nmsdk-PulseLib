@@ -98,6 +98,8 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         auto* btn=new QPushButton(title);btn->setObjectName(id);btn->setCursor(Qt::PointingHandCursor);
         btn->setMinimumHeight(qMax(28,btn->fontMetrics().height()+10));
         btn->setToolTip(title);box->addWidget(btn);
+        if(id=="quickIris" || id=="quickMC" || id=="openProject" || id=="openArchive" ||
+           id=="currentProject" || id=="research")btn->setProperty("helpTopic","training.html#catalog");
         btn->ensurePolished();
         btn->setMinimumWidth(qMax(btn->sizeHint().width(),btn->fontMetrics().horizontalAdvance(title)+24));
         connect(btn,&QPushButton::clicked,this,[this,action]{run(action);});return btn;
@@ -108,6 +110,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         auto key=modelKeys()[i];
         auto tile=make(row,"create"+key,labels[i],[this,key]{wizard(key);});
         tile->setToolTip(QStringList{"NNeuronLearner / NNeuronTrainer","NClassifier","NSpikeClassifier"}[i]);
+        tile->setProperty("helpTopic","training.html#create");
     }
     auto open=[this]{
         const auto startDir=QDir(trainingUserPath(trainingConfigPath(&app))).exists()?trainingUserPath(trainingConfigPath(&app)):trainingConfigPath(&app);
@@ -159,18 +162,20 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     };
     auto* homeAct=add(file,trText("Каталог","Catalog"),"trainingHomeAction",[this]{landing();},QKeySequence("Alt+Home"));
     toolbar->addAction(homeAct);
-    toolbar->addAction(add(file,projectText,"openProjectAction",open,QKeySequence::Open));
-    add(file,archiveText,"openArchiveAction",archive);
+    auto* actionProject=add(file,projectText,"openProjectAction",open,QKeySequence::Open);
+    toolbar->addAction(actionProject);
+    add(file,archiveText,"openArchiveAction",archive)->setProperty("helpTopic","training.html#files");
     auto* saveAct=add(file,trText("Сохранить конфигурацию","Save configuration"),"saveTraining",[this]{save();},QKeySequence::Save);
     toolbar->addAction(saveAct);
-    add(file,trText("Выход","Exit"),"exitTraining",[this]{close();},QKeySequence::Quit);
+    add(file,trText("Выход","Exit"),"exitTraining",[this]{close();},QKeySequence::Quit)
+        ->setProperty("helpTopic","training.html#files");
     auto* exp=menuBar()->addMenu(trText("Эксперимент","Experiment"));
     const QStringList wizardTitles{trText("Новый нейрон…","New neuron…"),
                                    trText("Новая мультиклассовая сеть…","New multiclass network…"),
                                    trText("Новая спайковая сеть…","New spiking network…")};
     for(int i=0;i<modelKeys().size();++i){
         auto key=modelKeys()[i];
-        add(exp,wizardTitles[i],"wizard"+key,[this,key]{wizard(key);});
+        add(exp,wizardTitles[i],"wizard"+key,[this,key]{wizard(key);})->setProperty("helpTopic","training.html#create");
     }
     auto* templates=exp->addMenu(trText("Из шаблона","From template"));
     templates->setObjectName("experimentsMenu");
@@ -179,7 +184,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
                   key.startsWith("Spike")?"NSpikeClassifier · "+key.mid(5):"NNeuron"+key;
         add(templates,name,"new"+key,[this,key]{
             if(confirm())load(copyTrainingTemplate(&app,key),{},true);
-        });
+        })->setProperty("helpTopic","training.html#create");
     }
     auto* exportAct=add(exp,trText("Сохранить результаты","Save results"),"exportRuns",[this]{
         require(work && !work->busy() && !work->results().empty(),trText("Нет завершённых экспериментов","No completed runs"));
@@ -189,7 +194,8 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         const auto dir=trainingUserPath(trainingConfigPath(&app));
         QDir().mkpath(dir);
         QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
-    });
+    })
+        ->setProperty("helpTopic","training.html#files");
     auto syncActions=[this,toolbar,homeAct,saveAct,exportAct]{
         const bool inWork=stack->currentIndex()>0 && work && work->ready();
         toolbar->setVisible(stack->currentIndex()>0);
@@ -203,26 +209,38 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     syncActions();
     auto* view=menuBar()->addMenu(trText("Вид","View"));
     view->setObjectName("workspaceView");
+    view->menuAction()->setProperty("helpTopic","training-controls.html#navigation");
     NMSDK::Gui::UiDensityController::instance()->addMenu(view,trText("ru","en")=="ru");
     view->addAction(toolbar->toggleViewAction());
     toolbar->addSeparator();
-    toolbar->addAction(add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");}));
+    auto* actionDesign=add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");});
+    toolbar->addAction(actionDesign);
+    UContextHelp::assign("training.html#files",{actionProject,saveAct,actionDesign,toolbar->toggleViewAction(),
+        file->menuAction()});
+    UContextHelp::assign("training.html#create",{exp->menuAction(),templates->menuAction()});
+    homeAct->setProperty("helpTopic","training.html#catalog");
+    exportAct->setProperty("helpTopic","training-results.html#archive");
     auto* manual=new UContextHelp(this,&app,"training.html",trText("ru","en"));
     home->setProperty("helpTopic","training.html#catalog");
     auto* help=menuBar()->addMenu(trText("Справка","Help"));
     help->setObjectName("menuAbout");
+    help->menuAction()->setProperty("helpTopic","training-controls.html#navigation");
     add(help,trText("Руководство по структурному обучению","Structural training guide"),"trainingHelp",
-        [manual]{manual->open();});
+        [manual]{manual->open();})
+        ->setProperty("helpTopic","training-controls.html#navigation");
     add(help,trText("Все разделы NeuroModeler","All NeuroModeler guides"),"allGuides",
-        [manual]{manual->open("index.html");});
+        [manual]{manual->open("index.html");})
+        ->setProperty("helpTopic","training-controls.html#navigation");
     add(help,trText("Клавиши и команды","Commands and shortcuts"),"trainingKeys",
-        [manual]{manual->open("training-controls.html#keys");});
+        [manual]{manual->open("training-controls.html#keys");})
+        ->setProperty("helpTopic","training-controls.html#keys");
     add(help,trText("Справка по текущему элементу (F1)","Context help (F1)"),"trainingContext",
         [this,manual]{
             auto* active=focusWidget();
             while(active && active->property("helpTopic").toString().isEmpty())active=active->parentWidget();
             manual->open(active?active->property("helpTopic").toString():QString{});
-        });
+        })
+        ->setProperty("helpTopic","training-controls.html#navigation");
 }
 void StructuralTrainingMainWindow::run(std::function<void()> fn)
 {
