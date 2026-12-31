@@ -1,5 +1,6 @@
 #include "NeuronLabDiagram.h"
 #include "NeuronLabWorkspace.h"
+#include "UContextHelp.h"
 #include "UModernDiagramNodeItem.h"
 #include "UModernDiagramCoordinateManager.h"
 #include <cmath>
@@ -72,35 +73,44 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     up->setEnabled(false);
     path=combo();path->setMinimumContentsLength(1);path->setMinimumWidth(45);tools->addWidget(path,1);
     connect(path,qOverload<int>(&QComboBox::activated),this,[this](int i){visit(path->itemData(i).toString());});
-    tool("searchLevel",trLab("Найти","Find"),trLab("Найти компонент (Ctrl+F)","Find component (Ctrl+F)"),[this]{search();});
-    tool("zoomOut","−",trLab("Уменьшить","Zoom out"),[this]{canvas->zoom(.8);});
+    tool("searchLevel",trLab("Найти","Find"),trLab("Найти компонент (Ctrl+F)","Find component (Ctrl+F)"),[this]{search();})
+        ->setProperty("helpTopic","neuron-lab.html#diagram");
+    tool("zoomOut","−",trLab("Уменьшить","Zoom out"),[this]{canvas->zoom(.8);})->setProperty("helpTopic","neuron-lab.html#diagram");
     scale=tool("zoomActual","100%",trLab("Исходный размер","Actual size"),[this]{canvas->zoom(1./canvas->transform().m11());});
     scale->setFixedWidth(scale->fontMetrics().horizontalAdvance("500%")+20);
-    tool("zoomIn","+",trLab("Увеличить","Zoom in"),[this]{canvas->zoom(1.25);});
-    tool("fitLevel",trLab("Вписать","Fit"),trLab("Вписать уровень (F)","Fit level (F)"),[this]{canvas->fit(true);});
+    tool("zoomIn","+",trLab("Увеличить","Zoom in"),[this]{canvas->zoom(1.25);})->setProperty("helpTopic","neuron-lab.html#diagram");
+    tool("fitLevel",trLab("Вписать","Fit"),trLab("Вписать уровень (F)","Fit level (F)"),[this]{canvas->fit(true);})
+        ->setProperty("helpTopic","neuron-lab.html#diagram");
     layout=new LabMenuButton(trLab("Вид","View"));
     layout->setObjectName("diagramMenu");layout->setAutoRaise(true);
     layout->setToolTip(trLab("Расстановка и переходы","Layout and navigation"));
     tools->addWidget(layout);
     auto menu=new QMenu(layout);layout->setMenu(menu);
-    menu->addAction(trLab("К выделению","Center on selection"),this,[this]{select(w.selection,true);});
-    menu->addAction(trLab("Вписать уровень","Fit level"),this,[this]{canvas->fit(true);});
-    menu->addAction(trLab("Исходный размер","Actual size"),this,[this]{canvas->zoom(1./canvas->transform().m11());});
+    menu->addAction(trLab("К выделению","Center on selection"),this,[this]{select(w.selection,true);})
+        ->setProperty("helpTopic","neuron-lab.html#diagram");
+    menu->addAction(trLab("Вписать уровень","Fit level"),this,[this]{canvas->fit(true);})->setProperty("helpTopic","neuron-lab.html#diagram");
+    menu->addAction(trLab("Исходный размер","Actual size"),this,[this]{canvas->zoom(1./canvas->transform().m11());})
+        ->setProperty("helpTopic","neuron-lab.html#diagram");
     menu->addSeparator();
-    pin=menu->addAction(trLab("Закрепить блок","Pin component"),this,[this]{togglePin();});pin->setCheckable(true);
-    menu->addAction(trLab("Развести наложения…","Resolve overlaps…"),this,[this]{arrange(true);});
-    menu->addAction(trLab("Упорядочить уровень…","Arrange level…"),this,[this]{arrange(false);});
+    pin=menu->addAction(trLab("Закрепить блок","Pin component"),this,[this]{togglePin();});
+    pin->setCheckable(true);
+    menu->addAction(trLab("Развести наложения…","Resolve overlaps…"),this,[this]{arrange(true);})
+        ->setProperty("helpTopic","neuron-lab.html#layout");
+    menu->addAction(trLab("Упорядочить уровень…","Arrange level…"),this,[this]{arrange(false);})
+        ->setProperty("helpTopic","neuron-lab.html#layout");
     undoMove=menu->addAction(trLab("Отменить перемещение","Undo layout"),this,[this]{history(false);});
     redoMove=menu->addAction(trLab("Повторить перемещение","Redo layout"),this,[this]{history(true);});
     menu->addSeparator();
     actual=menu->addAction(trLab("Собранная модель записи","Assembled recording model"));
+    UContextHelp::assign("neuron-lab.html#layout",{pin,undoMove,redoMove,actual});
     actual->setEnabled(false);actual->setCheckable(true);
     connect(actual,&QAction::toggled,this,[this]{rebuild();});
-    menu->addAction(trLab("Найти компонент","Find component"),this,[this]{search();});
+    menu->addAction(trLab("Найти компонент","Find component"),this,[this]{search();})->setProperty("helpTopic","neuron-lab.html#diagram");
 
     withPlot=tool("diagramPlot",trLab("График","Plot"),trLab("Показать выбранный сигнал","Show selected signal"),[this]{w.showDiagramPlot();});
     withPlot->setCheckable(true);withPlot->setChecked(w.prefs.value("diagramPlot",false).toBool());
     detach=tool("detachDiagram","↗",trLab("В отдельное окно / вернуть","Detach / dock"),[this]{popout(!floating->isVisible());});
+    UContextHelp::assign("neuron-lab.html#views",{withPlot,detach});
     find=combo();find->setEditable(true);find->setInsertPolicy(QComboBox::NoInsert);find->hide();box->addWidget(find);
     find->lineEdit()->setPlaceholderText(trLab("Путь компонента","Component path"));
     find->completer()->setFilterMode(Qt::MatchContains);find->completer()->setCaseSensitivity(Qt::CaseInsensitive);
@@ -109,6 +119,7 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     });
     stack=new QStackedWidget;box->addWidget(stack,1);
     canvas=new UModernDiagramDocumentView(this);canvas->setObjectName("labCanvas");
+    UContextHelp::assign("neuron-lab.html#diagram",{this,up,scale,layout,find,canvas});
     // Reserve room for the scene as well as both scroll bars above the plot.
     canvas->setMinimumHeight(100);
     sections=new NeuronMonitorWidget(w,true);
@@ -121,15 +132,17 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
         QMenu menu(this);
         menu.addAction(trLab("Сфокусировать параметры","Focus parameters"),this,[this,key]{
             select(key);w.showPanel(true);w.tabs->setCurrentIndex(0);
-        });
+        })->setProperty("helpTopic","neuron-lab.html#model");
         if(channels.contains(key)){
             menu.addAction(trLab("Показать сигнал на графике","Show signal on plot"),this,[this,key]{
                 select(key);
                 if(w.view->currentIndex()==5 && !withPlot->isChecked()){withPlot->setChecked(true);w.showDiagramPlot();}
-            });
+            })
+                ->setProperty("helpTopic","neuron-lab.html#signals");
         }
         if(containers.contains(key)){
-            menu.addAction(trLab("Открыть содержимое","Open inside"),this,[this,key]{open(key);});
+            menu.addAction(trLab("Открыть содержимое","Open inside"),this,[this,key]{open(key);})
+                ->setProperty("helpTopic","neuron-lab.html#diagram");
         }
         menu.addSeparator();
         auto runOp=[this,key](int op){
@@ -140,20 +153,25 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
             });
         };
         const bool editable=!w.process && !w.model.file.isEmpty();
+        auto modelAction=[editable](QAction* item){
+            item->setProperty("helpTopic","neuron-lab.html#structure");
+            item->setEnabled(editable);
+        };
         if(!key.contains('.')){
-            menu.addAction(trLab("Копировать блок","Duplicate block"),this,[runOp]{runOp(0);})->setEnabled(editable);
+            modelAction(menu.addAction(trLab("Копировать блок","Duplicate block"),this,[runOp]{runOp(0);}));
         }
         const auto top=key.section('.',0,0);
         const auto topType=node(w.model.model,top).attribute("Class");
         const bool composite=(topType=="NSPNeuronBio"||topType=="NSPNeuronBio2"||topType=="NPulseNeuron");
         if(composite){
-            menu.addAction(trLab("Удлинить / добавить ветвь","Extend / add branch"),this,[runOp]{runOp(1);})->setEnabled(editable);
-            menu.addAction(trLab("Добавить возбуждающий синапс","Add excitatory synapse"),this,[runOp]{runOp(3);})->setEnabled(editable);
-            menu.addAction(trLab("Добавить тормозной синапс","Add inhibitory synapse"),this,[runOp]{runOp(4);})->setEnabled(editable);
+            modelAction(menu.addAction(trLab("Удлинить / добавить ветвь","Extend / add branch"),this,[runOp]{runOp(1);}));
+            modelAction(menu.addAction(trLab("Добавить возбуждающий синапс","Add excitatory synapse"),this,[runOp]{runOp(3);}));
+            modelAction(menu.addAction(trLab("Добавить тормозной синапс","Add inhibitory synapse"),this,[runOp]{runOp(4);}));
         }
         if(w.editor.dest->count()>1){
             auto* linkMenu=menu.addMenu(trLab("Соединить с…","Connect to…"));
             linkMenu->setEnabled(editable);
+            linkMenu->menuAction()->setProperty("helpTopic","neuron-lab.html#structure");
             const QList<QPair<int,QString>> kinds{
                 {6,trLab("Химическая связь →","Chemical →")},
                 {8,trLab("Тормозная связь →","Inhibitory →")},
@@ -161,6 +179,7 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
                 {10,trLab("Разорвать связь →","Disconnect →")}};
             for(const auto& k:kinds){
                 auto* sub=linkMenu->addMenu(k.second);
+                sub->menuAction()->setProperty("helpTopic","neuron-lab.html#structure");
                 for(int i=0;i<w.editor.dest->count();++i){
                     const auto dst=w.editor.dest->itemText(i);
                     if(dst.isEmpty() || dst==key)continue;
@@ -172,16 +191,17 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
                             w.editor.action->setCurrentIndex(op);
                             w.transform();
                         });
-                    });
+                    })->setProperty("helpTopic","neuron-lab.html#structure");
                 }
             }
         }
         menu.addSeparator();
         if(!node(w.model.model,key).isNull()){
             auto* lock=menu.addAction(trLab("Закрепить блок","Pin block"),this,[this,key]{select(key);togglePin();});
+            lock->setProperty("helpTopic","neuron-lab.html#layout");
             lock->setCheckable(true);lock->setChecked(pinned.contains(key));
             lock->setEnabled(editable);
-            menu.addAction(trLab("Удалить элемент","Remove item"),this,[runOp]{runOp(5);})->setEnabled(editable);
+            modelAction(menu.addAction(trLab("Удалить элемент","Remove item"),this,[runOp]{runOp(5);}));
         }
         menu.exec(globalPos);
     };
@@ -196,6 +216,7 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     connect(floating,&QDialog::finished,this,[this]{if(parentWidget()==floating)popout(false);});
     auto shortcut=[this](QKeySequence key,std::function<void()> fn){
         auto a=new QShortcut(key,this);a->setContext(Qt::WidgetWithChildrenShortcut);
+        a->setProperty("helpTopic","neuron-lab.html#diagram");
         connect(a,&QShortcut::activated,this,fn);
     };
     shortcut(QKeySequence::Find,[this]{search();});
@@ -203,9 +224,11 @@ NeuronLabDiagram::NeuronLabDiagram(NeuronLabWorkspace& host):QWidget(&host),w(ho
     shortcut(QKeySequence::Undo,[this]{history(false);});
     shortcut(QKeySequence::Redo,[this]{history(true);});
     auto fitKey=new QShortcut(QKeySequence("F"),canvas);
+    fitKey->setProperty("helpTopic","neuron-lab.html#diagram");
     fitKey->setContext(Qt::WidgetShortcut);
     connect(fitKey,&QShortcut::activated,this,[this]{canvas->fit(true);});
     auto escape=new QShortcut(QKeySequence("Esc"),find);
+    escape->setProperty("helpTopic","neuron-lab.html#diagram");
     escape->setContext(Qt::WidgetWithChildrenShortcut);
     connect(escape,&QShortcut::activated,this,[this]{find->hide();stack->currentWidget()->setFocus();});
 }
