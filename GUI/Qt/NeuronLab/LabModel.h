@@ -169,16 +169,24 @@ struct Project {
         bool ok=doc.setContent(textOf(data),false,&reason,&line);
         require(ok && !root(doc).isNull(),reason+" Model @"+QString::number(line));return doc;
     }
-    void open(QString path){
+    void open(QString path,QByteArray* sourceDigest=nullptr){
+        QByteArray hashes;
+        auto input=[&](const QString& name){
+            const auto bytes=load(name);
+            if(sourceDigest)hashes+=QCryptographicHash::hash(
+                QByteArray(bytes).replace("\r\n","\n"),QCryptographicHash::Sha256);
+            return bytes;
+        };
         file=QFileInfo(path).absoluteFilePath();
         auto dir=QFileInfo(file).absolutePath();
-        ini=textOf(load(file));
+        ini=textOf(input(file));
         require(value(ini,"NumEngines","1")=="1",trLab("Поддерживается один канал","One channel required"));
         hz=value(ini,"GlobalTimeStep","2000").toInt();
         modelFile=value(ini,"ModelFileName","Model_00.xml");
         paramFile=value(ini,"ParametersFileName","Parameters_00.xml");
-        model=parse(load(childFile(dir,modelFile)));
-        params=parse(load(childFile(dir,paramFile)));
+        model=parse(input(childFile(dir,modelFile)));
+        params=parse(input(childFile(dir,paramFile)));
+        if(sourceDigest)*sourceDigest=QCryptographicHash::hash(hashes,QCryptographicHash::Sha256).toHex();
     }
     Project clone() const {
         Project r=*this;r.model=model.cloneNode(true).toDocument();r.params=params.cloneNode(true).toDocument();return r;

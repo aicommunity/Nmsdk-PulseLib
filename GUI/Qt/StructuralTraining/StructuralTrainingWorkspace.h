@@ -1,5 +1,6 @@
 #pragma once
 #include "TrainingComparison.h"
+#include "IrisPractice.h"
 #include <QProcess>
 #include "NeuronParametersWidget.h"
 #include "TrainingMonitorWidget.h"
@@ -27,6 +28,7 @@ public:
     QString componentGuiId() const override;
     QSize sizeHint() const override { return {1100,655}; }
     const std::vector<SavedExperiment>& results() const { return runs; }
+    QJsonArray courseEvidence() const;
     void configureStudy(const QJsonObject& card);
     void saveReport(const QString& path);
     void openReport(const QString& path);
@@ -168,6 +170,8 @@ private:
     int plannedJobs=0,finishedJobs=0;
     double checkWindow=0;
     QString stageProgress;
+    IrisPractice irisPractice;
+    const SavedExperiment* practiceExperiment() const;
 };
 void routeTrainingComponents(UGEngineControlWidget&,std::function<void(const UComponentGuiContext&)>);
 }

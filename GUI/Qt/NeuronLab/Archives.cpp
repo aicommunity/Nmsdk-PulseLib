@@ -432,6 +432,7 @@ void NeuronLabWorkspace::exportData(QString type){
                 {"components",t.meta.value("components")},{"units",t.meta.value("units")},
                 {"channelSettings",t.meta.value("channelSettings")},{"sha256",QString::fromLatin1(hash.result().toHex())}};
             save(target+".metadata.json",QJsonDocument(description).toJson());
+            if(isVisible())observe([&]{practice.exported(t,description);});
         }
     }else{
         auto report=QString("<!doctype html><meta charset='utf-8'><style>body{font:15px sans-serif;max-width:970px;margin:auto;color:#183748}img{max-width:100%}td,th{padding:4px 10px;border-bottom:1px solid #cdd}pre{white-space:pre-wrap}</style><h1>")+name->text().toHtmlEscaped()+"</h1>";

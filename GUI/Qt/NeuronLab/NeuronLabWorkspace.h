@@ -1,5 +1,6 @@
 #pragma once
 #include "LabTrace.h"
+#include "LabPractice.h"
 #include "../../../../../Rdk/GUI/Qt/ExperimentCatalog/ExperimentCatalog.h"
 #include "../../../../../Rdk/GUI/Qt/Plot/StableRange.h"
 #include "NeuronLabDiagram.h"
@@ -118,6 +119,11 @@ class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogP
     // A worker can stop before it produces a trace. Conversely a visible
     // trace may be an imported record or a reference from another project.
     QString portalProject,portalLabel;
+    LabPractice practice;
+    // The local observer cannot change a successful calculation into a failure.
+    template<class F> void observe(F action) {
+        try{action();}catch(const std::exception&){practice.detached();}
+    }
     struct PortalRun {
         QString id,phase,control,command;
         int ticks=0,hz=0,point=0,points=0;
@@ -167,7 +173,11 @@ public:
     QJsonObject catalogue() const override;
     QString descriptionPath(const QJsonObject&) const override;
     void launch(const QJsonObject& card,QString topic,QString) override {openCatalogExperiment(card,topic);}
-    void openStudy(QString path) override {openFile(path);}
+    void openStudy(QString path) override {
+        const bool local=isVisible();
+        openFile(path);
+        if(local)observe([&]{practice.reopened(path,record);});
+    }
     ArticleExperimentWidget article;
     ExperimentComparisonWidget cmp;
     NeuronStructureEditor editor;
@@ -227,6 +237,7 @@ public:
     void buttons();
     void setStatus(QString);
     void launch(QString mode={},QString folder={});
+    void launchFromBar(bool one);
     void nextBlock();
     void lines();
     void finish(bool ok);
@@ -261,7 +272,7 @@ public:
     void seriesPreset();
     QString seriesMetricIssue(int metric)const;
     void updateSeriesMetrics();
-    void startSeries();
+    void startSeries(bool fromToolbar=false);
     QJsonObject seriesConditions()const;
     void restoreSeriesChannels();
     void runPoint();
