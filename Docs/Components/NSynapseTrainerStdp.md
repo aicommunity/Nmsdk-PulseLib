@@ -237,7 +237,7 @@ graph TB
 
 #### Защищенные методы
 
-- **`WriteIntoFile(double deltaT, double deltaW)`** → `bool` — записывает изменение веса и разность времен в файл (для отладки). В текущей реализации записывает в жестко заданные пути.
+- **`WriteIntoFile(double deltaT, double deltaW)`** → `bool` — диагностический метод. По умолчанию файлы не открываются. Для внутренней отладки при компиляции можно задать `NMSDK_STDP_TRACE_DIRECTORY` строковым литералом с абсолютным путём к существующему отдельному каталогу. В этом случае разность времён и изменение веса дописываются в `DeltaT.txt` и `DeltaW.txt`. Метод возвращает `true` после успешной записи обоих значений. Эти файлы общие для всех экземпляров данной сборки, поэтому используйте её только для одного изолированного расчёта. В профиле `NMSDK_PUBLIC_PROFILE` файловая диагностика всегда отключена. Результат записи на изменение веса не влияет.
 
 ### Примеры использования
 
@@ -327,6 +327,8 @@ trainer->Build();
 `NSynapseTrainerStdp` implements basic functionality for synapse learning according to STDP rule. Tracks presynaptic and postsynaptic spike times (`TPre`, `TPost`), calculates time difference (`TDiff`), and updates synapse weights based on this difference. Base class provides common infrastructure for spike tracking but does not implement specific weight change rule — this is done in derived classes.
 
 **Usage:** Base class for all STDP trainer variants, spike time tracking, synapse learning management
+
+File tracing is off by default and always disabled in the public profile. For a single isolated internal debug calculation, define `NMSDK_STDP_TRACE_DIRECTORY` at compile time as a string literal containing an absolute path to an existing private directory. The two append-only traces are shared by all trainers in that build. The diagnostic return value does not affect the weight update.
 
 ### UML Class Diagram
 

@@ -3,6 +3,11 @@
 
 #include "NSynapseTrainerStdp.h"
 
+#if defined(NMSDK_STDP_TRACE_DIRECTORY) && !defined(NMSDK_PUBLIC_PROFILE)
+#include <filesystem>
+#include <fstream>
+#endif
+
 namespace NMSDK {
 
 ///Родительский класс STDP
@@ -65,24 +70,26 @@ bool NSynapseTrainerStdp::SetWMax(const double &value)
  return true;
 }
 // --------------------------
-//Запись в файл
+// Файловая диагностика включается только для отдельной внутренней сборки.
 bool NSynapseTrainerStdp::WriteIntoFile(double deltaT, double deltaW)
 {
- ofstream fileDeltaW;
- ofstream fileDeltaT;
- fileDeltaW.open("C:\\Users\\kirik\\Desktop\\DeltaW.txt", ios::app);
- fileDeltaT.open("C:\\Users\\kirik\\Desktop\\DeltaT.txt", ios::app);
+#if defined(NMSDK_STDP_TRACE_DIRECTORY) && !defined(NMSDK_PUBLIC_PROFILE)
+ const std::filesystem::path folder(NMSDK_STDP_TRACE_DIRECTORY);
+ if (!folder.is_absolute())
+  return false;
+ std::ofstream fileDeltaW(folder / "DeltaW.txt", std::ios::app);
+ std::ofstream fileDeltaT(folder / "DeltaT.txt", std::ios::app);
  if (!fileDeltaW || !fileDeltaT)
- {
-     return true;
- }
- fileDeltaW << deltaW << endl;
- fileDeltaT << deltaT << endl;
- fileDeltaW.close();
- fileDeltaT.close();
- return true;
+  return false;
+ fileDeltaW << deltaW << std::endl;
+ fileDeltaT << deltaT << std::endl;
+ return fileDeltaW.good() && fileDeltaT.good();
+#else
+ (void)deltaT;
+ (void)deltaW;
+ return false;
+#endif
 }
-
 
 // --------------------------
 // Скрытые методы управления счетом
