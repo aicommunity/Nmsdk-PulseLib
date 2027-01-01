@@ -70,9 +70,11 @@ See file license.txt for more information
 #include "NNeuronFreqGroup.h"
 #include "NNeuronFreqGroupLayer.h"
 #include "NNeuronLearner.h"
+#ifndef NMSDK_PUBLIC_PROFILE
 #include "NNeuronTimeLearner.h"
 #include "NNeuronTimeLearnerBranch.h"
 #include "NPatternResponseAnalyzer.h"
+#endif
 #include "NClassifierDynamicsRecorder.h"
 #include "NNeuronsLayer.h"
 #include "NPulsePerseptron.h"
