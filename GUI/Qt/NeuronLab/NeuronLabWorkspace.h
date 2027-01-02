@@ -1,5 +1,6 @@
 #pragma once
 #include "LabTrace.h"
+#include "LabPractice.h"
 #include "../../../../../Rdk/GUI/Qt/ExperimentCatalog/ExperimentCatalog.h"
 #include "../../../../../Rdk/GUI/Qt/Plot/StableRange.h"
 #include "NeuronLabDiagram.h"
@@ -115,7 +116,54 @@ protected:
 };
 
 class NeuronLabWorkspace:public QWidget, public experiments::IExperimentCatalogProvider, public experiments::IExperimentLauncher {
+    // A worker can stop before it produces a trace. Conversely a visible
+    // trace may be an imported record or a reference from another project.
+    QString portalProject,portalLabel;
+    LabPractice practice;
+    // The local observer cannot change a successful calculation into a failure.
+    template<class F> void observe(F action) {
+        try{action();}catch(const std::exception&){practice.detached();}
+    }
+    struct PortalRun {
+        QString id,phase,control,command;
+        int ticks=0,hz=0,point=0,points=0;
+        void advance(){
+            if(!id.isEmpty())control=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        }
+        void accept(const QString& token){
+            command=token;
+            advance();
+        }
+        void transition(const QString& next){
+            if(phase==next)return;
+            phase=next;
+            advance();
+        }
+    } portalRun;
+    friend class NeuronLabMainWindow;
+    void invalidateControl(){portalRun.advance();}
+    QJsonObject portalCommand(const QJsonObject& request);
+    bool atEnd() const;
+    void resumeWorker(bool one,const QString& stopAt,const QString& command);
+    void pauseWorker(const QString& command);
+    void stopWorker(const QString& command);
+    // A series may restore its base model immediately after a failed write.
+    // Retry from the finished point itself, independently of the visible edit.
+    struct RunArchive {
+        QString id,phase,dir;
+        QJsonObject meta;
+        Project active,base;
+        Trace samples,comparison;
+        void publish(bool retry=false) const;
+    };
+    QList<RunArchive> unpublished;
+    bool checkingExit=false,drainingForExit=false;
+    QString exitError;
+    void archiveRun();
+    void retryArchives();
+    void finishForExit();
 public:
+    QJsonObject portalState() const;
     // A test workspace must not inherit another scenario's last diagram or
     // splitter state. Normal sessions keep their per-application preferences.
     QSettings prefs{qApp->property("uiTestIni").toString().isEmpty()
@@ -125,7 +173,11 @@ public:
     QJsonObject catalogue() const override;
     QString descriptionPath(const QJsonObject&) const override;
     void launch(const QJsonObject& card,QString topic,QString) override {openCatalogExperiment(card,topic);}
-    void openStudy(QString path) override {openFile(path);}
+    void openStudy(QString path) override {
+        const bool local=isVisible();
+        openFile(path);
+        if(local)observe([&]{practice.reopened(path,record);});
+    }
     ArticleExperimentWidget article;
     ExperimentComparisonWidget cmp;
     NeuronStructureEditor editor;
@@ -185,6 +237,7 @@ public:
     void buttons();
     void setStatus(QString);
     void launch(QString mode={},QString folder={});
+    void launchFromBar(bool one);
     void nextBlock();
     void lines();
     void finish(bool ok);
@@ -219,7 +272,7 @@ public:
     void seriesPreset();
     QString seriesMetricIssue(int metric)const;
     void updateSeriesMetrics();
-    void startSeries();
+    void startSeries(bool fromToolbar=false);
     QJsonObject seriesConditions()const;
     void restoreSeriesChannels();
     void runPoint();

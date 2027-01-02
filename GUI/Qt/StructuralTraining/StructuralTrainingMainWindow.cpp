@@ -12,6 +12,11 @@
 #include <QInputDialog>
 #include <QDesktopServices>
 #include <QUrl>
+#include "../../../../../Rdk/GUI/Qt/ProjectDecisionDialog.h"
+#include <QCryptographicHash>
+#include <memory>
+#include "../../../../../Rdk/Core/Engine/ProjectRevision.h"
+#include "../../../../../Rdk/Core/Application/ProjectDisk.h"
 
 namespace NMSDK::structural::ui {
 namespace {
@@ -19,6 +24,22 @@ QString fileName(RDK::UApplication& app)
 {
     return QDir(QString::fromLocal8Bit(app.GetProjectPath().c_str())).filePath(
         QString::fromLocal8Bit(app.GetProjectFileName().c_str()));
+}
+using Buttons=QDialogButtonBox;
+Buttons::StandardButton trainingDialog(QWidget* editor,const QString& message,
+                                       Buttons::StandardButtons options,Buttons::StandardButton fallback)
+{
+    return NMSDK::Gui::projectDecision(editor,"training",editor->windowTitle(),message,options,fallback);
+}
+QString writeError(RDK::UApplication& app)
+{
+    const auto status=RDK::project_files::lastSaveStatus(app);
+    if(status=="disk_conflict")
+        return trText("Файлы проекта изменены на диске. Сравните версии перед сохранением. Окно останется открытым.",
+                      "Project files changed on disk. Compare the versions before saving. The window will stay open.");
+    if(status=="busy")
+        return trText("Проект занят. Повторите сохранение позже.","Project is busy. Try saving again later.");
+    return trText("Не удалось сохранить проект и данные обучения.","Cannot save project and training data.");
 }
 void neuron(QPainter& painter,QRectF rect)
 {
@@ -77,6 +98,8 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         auto* btn=new QPushButton(title);btn->setObjectName(id);btn->setCursor(Qt::PointingHandCursor);
         btn->setMinimumHeight(qMax(28,btn->fontMetrics().height()+10));
         btn->setToolTip(title);box->addWidget(btn);
+        if(id=="quickIris" || id=="quickMC" || id=="openProject" || id=="openArchive" ||
+           id=="currentProject" || id=="research")btn->setProperty("helpTopic","training.html#catalog");
         btn->ensurePolished();
         btn->setMinimumWidth(qMax(btn->sizeHint().width(),btn->fontMetrics().horizontalAdvance(title)+24));
         connect(btn,&QPushButton::clicked,this,[this,action]{run(action);});return btn;
@@ -87,6 +110,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         auto key=modelKeys()[i];
         auto tile=make(row,"create"+key,labels[i],[this,key]{wizard(key);});
         tile->setToolTip(QStringList{"NNeuronLearner / NNeuronTrainer","NClassifier","NSpikeClassifier"}[i]);
+        tile->setProperty("helpTopic","training.html#create");
     }
     auto open=[this]{
         const auto startDir=QDir(trainingUserPath(trainingConfigPath(&app))).exists()?trainingUserPath(trainingConfigPath(&app)):trainingConfigPath(&app);
@@ -116,8 +140,8 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     make(actions,"openProject",trText("Открыть…","Open…"),open)->setToolTip(projectText);
     make(actions,"openArchive",trText("Архив…","Archive…"),archive)->setToolTip(archiveText);
     resume=make(actions,"currentProject",trText("Продолжить","Resume"),[this]{
-        if(work && work->ready())stack->setCurrentWidget(work);
-        else attach();
+        if(work && work->ready() && sameOpening())stack->setCurrentWidget(work);
+        else if(!work || confirm())attach();
     });
     recent=home->history;recent->setObjectName("trainingRecent");
     recent->setAlternatingRowColors(false);
@@ -138,18 +162,20 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     };
     auto* homeAct=add(file,trText("Каталог","Catalog"),"trainingHomeAction",[this]{landing();},QKeySequence("Alt+Home"));
     toolbar->addAction(homeAct);
-    toolbar->addAction(add(file,projectText,"openProjectAction",open,QKeySequence::Open));
-    add(file,archiveText,"openArchiveAction",archive);
+    auto* actionProject=add(file,projectText,"openProjectAction",open,QKeySequence::Open);
+    toolbar->addAction(actionProject);
+    add(file,archiveText,"openArchiveAction",archive)->setProperty("helpTopic","training.html#files");
     auto* saveAct=add(file,trText("Сохранить конфигурацию","Save configuration"),"saveTraining",[this]{save();},QKeySequence::Save);
     toolbar->addAction(saveAct);
-    add(file,trText("Выход","Exit"),"exitTraining",[this]{close();},QKeySequence::Quit);
+    add(file,trText("Выход","Exit"),"exitTraining",[this]{close();},QKeySequence::Quit)
+        ->setProperty("helpTopic","training.html#files");
     auto* exp=menuBar()->addMenu(trText("Эксперимент","Experiment"));
     const QStringList wizardTitles{trText("Новый нейрон…","New neuron…"),
                                    trText("Новая мультиклассовая сеть…","New multiclass network…"),
                                    trText("Новая спайковая сеть…","New spiking network…")};
     for(int i=0;i<modelKeys().size();++i){
         auto key=modelKeys()[i];
-        add(exp,wizardTitles[i],"wizard"+key,[this,key]{wizard(key);});
+        add(exp,wizardTitles[i],"wizard"+key,[this,key]{wizard(key);})->setProperty("helpTopic","training.html#create");
     }
     auto* templates=exp->addMenu(trText("Из шаблона","From template"));
     templates->setObjectName("experimentsMenu");
@@ -158,7 +184,7 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
                   key.startsWith("Spike")?"NSpikeClassifier · "+key.mid(5):"NNeuron"+key;
         add(templates,name,"new"+key,[this,key]{
             if(confirm())load(copyTrainingTemplate(&app,key),{},true);
-        });
+        })->setProperty("helpTopic","training.html#create");
     }
     auto* exportAct=add(exp,trText("Сохранить результаты","Save results"),"exportRuns",[this]{
         require(work && !work->busy() && !work->results().empty(),trText("Нет завершённых экспериментов","No completed runs"));
@@ -168,7 +194,8 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
         const auto dir=trainingUserPath(trainingConfigPath(&app));
         QDir().mkpath(dir);
         QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
-    });
+    })
+        ->setProperty("helpTopic","training.html#files");
     auto syncActions=[this,toolbar,homeAct,saveAct,exportAct]{
         const bool inWork=stack->currentIndex()>0 && work && work->ready();
         toolbar->setVisible(stack->currentIndex()>0);
@@ -182,32 +209,44 @@ StructuralTrainingMainWindow::StructuralTrainingMainWindow(RDK::UApplication& a)
     syncActions();
     auto* view=menuBar()->addMenu(trText("Вид","View"));
     view->setObjectName("workspaceView");
+    view->menuAction()->setProperty("helpTopic","training-controls.html#navigation");
     NMSDK::Gui::UiDensityController::instance()->addMenu(view,trText("ru","en")=="ru");
     view->addAction(toolbar->toggleViewAction());
     toolbar->addSeparator();
-    toolbar->addAction(add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");}));
+    auto* actionDesign=add(view,trText("Открыть в проектировании","Open in Design"),"toDesigner",[this]{context.switchTo("designer");});
+    toolbar->addAction(actionDesign);
+    UContextHelp::assign("training.html#files",{actionProject,saveAct,actionDesign,toolbar->toggleViewAction(),
+        file->menuAction()});
+    UContextHelp::assign("training.html#create",{exp->menuAction(),templates->menuAction()});
+    homeAct->setProperty("helpTopic","training.html#catalog");
+    exportAct->setProperty("helpTopic","training-results.html#archive");
     auto* manual=new UContextHelp(this,&app,"training.html",trText("ru","en"));
     home->setProperty("helpTopic","training.html#catalog");
     auto* help=menuBar()->addMenu(trText("Справка","Help"));
     help->setObjectName("menuAbout");
+    help->menuAction()->setProperty("helpTopic","training-controls.html#navigation");
     add(help,trText("Руководство по структурному обучению","Structural training guide"),"trainingHelp",
-        [manual]{manual->open();});
+        [manual]{manual->open();})
+        ->setProperty("helpTopic","training-controls.html#navigation");
     add(help,trText("Все разделы NeuroModeler","All NeuroModeler guides"),"allGuides",
-        [manual]{manual->open("index.html");});
+        [manual]{manual->open("index.html");})
+        ->setProperty("helpTopic","training-controls.html#navigation");
     add(help,trText("Клавиши и команды","Commands and shortcuts"),"trainingKeys",
-        [manual]{manual->open("training-controls.html#keys");});
+        [manual]{manual->open("training-controls.html#keys");})
+        ->setProperty("helpTopic","training-controls.html#keys");
     add(help,trText("Справка по текущему элементу (F1)","Context help (F1)"),"trainingContext",
         [this,manual]{
             auto* active=focusWidget();
             while(active && active->property("helpTopic").toString().isEmpty())active=active->parentWidget();
             manual->open(active?active->property("helpTopic").toString():QString{});
-        });
+        })
+        ->setProperty("helpTopic","training-controls.html#navigation");
 }
 void StructuralTrainingMainWindow::run(std::function<void()> fn)
 {
     try{fn();}
-    catch(const std::exception& e){alert(this,e);}
-    catch(...){QMessageBox::warning(this,windowTitle(),trText("Ошибка модели","Model error"));}
+    catch(const std::exception& e){trainingDialog(this,QString::fromUtf8(e.what()),Buttons::Ok,Buttons::Ok);}
+    catch(...){trainingDialog(this,trText("Ошибка модели","Model error"),Buttons::Ok,Buttons::Ok);}
 }
 void StructuralTrainingMainWindow::landing()
 {
@@ -338,52 +377,76 @@ void StructuralTrainingMainWindow::wizard(QString key)
 void StructuralTrainingMainWindow::clear()
 {
     if(work){stack->removeWidget(work);delete work;work=nullptr;}
-    currentFile.clear();dirty=false;suspended.clear();
+    currentFile.clear();currentOpening=0;dirty=false;suspended.clear();archiveRetry.clear();
+}
+bool StructuralTrainingMainWindow::sameOpening() const
+{
+    return app.GetProjectOpenFlag() && currentOpening==RDK::ProjectRevision::opening() &&
+           !currentFile.isEmpty() && fileName(app)==currentFile;
 }
 void StructuralTrainingMainWindow::save()
 {
+    require(sameOpening(),trText("Проект закрыт или открыт заново. Прежние правки остались в окне обучения.",
+                                 "Project closed or reopened. Previous edits remain in the training window."));
     require(work && work->ready() && !work->busy(),trText("Заверши или останови эксперимент","Finish or stop the run"));
-    require(app.SaveProject(),trText("Не удалось сохранить конфигурацию","Cannot save project"));
-    auto path=QFileInfo(currentFile).dir().filePath("patterns.json");
-    const auto preferences=work->projectSettings();
-    writeFile(QFileInfo(currentFile).dir().filePath("training-settings.json"),QJsonDocument(preferences).toJson());
-    writeFile(path,QJsonDocument(encodeDataset(work->findChild<PatternDatasetWidget*>()->data())).toJson());
-    work->savePendingRuns();dirty=false;
+    auto* table=work->findChild<PatternDatasetWidget*>();
+    const std::map<std::string,std::string> files{
+        {"patterns.json",QJsonDocument(encodeDataset(table->data())).toJson().toStdString()},
+        {"training-settings.json",QJsonDocument(work->projectSettings()).toJson().toStdString()}
+    };
+    // A project and its separate experiment archives have different commit
+    // points. Retrying only an archive must not append a second history entry.
+    const bool pending=std::any_of(work->results().begin(),work->results().end(),
+        [](const auto& item){return item.path.isEmpty() && !item.after.isEmpty();});
+    QByteArray version;
+    if(pending){
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        hash.addData(work->suspendForDesign());
+        hash.addData(QByteArray::number(qulonglong(RDK::ProjectRevision::edits())));
+        for(const auto& item:files)hash.addData(QByteArray::fromStdString(item.second));
+        version=hash.result();
+    }
+    if(!version.isEmpty() && version==archiveRetry){
+        if(!RDK::project_files::trackDocuments(app,{"patterns.json","training-settings.json"}))
+            require(false,writeError(app));
+    }else{
+        if(!RDK::project_files::saveWithDocuments(app,files))require(false,writeError(app));
+        archiveRetry=version;
+    }
+    try{work->savePendingRuns();}
+    catch(const std::exception& e){
+        dirty=true;
+        require(false,trText("Проект сохранён. Не удалось завершить запись архивов. Повторите сохранение. ",
+                             "Project saved. Some archives could not be written. Retry saving. ")+QString::fromUtf8(e.what()));
+    }
+    archiveRetry.clear();
+    dirty=false;
     statusBar()->showMessage(trText("Конфигурация сохранена","Project saved"),5000);
 }
 bool StructuralTrainingMainWindow::confirm()
 {
     if(!work){
         if(!isVisible() || !app.GetProjectOpenFlag())return true;
-        auto answer=QMessageBox::question(this,windowTitle(),trText("Сохранить текущую конфигурацию?","Save the current project?"),
-            QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
-        return answer==QMessageBox::Discard || (answer==QMessageBox::Save && app.SaveProject());
+        const auto opening=RDK::ProjectRevision::opening();
+        const auto answer=trainingDialog(this,trText("Сохранить текущую конфигурацию?","Save the current project?"),
+            Buttons::Save|Buttons::Discard|Buttons::Cancel,Buttons::Cancel);
+        if(opening!=RDK::ProjectRevision::opening())return false;
+        if(answer==Buttons::Save && !app.SaveProject())require(false,writeError(app));
+        return answer==Buttons::Discard || answer==Buttons::Save;
     }
     if(work->busy()){
         work->suspendForDesign();
-        if(QMessageBox::question(this,windowTitle(),trText("Остановить текущий эксперимент?","Stop this experiment?"),
-                QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return false;
+        if(trainingDialog(this,trText("Остановить текущий эксперимент?","Stop this experiment?"),
+                Buttons::Yes|Buttons::Cancel,Buttons::Cancel)!=Buttons::Yes)return false;
         if(work->busy())work->stopExperiment();
         if(work->busy())return false;
         dirty=true;
     }
     if(!dirty)return true;
-    const auto answer=QMessageBox::question(this,windowTitle(),trText("Сохранить изменения и результаты?","Save changes and results?"),
-        QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
-    // Closing or rejecting the dialog may return NoButton. Discard requires
-    // an explicit choice, even when confirm() is called during a mode switch.
-    if(answer!=QMessageBox::Save && answer!=QMessageBox::Discard)return false;
-    if(answer==QMessageBox::Save){
-        if(work->ready() && currentFile==fileName(app))save();
-        else{
-            work->savePendingRuns();
-            writeFile(QFileInfo(currentFile).dir().filePath("training-settings.json"),
-                      QJsonDocument(work->projectSettings()).toJson());
-            auto path=QFileInfo(currentFile).dir().filePath("patterns.json");
-            writeFile(path,QJsonDocument(encodeDataset(work->findChild<PatternDatasetWidget*>()->data())).toJson());
-        }
-    }
-    return true;
+    const auto answer=trainingDialog(this,trText("Сохранить изменения и результаты?","Save changes and results?"),
+        Buttons::Save|Buttons::Discard|Buttons::Cancel,Buttons::Cancel);
+    if(answer==Buttons::Save)save();
+    return answer==Buttons::Save || answer==Buttons::Discard;
 }
 bool StructuralTrainingMainWindow::canExit()
 {
@@ -492,20 +555,38 @@ void StructuralTrainingMainWindow::attach(UComponentGuiContext requested)
         if(index<0){landing();return;}
     }
     clear();
-    work=new StructuralTrainingWorkspace(stack,&app);
-    stack->addWidget(work);stack->setCurrentWidget(work);
+    // Register the files, including absent ones, before loading either editor.
+    // Regular project saves in the same process now check the same baseline.
+    const auto verifyDocuments=[this]{
+        if(!RDK::project_files::trackDocuments(app,{"patterns.json","training-settings.json"}))
+            require(false,writeError(app));
+    };
+    verifyDocuments();
     currentFile=fileName(app);
-    work->setComponentContext(subjects[index]);
-    if(!work->ready()){
-        auto reason=work->findChild<QLabel*>("trainingStatus");
+    currentOpening=RDK::ProjectRevision::opening();
+    const auto preferences=QFileInfo(currentFile).dir().filePath("training-settings.json");
+    QJsonObject saved;
+    if(QFileInfo::exists(preferences)){
+        const auto doc=QJsonDocument::fromJson(readFile(preferences));
+        require(doc.isObject(),trText("Неверный формат training-settings.json.","Invalid training-settings.json."));
+        saved=doc.object();
+        require(!saved.contains("schema") || saved["schema"]=="pulse.training-settings/2",
+                trText("Неизвестная версия training-settings.json.","Unknown training-settings.json version."));
+    }
+    auto editor=std::make_unique<StructuralTrainingWorkspace>(stack,&app);
+    editor->setComponentContext(subjects[index]);
+    if(!editor->ready()){
+        auto reason=editor->findChild<QLabel*>("trainingStatus");
         require(false,reason?reason->text():trText("Компонент не готов","Component unavailable"));
     }
-    auto preferences=QFileInfo(currentFile).dir().filePath("training-settings.json");
+    // A concurrent save while either JSON was being read also invalidates the load.
+    require(sameOpening(),trText("Проект закрыт или открыт заново.","Project closed or reopened."));
+    verifyDocuments();
+    if(!card.isEmpty())editor->configureStudy(card);
+    editor->restoreProjectSettings(saved);
+    work=editor.release();
+    stack->addWidget(work);stack->setCurrentWidget(work);
     auto* settingsPane=work->findChild<QWidget*>("neuronParameters");
-    QJsonObject saved;
-    if(QFileInfo::exists(preferences))saved=QJsonDocument::fromJson(readFile(preferences)).object();
-    if(!card.isEmpty())work->configureStudy(card);
-    work->restoreProjectSettings(saved);
     auto modified=[this]{dirty=true;};
     for(auto* field:settingsPane->findChildren<QLineEdit*>())
         connect(field,&QLineEdit::textEdited,this,modified);
@@ -551,7 +632,7 @@ bool StructuralTrainingMainWindow::activate(const scenarios::ScenarioContext& ct
             app.PauseChannel(-1);
             break;
         }
-        if(work && work->ready() && fileName(app)==currentFile){
+        if(work && work->ready() && sameOpening()){
             auto subject=work->subject();
             auto list=trainingSubjects(subject.channelIndex);
             const bool same=ctx.component.componentLongName.isEmpty() ||
@@ -560,17 +641,35 @@ bool StructuralTrainingMainWindow::activate(const scenarios::ScenarioContext& ct
                   ctx.component.componentLongName.startsWith(subject.componentLongName+".")));
             if(same && std::find(list.begin(),list.end(),std::make_pair(subject.componentLongName.toStdString(),
                     subject.componentClassName.toStdString()))!=list.end()){
+                // Rebinding refreshes input fields from the new model.
+                // Ask before discarding a draft in the same project opening.
+                if(dirty && work->suspendForDesign()!=suspended){
+                    success=false;
+                    const auto answer=trainingDialog(this,trText(
+                        "Модель изменилась в проектировании. Сохранить правки обучения и результаты перед обновлением полей из модели?",
+                        "Model changed in Design. Save training edits and results before refreshing fields from the model?"),
+                        Buttons::Save|Buttons::Discard|Buttons::Cancel,Buttons::Cancel);
+                    if(answer==Buttons::Save)save();
+                    else if(answer!=Buttons::Discard)return;
+                    if(!sameOpening())return;
+                    success=true;
+                }
                 if(work->rebindIfChanged(suspended))dirty=true;
                 stack->setCurrentWidget(work);return;
             }
             if(same)work->AClearInterface();
         }
-        if(work && !confirm()){success=false;hide();return;}
+        if(work){
+            success=false;
+            if(!confirm())return;
+            success=true;
+        }
         clear();landing();
         // An unrelated design is not a request to train or replace that model.
         if(resume->isEnabled())attach(ctx.component);
     });
-    if(success && (!work || !work->ready()))landing();
+    if(!success)hide();
+    else if(!work || !work->ready())landing();
     return success;
 }
 void StructuralTrainingMainWindow::suspend()

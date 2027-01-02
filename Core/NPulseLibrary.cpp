@@ -1692,6 +1692,7 @@ UploadClass("NPredictor",cont);
  cont->Default();
  UploadClass("NDatasetMatrix",cont);
 
+#ifndef NMSDK_PUBLIC_PROFILE
  // TimeLearner после NDatasetMatrix: BuildStructure создаёт дочерний DatasetMatrix
  cont=new NNeuronTimeLearner;
  cont->SetName("NeuronTimeLearner");
@@ -1709,6 +1710,7 @@ UploadClass("NPredictor",cont);
  cont->SetName("PatternResponseAnalyzer");
  cont->Default();
  UploadClass("NPatternResponseAnalyzer",cont);
+#endif
 
  cont=new NClassifierDynamicsRecorder;
  cont->SetName("ClassifierDynamicsRecorder");

@@ -31,6 +31,7 @@ void installLabCopyAction(QMainWindow& w,RDK::UApplication& app,std::function<vo
     auto* menu=w.findChild<QMenu*>("menuFile");
     if(!menu)return;
     auto* study=new QAction("Open Model Copy in Neuron Experiments",menu);
+    study->setProperty("helpTopic","neuron-lab.html#designer");
     menu->insertAction(w.findChild<QAction*>("actionCloseConfig"),study);
     study->setToolTip(QStringLiteral("Перенести копию всей модели с текущими правками / Copy the whole model including unsaved edits"));
     study->setStatusTip(study->toolTip());
@@ -59,12 +60,17 @@ void installLabCopyAction(QMainWindow& w,RDK::UApplication& app,std::function<vo
 NeuronLabMainWindow::NeuronLabMainWindow(){
     setObjectName("NeuronLab");setWindowTitle(labScenario().title+" · NeuroModeler");
     workspace=new NeuronLabWorkspace(this);setCentralWidget(workspace);
+    workspace->setProperty("helpTopic","neuron-lab.html#catalog");
     auto view=menuBar()->addMenu(trLab("Вид","View"));
     view->setObjectName("workspaceView");
+    view->menuAction()->setProperty("helpTopic","neuron-lab.html#mode");
     Gui::UiDensityController::instance()->addMenu(view,russian());
     auto experiments=menuBar()->addMenu(trLab("Эксперимент","Experiment"));
-    experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));});
-    experiments->addAction(trLab("Открыть архив или конфигурацию…","Open archive or configuration…"),workspace->findChild<QPushButton*>("open"),&QPushButton::click,QKeySequence::Open);
+    experiments->menuAction()->setProperty("helpTopic","neuron-lab.html#open");
+    experiments->addAction(trLab("Папка исследований","Research folder"),this,[]{QDesktopServices::openUrl(QUrl::fromLocalFile(home()));})
+        ->setProperty("helpTopic","neuron-lab.html#archive");
+    experiments->addAction(trLab("Открыть архив или конфигурацию…","Open archive or configuration…"),workspace->findChild<QPushButton*>("open"),&QPushButton::click,QKeySequence::Open)
+        ->setProperty("helpTopic","neuron-lab.html#open");
     auto* saveCopy=experiments->addAction(trLab("Сохранить копию","Save copy"),workspace->saveButton,&QPushButton::click,QKeySequence::Save);
     workspace->saveCopyAction=saveCopy;
     connect(workspace->stack,&QStackedWidget::currentChanged,workspace,[this]{workspace->buttons();});
@@ -73,13 +79,19 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
         workspace->guard([this]{
             if(workspace->process)return;
             auto dest=QFileDialog::getExistingDirectory(this,labScenario().title,home());
-            if(!dest.isEmpty())workspace->archive(dest+"/NeuronLab-"+stamp(),trLab("Экспорт","Export"));
+            if(!dest.isEmpty()){
+                const auto folder=dest+"/NeuronLab-"+stamp();
+                workspace->archive(folder,trLab("Экспорт","Export"));
+                if(isVisible())workspace->observe([&]{workspace->practice.copied(folder,workspace->record);});
+            }
         });
     });
+    UContextHelp::assign("neuron-lab.html#archive",{saveCopy,exportArch});
     experiments->addSeparator();
     auto* toDesigner=experiments->addAction(trLab("Открыть копию в проектировании","Open copy in Designer"),this,[this]{
         workspace->guard([this]{workspace->designer();});
     });
+    toDesigner->setProperty("helpTopic","neuron-lab.html#designer");
     connect(experiments,&QMenu::aboutToShow,this,[this,saveCopy,exportArch,toDesigner]{
         const bool available=workspace->canSave()&&!workspace->process;
         saveCopy->setEnabled(available);
@@ -88,11 +100,24 @@ NeuronLabMainWindow::NeuronLabMainWindow(){
     });
     auto* help=menuBar()->addMenu(trLab("Справка","Help"));
     help->setObjectName("menuAbout");
+    help->menuAction()->setProperty("helpTopic","neuron-lab.html#help");
     auto* manual=new UContextHelp(this,nullptr,"neuron-lab.html",russian()?"ru":"en");
-    help->addAction(trLab("Нейронные эксперименты (F1)","Neuron experiments (F1)"),this,[manual]{manual->open();});
-    help->addAction(trLab("Все разделы NeuroModeler","All NeuroModeler guides"),this,[manual]{manual->open("index.html");});
+    help->addAction(trLab("Нейронные эксперименты (F1)","Neuron experiments (F1)"),this,[manual]{manual->open();})
+        ->setProperty("helpTopic","neuron-lab.html#help");
+    help->addAction(trLab("Все разделы NeuroModeler","All NeuroModeler guides"),this,[manual]{manual->open("index.html");})
+        ->setProperty("helpTopic","neuron-lab.html#help");
+}
+QJsonArray NeuronLabMainWindow::courseEvidence() const{
+    return workspace->practice.evidence();
+}
+QJsonObject NeuronLabMainWindow::portalState() const{
+    return workspace->portalState();
+}
+QJsonObject NeuronLabMainWindow::portalCommand(const QJsonObject& request){
+    return workspace->portalCommand(request);
 }
 bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
+    workspace->invalidateControl();
     context=ctx;
     if(first){first=false;if(!restoreGeometry(workspace->prefs.value("geometry").toByteArray()))showMaximized();}
     show();raise();activateWindow();
@@ -108,22 +133,89 @@ bool NeuronLabMainWindow::activate(const scenarios::ScenarioContext& ctx){
     return true;
 }
 void NeuronLabMainWindow::suspend(){
+    workspace->invalidateControl();
     workspace->diagram->popout(false);
     workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());hide();
 }
+namespace {
+QWidget* visibleHost(QWidget* lab){
+    if(auto* active=QApplication::activeWindow();active&&active->isVisible())return active;
+    if(lab->isVisible())return lab;
+    for(auto* w:QApplication::topLevelWidgets())
+        if(w->isVisible()&&qobject_cast<QMainWindow*>(w))return w;
+    return nullptr;
+}
+bool exitDialog(QWidget* lab,const QString& message,bool question){
+    QDialog panel(visibleHost(lab));
+    panel.setObjectName(question?"labExitQuestion":"labExitWarning");
+    panel.setProperty("helpTopic","neuron-lab.html#exit");
+    panel.setWindowTitle(labScenario().title);
+    panel.setWindowFlag(Qt::WindowContextHelpButtonHint,false);
+    auto* layout=new QVBoxLayout(&panel);
+    layout->setContentsMargins(18,16,18,16);
+    layout->setSpacing(18);
+    auto* label=new QLabel(&panel);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    label->setMinimumWidth(390);
+    label->setText(message);
+    layout->addWidget(label);
+    auto* controls=new QDialogButtonBox(&panel);
+    layout->addWidget(controls);
+    if(question){
+        auto* yes=controls->addButton(QDialogButtonBox::Yes);
+        yes->setAutoDefault(false);
+    }
+    auto* back=controls->addButton(question?QDialogButtonBox::No:QDialogButtonBox::Ok);
+    back->setDefault(true);
+    back->setFocus();
+    QObject::connect(controls,&QDialogButtonBox::accepted,&panel,&QDialog::accept);
+    QObject::connect(controls,&QDialogButtonBox::rejected,&panel,&QDialog::reject);
+    return panel.exec()==QDialog::Accepted;
+}
+}
 bool NeuronLabMainWindow::canExit(){
-    if(workspace->process && QMessageBox::question(this,windowTitle(),trLab("Остановить расчёт перед выходом?","Stop calculation before exiting?"))!=QMessageBox::Yes)return false;
-    bool saved=false;
-    workspace->guard([&]{workspace->saveDraft();saved=true;});
-    if(!saved)return false;
-    workspace->saveLayout();workspace->prefs.setValue("geometry",saveGeometry());
-    return true;
+    auto& w=*workspace;
+    if(w.checkingExit)return false;
+    QScopedValueRollback<bool> checking(w.checkingExit,true);
+    w.exitError.clear();
+    try{
+        if(w.process){
+            const auto project=w.portalProject,run=w.portalRun.id;
+            const auto seriesFolder=w.series.index>=0?w.series.folder:QString();
+            const auto prompt=seriesFolder.isEmpty()
+                ?trLab("Остановить расчёт перед выходом?","Stop calculation before exiting?")
+                :trLab("Остановить серию экспериментов перед выходом?","Stop the experiment series before exiting?");
+            if(!exitDialog(this,prompt+"\n\n"+trLab("Лаборатория сохранит подтверждённые отсчёты.",
+                                                   "The laboratory will save the acknowledged samples."),true))return false;
+            // The modal event loop may have finished the worker, or moved
+            // on to another point of the same series. Consent is not global.
+            require(project==w.portalProject&&(run==w.portalRun.id||
+                    (!seriesFolder.isEmpty()&&seriesFolder==w.series.folder&&(!w.process||w.series.index>=0))),
+                    trLab("В лаборатории сменился эксперимент.","The laboratory experiment has changed."));
+        }
+        require(w.exitError.isEmpty(),w.exitError);
+        w.retryArchives();
+        w.saveDraft();
+        w.finishForExit();
+        require(w.exitError.isEmpty(),w.exitError);
+        w.saveLayout();w.prefs.setValue("geometry",saveGeometry());
+        return true;
+    }catch(const std::exception& e){
+        const auto message=trLab("Выход отменён. Устраните причину и повторите выход для сохранения эксперимента.",
+                                 "Exit cancelled. Fix the problem and try exiting again to save the experiment.")
+                          +"\n\n"+QString::fromUtf8(e.what());
+        w.setStatus(message);
+        exitDialog(this,message,false);
+        return false;
+    }
 }
 void NeuronLabMainWindow::closeEvent(QCloseEvent* e){e->ignore();if(context.exit)context.exit();}
 void NeuronLabWorkspace::guard(std::function<void()> f){
     try{f();}catch(const std::exception& e){
         setStatus(QString::fromUtf8(e.what()));
-        if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST"))QMessageBox::warning(this,labScenario().title,QString::fromUtf8(e.what()));
+        if(checkingExit)exitError=QString::fromUtf8(e.what());
+        else if(!qEnvironmentVariableIsSet("NMSDK_LAB_TEST"))QMessageBox::warning(visibleHost(window()),labScenario().title,QString::fromUtf8(e.what()));
         else qWarning()<<e.what();
     }
 }
@@ -146,15 +238,17 @@ void NeuronLabWorkspace::setupCatalog(){
     c.error=[this](QString s){guard([&]{require(false,s);});};
     c.setup(labScenario().title,prefs,*this,*this,russian());
     auto actions=c.commands;
-    button(actions,trLab("+ Новый эксперимент","+ New experiment"),[this]{newProject();},"new");
+    button(actions,trLab("+ Новый эксперимент","+ New experiment"),[this]{newProject();},"new")
+        ->setProperty("helpTopic","neuron-lab.html#open");
     button(actions,trLab("Открыть…","Open…"),[this]{
         auto f=QFileDialog::getOpenFileName(this,labScenario().title,home(),"NeuroModeler (*.ini *.xml *.json *.csv *.tsv *.txt *.log);;* (*)");
-        if(!f.isEmpty())openFile(f);
-    },"open");
+        if(!f.isEmpty())openStudy(f);
+    },"open")->setProperty("helpTopic","neuron-lab.html#open");
     c.recentButton=button(actions,trLab("Мои исследования","My research"),[this]{
         recent();
         catalog.openHistoryTab(catalog.recentButton->isChecked());
     });
+    c.recentButton->setProperty("helpTopic","neuron-lab.html#archive");
     c.recentButton->setCheckable(true);
     recent();
 }
@@ -175,10 +269,13 @@ void NeuronLabWorkspace::recent(){
     if(catalog.kind && catalog.kind->currentIndex()==4)catalog.refreshCatalog();
 }
 void NeuronLabWorkspace::openCatalogExperiment(const QJsonObject& entry,QString topicId){
-    Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString());
+    QByteArray sourceDigest;
+    Project p;p.open(assets()+"/../SpikeSamples/NM-Neurons/"+entry["path"].toString(),
+                     entry["name"]=="Fig5"?&sourceDigest:nullptr);
     // Start from the article so its measurement window is applied and
     // switching the diagram off returns to the same explanation.
     attach(p,entry,{},4);
+    practice.opened(sourceDigest,portalLabel=="Fig5");
     int lesson=article.lesson->findData(topicId);
     if(lesson>=0 && lesson!=article.lesson->currentIndex()){
         article.lesson->setCurrentIndex(lesson);

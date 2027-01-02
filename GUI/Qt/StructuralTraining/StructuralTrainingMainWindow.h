@@ -4,6 +4,8 @@
 #include "../../../../../Rdk/GUI/Qt/Scenario.h"
 #include <QStackedWidget>
 #include <QSettings>
+#include <QApplication>
+#include <cstdint>
 #include <QListWidget>
 
 namespace NMSDK::structural::ui {
@@ -19,16 +21,22 @@ public:
     void suspend() override;
     bool canExit() override;
     void openExperiment(const QString& directory);
+    QJsonArray courseEvidence() const {
+        if(!work || stack->currentWidget()!=work || !work->isVisible() || !sameOpening())return {};
+        return work->courseEvidence();
+    }
 protected:
     void closeEvent(QCloseEvent*) override;
 private:
     RDK::UApplication& app;
     scenarios::ScenarioContext context;
-    QSettings settings{"NeuroModeler",QCoreApplication::applicationName()};
+    QSettings settings{qApp->property("uiTestIni").toString().isEmpty()?QSettings::NativeFormat:QSettings::IniFormat,
+                       QSettings::UserScope,"NeuroModeler",QCoreApplication::applicationName()};
     QStackedWidget* stack;
     experiments::ExperimentHomeWidget* home;
     TrainingCatalog library;
-    QSettings browserSettings{"NeuroModeler",QCoreApplication::applicationName()+"/StructuralTraining"};
+    QSettings browserSettings{settings.format(),QSettings::UserScope,"NeuroModeler",
+                              QCoreApplication::applicationName()+"/StructuralTraining"};
     void launch(const QJsonObject&,QString,QString) override;
     void openStudy(QString path) override {
         if(QFileInfo(path).fileName()=="experiment.json")openExperiment(QFileInfo(path).absolutePath());
@@ -37,8 +45,10 @@ private:
     QListWidget* recent;
     QPushButton* resume;
     StructuralTrainingWorkspace* work=nullptr;
-    QByteArray suspended;
+    QByteArray suspended,archiveRetry;
     QString currentFile;
+    std::uint64_t currentOpening=0;
+    bool sameOpening() const;
     bool dirty=false,first=true;
     void run(std::function<void()>);
     void landing();

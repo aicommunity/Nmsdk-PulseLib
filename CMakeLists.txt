@@ -17,9 +17,18 @@ target_include_directories(${TARGET_CORE_NAME}
     ${CMAKE_SOURCE_DIR}/Libraries/Nmsdk-PulseLib/Core
 )
 
+if(NMSDK_PUBLIC_PROFILE)
+  if(NOT NMSDK_PUBLIC_PULSE_CPP)
+    message(FATAL_ERROR "Use the approved public root configuration")
+  endif()
+  target_compile_definitions(${TARGET_CORE_NAME} PUBLIC NMSDK_PUBLIC_PROFILE=1)
+  set(PULSE_SOURCES "${NMSDK_PUBLIC_PULSE_CPP}")
+else()
 file(GLOB PULSE_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_SOURCE_DIR}/Libraries/Nmsdk-PulseLib/Core/*.cpp
 )
+
+endif()
 
 # Exclude files with known compilation errors
 list(FILTER PULSE_SOURCES EXCLUDE REGEX "/Libraries/Nmsdk-PulseLib/Core/.*Gui.*\\.cpp$")
