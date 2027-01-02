@@ -1,4 +1,6 @@
 #pragma once
+#include <QJsonObject>
+#include <QJsonArray>
 #include "../../../../../Rdk/GUI/Qt/Scenario.h"
 namespace RDK {class UApplication;}
 namespace NMSDK::lab {
@@ -10,6 +12,9 @@ class NeuronLabMainWindow final:public QMainWindow,public scenarios::IScenario {
     scenarios::ScenarioContext context;
 public:
     NeuronLabMainWindow();
+    QJsonObject portalState() const;
+    QJsonArray courseEvidence() const;
+    QJsonObject portalCommand(const QJsonObject& request);
     QMainWindow* mainWindow() override{return this;}
     bool activate(const scenarios::ScenarioContext&) override;
     void suspend() override;

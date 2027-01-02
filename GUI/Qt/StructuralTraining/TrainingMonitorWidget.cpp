@@ -1,3 +1,4 @@
+#include "UContextHelp.h"
 #include "TrainingEvaluation.h"
 #include "TrainingMonitorWidget.h"
 #include <QSplitter>
@@ -44,6 +45,10 @@ QStringList ids(const std::vector<std::string>& labels)
     return names;
 }
 }
+QTabWidget* createTrainingTabs()
+{
+    return new TrainingTabs;
+}
 void TrainingMonitorWidget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
@@ -80,7 +85,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     };
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
-    tabs=new TrainingTabs;
+    tabs=createTrainingTabs();
     tabs->setObjectName("trainingTabs");
     tabs->setUsesScrollButtons(true);
     navigation=choice("trainingSection",{});
@@ -131,8 +136,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     amplitude=new TrainingPlot("convergenceAmplitude");
     for(QWidget* plot:QList<QWidget*>{progress,amplitude,convergence})
         plot->setProperty("helpTopic","training-plots.html#errors");
-    for(QWidget* item:QList<QWidget*>{detail,scale,legend})
-        item->setProperty("helpTopic","training-plots.html#scale");
+    UContextHelp::assign("training-plots.html#scale",{detail,scale,legend});
     wave->setProperty("helpTopic","training-plots.html#signal0");
     convergence->addItems({trText("Только Δt","Δt only"),trText("Только ΔU","ΔU only")});
     b->setSpacing(1);
@@ -172,6 +176,7 @@ TrainingMonitorWidget::TrainingMonitorWidget(QWidget* parent):QWidget(parent)
     stack->setContentsMargins(0,0,0,0);
     stack->addLayout(controls);
     tree=new QTreeWidget;
+    UContextHelp::assign("training-results.html#structure",{tree,trainOne,expanded});
     tree->setObjectName("prototypeTree");
     tree->setHeaderLabels({trText("Класс и прототип","Class and prototype"),trText("Сегменты","Segments"),trText("Синапсы","Synapses")});
     tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -565,7 +570,7 @@ void TrainingMonitorWidget::showNetwork(const SessionView& view,const Experiment
     for(auto& id:items)
         prototype->addItem(trText("Сигналы прототипа ","Prototype signals ")+id+
             trText("   •   история итераций по первому прототипу","   •   iteration history for the first prototype"));
-    prototype->setCurrentIndex(std::clamp(prior,0,std::max(0,items.size()-1)));
+    prototype->setCurrentIndex(std::clamp(prior,0,std::max(0,prototype->count()-1)));
     if(expanded->isChecked()) tree->expandAll();
     tree->resizeColumnToContents(0);
     tree->setCurrentItem(tree->topLevelItem(0));

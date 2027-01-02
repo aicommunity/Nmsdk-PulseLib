@@ -1,3 +1,4 @@
+#include "UContextHelp.h"
 #include "PatternDatasetWidget.h"
 #include <QToolTip>
 #include <QKeyEvent>
@@ -5,6 +6,7 @@
 #include <QMimeData>
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -217,7 +219,7 @@ QByteArray tabular(const PatternDataset& data,double secondsPerUnit,QChar separa
 
 PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
 {
-    setObjectName("patternDataset");setProperty("helpTopic","training-data.html");
+    setObjectName("patternDataset");setProperty("helpTopic","training-data.html#rows");
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
     layout->setSpacing(3);
@@ -228,12 +230,17 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     units=choice("delayUnit",{trText("мс","ms"),trText("с","s"),trText("Такты","Ticks")});
     auto* menu=new QMenu(actions);
     actions->setMenu(menu);
+    // Keep room for the drop-down indicator when the parent style changes
+    // the font or reapplies its own minimum width after reparenting.
+    actions->setStyleSheet("min-width: 4em; padding: 3px 20px 3px 6px;");
     add->setStyleSheet("min-width: 20px; padding: 4px;");
     add->setFixedWidth(qMax(34,add->fontMetrics().horizontalAdvance("+")+16));
     units->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     top->addWidget(add); top->addWidget(edit); top->addWidget(actions); top->addWidget(units,1);
     layout->addLayout(top);
     table=grid("patterns");
+    UContextHelp::assign("training-data.html#rows",{table,add,actions});
+    UContextHelp::assign("training-data.html#spikes",{edit,units});
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table->setItemDelegateForColumn(2,new CategoryEditor(table));
@@ -274,6 +281,9 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
         item->setProperty("helpTopic","training-data.html#spikes");
     applyDelay=button("applyDelay",trText("Задать","Apply"),trText("Применить задержку (Enter). Esc отменяет ввод.","Apply delay (Enter). Esc cancels input."));
     applyDelay->setProperty("helpTopic","training-data.html#spikes");
+    // The global sheet resets explicit minimum widths on reparenting. Keep
+    // enough space in the style itself, including the heavier Linux font.
+    applyDelay->setStyleSheet("min-width: 4em; padding: 3px 4px;");
     entry->addWidget(applyDelay);
     layout->addLayout(entry);
     connect(delay,&QLineEdit::returnPressed,applyDelay,&QPushButton::click);
@@ -398,9 +408,12 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             if(previewPatternImport(this,readFile(path),scale(),next))replace(next);
         }
     };
-    action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"));
-    action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");});
-    action(trText("Импорт признаков…","Import features…"),[open]{open(true);});
+    action(trText("Открыть паттерны…","Open patterns…"),[open]{open(false);},QKeySequence("Ctrl+Shift+O"))
+        ->setProperty("helpTopic","training-data.html#encoding");
+    action(trText("Загрузить Iris · 150","Load Iris · 150"),[this]{openFile(directory+"/StructTrainClassic/Prepared/manifest.json");})
+        ->setProperty("helpTopic","training-data.html#rows");
+    action(trText("Импорт признаков…","Import features…"),[open]{open(true);})
+        ->setProperty("helpTopic","training-data.html#encoding");
     auto* actEncode=action(trText("Кодирование признаков…","Feature encoding…"),[this]{
         require(!dataset.rows.empty() && !dataset.rows.front().features.empty(),
             trText("В текущем наборе нет исходных признаков. Используй «Импорт признаков…».","No source features in this dataset. Use Import features…"));
@@ -413,12 +426,23 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
     auto* actSave=action(trText("Сохранить набор…","Save dataset…"),[this] {
         require(!dataset.rows.empty(),trText("Таблица паттернов пуста","Pattern table is empty"));
         auto path=QFileDialog::getSaveFileName(this,trText("Набор","Dataset"),"patterns.json","JSON (*.json);;CSV (*.csv);;TSV (*.tsv)");
-        if(!path.isEmpty()) writeFile(path,path.endsWith(".json",Qt::CaseInsensitive)?
+        if(path.isEmpty())return;
+        if(!projectDirectory.isEmpty()){
+            const QFileInfo target(path);
+            for(const auto* name:{"patterns.json","training-settings.json"}){
+                const QFileInfo owned(QDir(projectDirectory).filePath(name));
+                require(target!=owned && !(target.dir()==owned.dir() && target.fileName()==owned.fileName()),
+                        trText("Для этого файла используйте сохранение проекта. Для экспорта выберите другое имя.",
+                               "Use Save project for this file. Choose a different name for export."));
+            }
+        }
+        writeFile(path,path.endsWith(".json",Qt::CaseInsensitive)?
             QJsonDocument(encodeDataset(dataset)).toJson():tabular(dataset,1.,path.endsWith(".csv")?',':'\t'));
     });
     menu->addSeparator();
     auto* actCopy=action(trText("Копировать","Copy"),[this]{copy();},QKeySequence::Copy);
-    action(trText("Вставить строки","Paste rows"),[this]{clipboardPaste();},QKeySequence::Paste);
+    action(trText("Вставить строки","Paste rows"),[this]{clipboardPaste();},QKeySequence::Paste)
+        ->setProperty("helpTopic","training-data.html#rows");
     auto* actUndo=action(trText("Отменить правку","Undo edit"),[this] {
         if(undo.empty()) return;
         dataset=std::move(undo.back()); undo.pop_back(); display(table->currentRow()); emit changed();
@@ -475,6 +499,9 @@ PatternDatasetWidget::PatternDatasetWidget(QWidget* parent): QWidget(parent)
             mutate([&](auto& d){ for(int r:rows) if(i<2) d.rows[r].role=Role(i); else d.rows[r].split=Split(i-2); });
             selectRows(rows);
         }));
+    UContextHelp::assign("training-data.html#encoding",{actEncode,actSplit,actSave});
+    UContextHelp::assign("training-data.html#rows",{actUndo,actInputs});
+    for(auto* item:rowActions)item->setProperty("helpTopic","training-data.html#rows");
     connect(menu,&QMenu::aboutToShow,this,[this,actEncode,actSplit,actSave,actUndo,actInputs,rowActions]{
         const bool hasRows=!dataset.rows.empty();
         const bool hasSel=!selection().empty() && hasRows;
@@ -921,6 +948,7 @@ bool previewFeatureEncoding(QWidget* parent,const PatternDataset& current,Patter
     previewSplit->setWordWrap(true);
     layout->addWidget(previewSplit);
     auto* ids=new QPushButton(trText("Сверить ID выборок…","Review split IDs…"));
+    UContextHelp::assign("training-data.html#ticks",{ids,previewSplit});
     QObject::connect(ids,&QPushButton::clicked,&dialog,[&]{
         QMessageBox detail(QMessageBox::Information,trText("Выборки","Splits"),splitChanges(current,data),
                            QMessageBox::Ok,&dialog);

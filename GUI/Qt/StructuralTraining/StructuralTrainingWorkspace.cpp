@@ -123,7 +123,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
  : UVisualControllerWidget(parent,application),app(application)
 {
     setObjectName("structuralTraining");
-    setProperty("helpTopic","training-controls.html");
+    setProperty("helpTopic","training-controls.html#navigation");
     new UContextHelp(this,app,"training.html",trText("ru","en"));
     setAccessibleName(trText("Структурное обучение","Structural training"));
     setMinimumSize(320,270);
@@ -134,6 +134,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     headline->setSpacing(4);
     title=new QLabel;
     title->setObjectName("experimentTitle");
+    title->setProperty("helpTopic","training-controls.html#status");
     title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     title->setStyleSheet("font-weight:600;font-size:14px");
     protocol=choice("protocol",{trText("Один паттерн","One pattern"),
@@ -178,6 +179,8 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     report=tool("report",trText("Отчёт","Report"));
     datasetButton=tool("datasetTab",trText("Паттерны","Patterns"),trText("Перейти к таблице паттернов","Focus the pattern table"));
     more=tool("more",trText("Ещё","More"));
+    UContextHelp::assign("training-controls.html#keys",{actions,train,pause,step,stopButton,checkButton,repeat,restore,report});
+    datasetButton->setProperty("helpTopic","training-controls.html#navigation");
     more->setToolTip(trText("Сброс, чтение модели и открытие эксперимента","Reset, read model or open experiment"));
     auto* menu=new QMenu(more);more->setMenu(menu);
     QWidget* previous=protocol;
@@ -189,6 +192,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
         auto* active=new QShortcut(QKeySequence(key),this);
         active->setContext(Qt::WidgetWithChildrenShortcut);
         active->setAutoRepeat(false);
+        active->setProperty("helpTopic",b->property("helpTopic"));
         connect(active,&QShortcut::activated,b,&QPushButton::click);
         b->setAccessibleDescription(help+" ("+key+")");
         b->setToolTip(b->accessibleDescription());
@@ -205,6 +209,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto* reset=menu->addAction(trText("Сбросить модель","Reset model"));
     auto* read=menu->addAction(trText("Обновить из модели","Read from model"));
     auto* open=menu->addAction(trText("Открыть эксперимент…","Open experiment…"));
+    UContextHelp::assign("training-controls.html#more",{more,reset,read,open});
 
 
     panes=new QSplitter;
@@ -216,7 +221,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     panes->addWidget(monitor);
     panes->setChildrenCollapsible(false);
     panes->setStretchFactor(0,0); panes->setStretchFactor(1,1);
-    panes->setSizes({335,715});
+    panes->setSizes({380,670});
     NMSDK::Gui::UiDensityController::rememberSplitter(panes,"TrainingWorkspace");
     splitSizes=panes->sizes();
     auto* body=scroller(panes);
@@ -253,6 +258,7 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     auto* choose=button("calibrate",trText("Подобрать и перепроверить порог","Find and verify threshold"));
     apply=button("applyThreshold",trText("Применить","Apply"));
     auto* test=button("testSplit",trText("Проверить на тесте","Evaluate test split"));
+    UContextHelp::assign("training-results.html#threshold",{choose,apply,test});
     t->addWidget(choose);
     thresholdInfo=new QLabel(trText("Используется только калибровочная выборка. Тестовые строки зарезервированы для проверки.",
         "Calibration rows only. Test rows are reserved for evaluation."));
@@ -299,11 +305,12 @@ StructuralTrainingWorkspace::StructuralTrainingWorkspace(QWidget* parent,RDK::UA
     fullTraces->setChecked(true);
     rl->addWidget(fullTraces);
     auto* recover=button("restoreRun",trText("Загрузить выбранную структуру","Load selected structure"));
+    UContextHelp::assign("training-results.html#archive",{saved,recover});
     rl->addWidget(recover);
     auto* archivePage=new QWidget;
     auto* al=new QVBoxLayout(archivePage);
     al->setContentsMargins(2,3,2,2);
-    archiveSubTabs=new QTabWidget;
+    archiveSubTabs=createTrainingTabs();
     archiveSubTabs->setObjectName("archiveViews");
     archiveSubTabs->setDocumentMode(true);
     archiveSubTabs->addTab(scroller(results),trText("Запуски","Runs"));
@@ -606,7 +613,7 @@ void StructuralTrainingWorkspace::arrange()
         monitor->tabs->removeTab(monitor->tabs->indexOf(leftPanel));
         panes->insertWidget(0,leftPanel);
         leftPanel->show();
-        panes->setSizes(splitSizes.isEmpty()?QList<int>{335,width()-355}:splitSizes);
+        panes->setSizes(splitSizes.isEmpty()?QList<int>{380,width()-400}:splitSizes);
     }
     datasetButton->setVisible(compact);
     monitor->updateNavigation();
@@ -692,12 +699,19 @@ void StructuralTrainingWorkspace::setComponentContext(const UComponentGuiContext
     context=value;
     project=projectPath(app);configs=configPath(app);
     patterns->setDirectory(configs);
+    patterns->setProjectDirectory(project);
     lastTraining={};
     session=std::make_unique<StructuralTrainingSession>(context.channelIndex,context.componentLongName.toStdString());
     guard([&]{
         reload();
         const auto file=filePath(project,"patterns.json");
-        if(QFileInfo::exists(file)) patterns->openFile(file);
+        if(QFileInfo::exists(file)){
+            // reload() already marked the model ready. A failed import must
+            // not leave the default data enabled for saving over a bad file.
+            loaded=false;
+            patterns->openFile(file);
+            loaded=true;
+        }
         if(view.kind==ModelKind::Multiclass || view.kind==ModelKind::Spike)
         {
             ExperimentResult mapping;
